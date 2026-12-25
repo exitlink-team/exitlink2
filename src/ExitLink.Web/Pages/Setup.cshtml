@@ -1,0 +1,117 @@
+@page "/setup"
+@addTagHelper Microsoft.AspNetCore.Mvc.TagHelpers.LinkTagHelper, Microsoft.AspNetCore.Mvc.TagHelpers
+@addTagHelper Microsoft.AspNetCore.Mvc.TagHelpers.ImageTagHelper, Microsoft.AspNetCore.Mvc.TagHelpers
+@addTagHelper Microsoft.AspNetCore.Mvc.TagHelpers.ScriptTagHelper, Microsoft.AspNetCore.Mvc.TagHelpers
+@using ExitLink.Web.Services
+@model ExitLink.Web.Pages.SetupModel
+@{
+    Layout = null;
+}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>首次初始化 · ExitLink</title>
+    <link rel="icon" type="image/svg+xml" href="/mark.svg" asp-append-version="true">
+    <link rel="stylesheet" href="/setup.css" asp-append-version="true">
+    <link rel="stylesheet" href="/reality-targets.css" asp-append-version="true">
+    <script src="/setup.js" asp-append-version="true" defer></script>
+</head>
+<body>
+<main>
+    <aside>
+        <div class="brand">
+            <img src="/mark.svg" width="34" height="34" alt="" asp-append-version="true">ExitLink
+        </div>
+        <ol aria-label="初始化进度">
+            <li>管理员账号</li><li>对外地址</li>
+            <li>入站协议</li><li>REALITY</li><li>确认设置</li>
+        </ol>
+        <div class="rail-foot">首次初始化</div>
+    </aside>
+    <form id="wizard" method="post" novalidate>
+        @Html.AntiForgeryToken()
+        <noscript>请启用 JavaScript 后刷新页面，继续初始化。</noscript>
+        <div class="position" id="position" aria-live="polite">正在打开初始化向导…</div>
+        <div id="loading" class="notice">正在加载设置页面。如果长时间没有响应，请刷新后重试。</div>
+        <section hidden>
+            <h1 tabindex="-1">请使用专属设置链接</h1>
+            <p>当前浏览器与安装时的 SSH 来源不同，或快速设置时间已过。请在服务器上运行：</p>
+            <p><code>sudo exitlink setup-url</code></p>
+            <p>复制完整链接，在浏览器中打开即可创建管理员，无需输入初始化口令。</p>
+            <div class="notice">核对服务器 IP 和 HTTPS 证书指纹。请勿分享链接，重启或完成设置后链接会失效。</div>
+        </section>
+        <section hidden>
+            <h1 tabindex="-1">创建管理员账号</h1>
+            <p>这是面板唯一的登录账号，请妥善保存密码。</p>
+            <label for="username">管理员用户名</label>
+            <input id="username" value="admin" required maxlength="64" autocomplete="username">
+            <label for="password">登录密码</label>
+            <input id="password" type="password" required minlength="@Model.PasswordMinLength" maxlength="256" autocomplete="new-password" placeholder="至少 @Model.PasswordMinLength 个字符">
+            <label for="confirmPassword">确认密码</label>
+            <input id="confirmPassword" type="password" required maxlength="256" autocomplete="new-password" placeholder="再输入一次密码">
+        </section>
+        <section hidden>
+            <h1 tabindex="-1">设置对外地址</h1>
+            <p>所有节点的客户端链接都会使用这个地址。填写域名时，请确认它已解析到本机，并关闭 CDN 代理。</p>
+            <label for="publicHost">代理域名或 IP</label>
+            <div class="inline">
+                <input id="publicHost" placeholder="proxy.example.org" required maxlength="255" spellcheck="false" autocomplete="off">
+                <button type="button" id="detect">重新检测</button>
+            </div>
+            <small id="hostStatus" role="status">请填写域名或 IP，不带协议、端口或路径。</small>
+        </section>
+        <section hidden>
+            <h1 tabindex="-1">选择入站协议</h1>
+            <p>至少选择一种，所有节点共用。请在防火墙中放行所选端口。</p>
+            @foreach (var (id, title, port) in new[] { ("vless", "VLESS · REALITY", 443), ("vmess", "VMess", 10086), ("socks", "SOCKS5", 5001) })
+            {
+                <div class="protocol">
+                    <label><input type="checkbox" id="@(id)Enabled" checked>@title</label>
+                    <label class="port">端口<input type="number" inputmode="numeric" id="@(id)Port" min="1" max="65535" required value="@port"></label>
+                </div>
+            }
+            <small id="socksNote" hidden>SOCKS5 会复用上游账号和密码，链接也会包含这些凭据。本机直出使用独立的随机凭据。</small>
+        </section>
+        <section hidden>
+            <h1 tabindex="-1">配置 REALITY</h1>
+            <p>公钥由私钥推导，Short ID 自动随机生成。</p>
+            <div class="radios">
+                <label><input type="radio" name="mode" checked>自动生成密钥</label>
+                <label><input type="radio" name="mode" id="manualKey">使用已有私钥</label>
+            </div>
+            <div id="manual" hidden>
+                <label for="privateKey">X25519 私钥</label>
+                <input type="password" id="privateKey" required maxlength="43" minlength="43" autocomplete="off" placeholder="43 个字符的 Base64URL 私钥">
+            </div>
+            <div class="reality-targets" role="group" aria-label="快速选择目标站点">
+                <button type="button" id="detectReality" class="detect-reality">自动检测</button>
+                @foreach (var site in RealityTargets.Presets)
+                {
+                    <button type="button" data-host="@site.Host" aria-pressed="false" title="@site.Host">@site.Name</button>
+                }
+            </div>
+            <small id="realityStatus" role="status">@RealityTargets.Hint</small>
+            <label for="target">目标地址</label>
+            <input id="target" required maxlength="259" spellcheck="false" placeholder="www.example.org:443">
+            <label for="serverNames">Server Names</label>
+            <input id="serverNames" required maxlength="1024" spellcheck="false" placeholder="www.example.org">
+            <small>多个域名用英文逗号分隔，第一项须与目标域名一致。</small>
+        </section>
+        <section hidden>
+            <h1 tabindex="-1">确认初始化设置</h1>
+            <p>完成后将保存配置并自动登录，首次向导随即关闭。</p>
+            <dl id="summary"></dl>
+            <label class="direct"><input id="createDirect" type="checkbox" checked>同时创建一个本机直出节点</label>
+            <small>用于测试客户端连接，流量将直接从本机访问外网。</small>
+        </section>
+        <div id="error" role="alert" hidden></div>
+        <footer id="actions" hidden>
+            <button type="button" id="back" hidden>上一步</button>
+            <button id="next" type="submit">下一步</button>
+        </footer>
+    </form>
+</main>
+</body>
+</html>

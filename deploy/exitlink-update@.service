@@ -1,0 +1,10 @@
+[Unit]
+Description=ExitLink confirmed release upgrade
+
+[Service]
+ExecStart=/opt/exitlink/current/exitlink-cli --web-update
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=30min
+PrivateTmp=yes

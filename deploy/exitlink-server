@@ -1,0 +1,25 @@
+#!/bin/sh
+# Entry point shared by systemd and `exitlink reset-password`. Manage the service with `sudo exitlink`.
+set -eu
+umask 077
+cd /opt/exitlink/current
+export ConnectionStrings__Sqlite='Data Source=/opt/exitlink/data/exitlink.db;Foreign Keys=True;Default Timeout=30'
+export Xray__RuntimeConfigPath=/opt/exitlink/data/xray-runtime-config.json
+# --loopback omits the release-local marker.
+if [ -f panel-address ]; then
+    read -r Panel__PublicIPv4 < panel-address
+    if [ "$#" -eq 0 ]; then
+        if [ -f panel-dynamic ] && [ ! -f setup-peer ]; then
+            detected=$(bash ./install.sh --detect-ip "$Panel__PublicIPv4")
+            if [ "$detected" != auto ]; then Panel__PublicIPv4=$detected; fi
+        fi
+        printf '%s\n' "$Panel__PublicIPv4" > /run/exitlink/panel-ip
+        if [ -f panel-acme ]; then export Panel__AutoCertificate=true; fi
+    fi
+    export Panel__PublicIPv4
+    if [ -f setup-peer ]; then
+        read -r Panel__SetupPeer Panel__SetupStarted < setup-peer
+        export Panel__SetupPeer Panel__SetupStarted
+    fi
+fi
+exec ./ExitLink.Web "$@"

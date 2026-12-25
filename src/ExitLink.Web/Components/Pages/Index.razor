@@ -1,0 +1,460 @@
+@page "/"
+@attribute [Authorize]
+@implements IAsyncDisposable
+@using System.Globalization
+@using ExitLink.Infrastructure.Xray
+@inject IIpEntryService IpEntries
+@inject RuntimeDashboardStatsService RuntimeStats
+@inject IXrayVersionProbe XrayVersionProbe
+@inject IOnlineSnapshotService OnlineSnapshots
+
+<PageTitle>仪表盘 - ExitLink</PageTitle>
+
+<section class="dashboard-page">
+    @if (Welcome == 1)
+    {
+        <MudAlert Severity="Severity.Success">初始化已完成。下一步：<a href="/ip-pool/edit">添加出口节点</a>。</MudAlert>
+    }
+    <div class="dashboard-header">
+        <div>
+            <div class="dashboard-kicker">实时运行概览</div>
+            <MudText Typo="Typo.h4" Class="dashboard-title">仪表盘</MudText>
+            <div class="dashboard-subtitle">出口节点、系统负载和流量数据。</div>
+        </div>
+        <div class="dashboard-refresh">
+            <MudIcon Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" />
+            <span class="dashboard-refresh-muted">每 3 秒刷新</span>
+        </div>
+    </div>
+
+    <MudGrid Class="dashboard-grid" Spacing="3">
+        <MudItem xs="12" sm="6" md="3">
+            <MudPaper Class="dashboard-card metric-card metric-card-blue" Elevation="0">
+                <div class="metric-card-head">
+                    <span class="metric-label">出口节点总数</span>
+                    <span class="metric-icon">
+                        <MudIcon Icon="@Icons.Material.Filled.Dns" Size="Size.Small" />
+                    </span>
+                </div>
+                <div class="metric-value">@_total.ToString("N0", CultureInfo.InvariantCulture)</div>
+                <div class="metric-caption">全部入库节点</div>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            <MudPaper Class="dashboard-card metric-card metric-card-green" Elevation="0">
+                <div class="metric-card-head">
+                    <span class="metric-label">已启用</span>
+                    <span class="metric-icon">
+                        <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Small" />
+                    </span>
+                </div>
+                <div class="metric-value">@_enabled.ToString("N0", CultureInfo.InvariantCulture)</div>
+                <div class="metric-caption">已下发 @FormatNumber(_applied) / 待处理 @FormatNumber(_pending) / 失败 @FormatNumber(_failed)</div>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            <MudPaper Class="dashboard-card metric-card metric-card-cyan" Elevation="0">
+                <div class="metric-card-head">
+                    <span class="metric-label">内核状态</span>
+                    <span class="metric-icon"><MudIcon Icon="@Icons.Material.Filled.PowerSettingsNew" Size="Size.Small" /></span>
+                </div>
+                <div class="metric-value metric-value-sm">
+                    <span class="dashboard-live-dot @(_runtime is null ? "is-pending" : _runtime.KernelReachable ? "is-online" : "is-offline")"></span>
+                    @(_runtime is null ? "检测中" : _runtime.KernelReachable ? "在线" : "不可达")
+                </div>
+                <div class="metric-caption">
+                    core @(_xrayVersion is null ? "检测中" : _xrayVersion.Version?.ToString() ?? "版本未知")
+                </div>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            <MudPaper Class="dashboard-card metric-card metric-card-amber" Elevation="0">
+                <div class="metric-card-head">
+                    <span class="metric-label">系统正常运行时间</span>
+                    <span class="metric-icon">
+                        <MudIcon Icon="@Icons.Material.Filled.Schedule" Size="Size.Small" />
+                    </span>
+                </div>
+                <div class="metric-value metric-value-sm">@FormatDuration(_runtime?.OsUptimeSeconds)</div>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+
+    <MudGrid Class="dashboard-grid" Spacing="3">
+        <MudItem xs="12" sm="6" md="3">
+            <MudPaper Class="dashboard-card resource-card" Elevation="0">
+                <div class="metric-card-head">
+                    <span class="metric-label">CPU 使用率</span>
+                    <span class="metric-icon">
+                        <MudIcon Icon="@Icons.Material.Filled.Memory" Size="Size.Small" />
+                    </span>
+                </div>
+                <div class="resource-gauge">
+                    <MudChart ChartType="ChartType.Donut" Width="120px" Height="120px"
+                              InputData="@BuildGaugeData(_runtime?.CpuUsagePercent)" ChartOptions="_cpuChartOptions" />
+                    <div class="resource-gauge-value">@FormatPercent(_runtime?.CpuUsagePercent)</div>
+                </div>
+                <div class="metric-caption">@(_runtime?.CpuCores ?? 0) Cores</div>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            <MudPaper Class="dashboard-card resource-card" Elevation="0">
+                <div class="metric-card-head">
+                    <span class="metric-label">系统内存</span>
+                    <span class="metric-icon">
+                        <MudIcon Icon="@Icons.Material.Filled.SdStorage" Size="Size.Small" />
+                    </span>
+                </div>
+                <div class="resource-gauge">
+                    <MudChart ChartType="ChartType.Donut" Width="120px" Height="120px"
+                              InputData="@BuildGaugeData(GetUsagePercent(_runtime?.MemoryUsedBytes, _runtime?.MemoryTotalBytes))"
+                              ChartOptions="_memChartOptions" />
+                    <div class="resource-gauge-value">@FormatPercent(GetUsagePercent(_runtime?.MemoryUsedBytes, _runtime?.MemoryTotalBytes))</div>
+                </div>
+                <div class="metric-caption">@FormatUsage(_runtime?.MemoryUsedBytes, _runtime?.MemoryTotalBytes)</div>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            <MudPaper Class="dashboard-card resource-card" Elevation="0">
+                <div class="metric-card-head">
+                    <span class="metric-label">交换分区</span>
+                    <span class="metric-icon">
+                        <MudIcon Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small" />
+                    </span>
+                </div>
+                <div class="resource-gauge">
+                    <MudChart ChartType="ChartType.Donut" Width="120px" Height="120px"
+                              InputData="@BuildGaugeData(GetUsagePercent(_runtime?.SwapUsedBytes, _runtime?.SwapTotalBytes))"
+                              ChartOptions="_swapChartOptions" />
+                    <div class="resource-gauge-value">@FormatPercent(GetUsagePercent(_runtime?.SwapUsedBytes, _runtime?.SwapTotalBytes))</div>
+                </div>
+                <div class="metric-caption">@FormatUsage(_runtime?.SwapUsedBytes, _runtime?.SwapTotalBytes)</div>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            <MudPaper Class="dashboard-card resource-card" Elevation="0">
+                <div class="metric-card-head">
+                    <span class="metric-label">存储</span>
+                    <span class="metric-icon">
+                        <MudIcon Icon="@Icons.Material.Filled.Storage" Size="Size.Small" />
+                    </span>
+                </div>
+                <div class="resource-gauge">
+                    <MudChart ChartType="ChartType.Donut" Width="120px" Height="120px"
+                              InputData="@BuildGaugeData(GetUsagePercent(_runtime?.StorageUsedBytes, _runtime?.StorageTotalBytes))"
+                              ChartOptions="_storageChartOptions" />
+                    <div class="resource-gauge-value">@FormatPercent(GetUsagePercent(_runtime?.StorageUsedBytes, _runtime?.StorageTotalBytes))</div>
+                </div>
+                <div class="metric-caption">@FormatUsage(_runtime?.StorageUsedBytes, _runtime?.StorageTotalBytes)</div>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+
+    <MudGrid Class="dashboard-grid" Spacing="3">
+        <MudItem xs="12" md="4">
+            <MudPaper Class="dashboard-card panel-card" Elevation="0">
+                <div class="panel-card-head">
+                    <span>系统负载</span>
+                    <MudIcon Icon="@Icons.Material.Filled.Speed" Size="Size.Small" />
+                </div>
+                <div class="panel-value">@FormatLoad(_runtime)</div>
+                <div class="panel-caption">1m | 5m | 15m</div>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" md="4">
+            <MudPaper Class="dashboard-card panel-card" Elevation="0">
+                <div class="panel-card-head">
+                    <span>在线连接</span>
+                    <MudIcon Icon="@Icons.Material.Filled.PeopleAlt" Size="Size.Small" />
+                </div>
+                <div class="split-metrics">
+                    <div>
+                        <span>在线源 IP</span>
+                        <strong>@FormatNumber(_sourceCount)</strong>
+                    </div>
+                    <div>
+                        <span>在线节点</span>
+                        <strong>@FormatNumber(_onlineNodeCount)</strong>
+                    </div>
+                </div>
+                <div class="panel-caption">
+                    @(_onlineAt is { } at ? $"采样于 {at.LocalDateTime:HH:mm:ss}" : "暂无在线数据")
+                </div>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" md="4">
+            <MudPaper Class="dashboard-card panel-card" Elevation="0">
+                <div class="panel-card-head">
+                    <span>IP 地址</span>
+                    <MudIcon Icon="@Icons.Material.Filled.Language" Size="Size.Small" />
+                </div>
+                <div class="ip-address-text">@FormatIpAddresses(_runtime)</div>
+                <div class="panel-caption">连接数 TCP @FormatNumber(_runtime?.TcpConnectionCount) / UDP @FormatNumber(_runtime?.UdpConnectionCount)</div>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+
+    <MudGrid Class="dashboard-grid" Spacing="3">
+        <MudItem xs="12" md="4">
+            <MudPaper Class="dashboard-card traffic-card" Elevation="0">
+                <div class="panel-card-head">
+                    <span>整体速度</span>
+                    <MudIcon Icon="@Icons.Material.Filled.SyncAlt" Size="Size.Small" />
+                </div>
+                <div class="traffic-pair">
+                    <div class="traffic-block">
+                        <span>上传</span>
+                        <strong>@FormatByteRate(_runtime?.UplinkBytesPerSecond)</strong>
+                    </div>
+                    <div class="traffic-block">
+                        <span>下载</span>
+                        <strong>@FormatByteRate(_runtime?.DownlinkBytesPerSecond)</strong>
+                    </div>
+                </div>
+                <div class="panel-caption">@FormatTrafficSampleCaption(_runtime)</div>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" md="4">
+            <MudPaper Class="dashboard-card traffic-card" Elevation="0">
+                <div class="panel-card-head">
+                    <span>总数据</span>
+                    <MudIcon Icon="@Icons.Material.Filled.DataUsage" Size="Size.Small" />
+                </div>
+                <div class="traffic-pair">
+                    <div class="traffic-block">
+                        <span>已发送</span>
+                        <strong>@FormatTrafficTotal(_runtime, upload: true)</strong>
+                    </div>
+                    <div class="traffic-block">
+                        <span>已接收</span>
+                        <strong>@FormatTrafficTotal(_runtime, upload: false)</strong>
+                    </div>
+                </div>
+                <div class="panel-caption">网卡累计，@FormatTrafficSampleCaption(_runtime)</div>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" md="4">
+            <MudPaper Class="dashboard-card traffic-card" Elevation="0">
+                <div class="panel-card-head">
+                    <span>业务总数据</span>
+                    <MudIcon Icon="@Icons.Material.Filled.DataUsage" Size="Size.Small" />
+                </div>
+                <div class="traffic-pair">
+                    <div class="traffic-block">
+                        <span>已发送</span>
+                        <strong>@FormatBusinessTrafficTotal(_runtime, upload: true)</strong>
+                    </div>
+                    <div class="traffic-block">
+                        <span>已接收</span>
+                        <strong>@FormatBusinessTrafficTotal(_runtime, upload: false)</strong>
+                    </div>
+                </div>
+                <div class="panel-caption">@FormatBusinessTrafficSampleCaption(_runtime)</div>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "welcome")] private int? Welcome { get; set; }
+    private int _total;
+    private int _enabled;
+    private int _applied;
+    private int _pending;
+    private int _failed;
+    private RuntimeDashboardStats? _runtime;
+    private XrayVersionInfo? _xrayVersion;
+    private int? _sourceCount, _onlineNodeCount;
+    private DateTimeOffset? _onlineAt;
+    private PeriodicTimer? _timer;
+    private CancellationTokenSource? _statsCts;
+
+    private static readonly string[] TrackPalette = ["#3b82f6", "#e5e7eb"];
+    private static readonly string[] MemPalette = ["#10b981", "#e5e7eb"];
+    private static readonly string[] SwapPalette = ["#f59e0b", "#e5e7eb"];
+    private static readonly string[] StoragePalette = ["#06b6d4", "#e5e7eb"];
+
+    private readonly ChartOptions _cpuChartOptions = new() { ChartPalette = TrackPalette, ShowLegend = false };
+    private readonly ChartOptions _memChartOptions = new() { ChartPalette = MemPalette, ShowLegend = false };
+    private readonly ChartOptions _swapChartOptions = new() { ChartPalette = SwapPalette, ShowLegend = false };
+    private readonly ChartOptions _storageChartOptions = new() { ChartPalette = StoragePalette, ShowLegend = false };
+
+    protected override Task OnInitializedAsync() => LoadIpStatsAsync();
+
+    // 首屏（尤其是初始化成功后的跳转）不等待外部 IP 查询或内核响应。
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (!firstRender) return;
+        _statsCts = new CancellationTokenSource();
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        _ = RefreshLoopAsync(_statsCts.Token);
+    }
+
+    private async Task LoadIpStatsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var stats = await IpEntries.GetStatsAsync(ct);
+            _total = stats.Total;
+            _enabled = stats.Enabled;
+            _applied = stats.Applied;
+            _pending = stats.Pending;
+            _failed = stats.Failed;
+        }
+        catch
+        {
+            _total = 0;
+            _enabled = 0;
+            _applied = 0;
+            _pending = 0;
+            _failed = 0;
+        }
+    }
+
+    private async Task RefreshLoopAsync(CancellationToken ct)
+    {
+        if (_timer is null) return;
+
+        Task<XrayVersionInfo>? versionTask = null;
+        try
+        {
+            do
+            {
+                // 探测器缓存结果；首次执行 xray version 较慢时不要阻塞状态刷新。
+                versionTask ??= XrayVersionProbe.GetVersionAsync(ct);
+                await RefreshRuntimeStatsAsync(ct);
+                if (versionTask.IsCompleted)
+                {
+                    _xrayVersion = await versionTask;
+                    versionTask = null;
+                }
+                ct.ThrowIfCancellationRequested();
+                await InvokeAsync(StateHasChanged);
+                if (!await _timer.WaitForNextTickAsync(ct)) return;
+                await LoadIpStatsAsync(ct);
+            } while (!ct.IsCancellationRequested);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task RefreshRuntimeStatsAsync(CancellationToken ct)
+    {
+        _runtime = await RuntimeStats.GetAsync(ct);
+        var online = await OnlineSnapshots.GetSnapshotAsync(ct);
+        _onlineAt = online.XrayReachable ? online.SampledAt : null;
+        _sourceCount = online.XrayReachable ? online.Entries.Values.SelectMany(e => e.OnlineIps)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Count() : null;
+        _onlineNodeCount = online.XrayReachable ? online.Entries.Values.Count(e => e.OnlineIpCount > 0) : null;
+    }
+
+    private static string FormatDuration(long? seconds)
+        => seconds.HasValue ? FormatDuration(seconds.Value) : "--";
+
+    private static string FormatDuration(long seconds)
+    {
+        var span = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        if (span.TotalDays >= 1) return $"{(int)span.TotalDays}d {span.Hours}h";
+        if (span.TotalHours >= 1) return $"{(int)span.TotalHours}h {span.Minutes}m";
+        if (span.TotalMinutes >= 1) return $"{(int)span.TotalMinutes}m";
+        return $"{span.Seconds}s";
+    }
+
+    private static string FormatLoad(RuntimeDashboardStats? stats)
+    {
+        if (stats?.LoadAverage1Minute is null || stats.LoadAverage5Minutes is null || stats.LoadAverage15Minutes is null)
+            return "-";
+
+        return $"{stats.LoadAverage1Minute.Value:0.00} | {stats.LoadAverage5Minutes.Value:0.00} | {stats.LoadAverage15Minutes.Value:0.00}";
+    }
+
+    private static string FormatPercent(double? percent)
+        => percent.HasValue ? $"{percent.Value:0.#}%" : "--";
+
+    private static double? GetUsagePercent(long? used, long? total)
+        => used.HasValue && total.HasValue && total.Value > 0
+            ? Math.Clamp((double)used.Value / total.Value * 100.0, 0, 100)
+            : null;
+
+    private static double[] BuildGaugeData(double? percent)
+    {
+        var used = percent.HasValue ? Math.Clamp(percent.Value, 0, 100) : 0;
+        return [used, 100 - used];
+    }
+
+    private static string FormatUsage(long? used, long? total)
+    {
+        if (!total.HasValue || total.Value <= 0) return "--";
+        return $"{FormatBytes((double)Math.Max(0, used ?? 0))} / {FormatBytes((double)total.Value)}";
+    }
+
+    private static string FormatByteRate(double? bytesPerSecond)
+        => bytesPerSecond.HasValue ? $"{FormatBytes(bytesPerSecond.Value)}/s" : "--";
+
+    private static string FormatTrafficTotal(RuntimeDashboardStats? stats, bool upload)
+    {
+        if (stats?.TrafficStatsAvailable != true) return "--";
+        return FormatBytes((long?)(upload ? stats.TotalUplinkBytes : stats.TotalDownlinkBytes));
+    }
+
+    private static string FormatBusinessTrafficTotal(RuntimeDashboardStats? stats, bool upload)
+    {
+        if (stats?.BusinessTrafficStatsAvailable != true) return "--";
+        return FormatBytes((long?)(upload ? stats.BusinessUplinkBytes : stats.BusinessDownlinkBytes));
+    }
+
+    private static string FormatBusinessTrafficSampleCaption(RuntimeDashboardStats? stats)
+    {
+        if (stats is null) return "等待采样";
+        if (!stats.BusinessTrafficStatsAvailable) return "业务流量统计不可用";
+        return stats.BusinessTrafficSampledAt.HasValue
+            ? $"本次启动累计，采样于 {stats.BusinessTrafficSampledAt.Value.LocalDateTime:HH:mm:ss}"
+            : "本次启动累计";
+    }
+
+    private static string FormatTrafficSampleCaption(RuntimeDashboardStats? stats)
+    {
+        if (stats is null) return "等待采样";
+        if (!stats.TrafficStatsAvailable) return "流量统计不可用";
+        return stats.TrafficSampledAt.HasValue
+            ? $"采样于 {stats.TrafficSampledAt.Value.LocalDateTime:HH:mm:ss}"
+            : "等待采样";
+    }
+
+    private static string FormatBytes(long? bytes)
+        => bytes.HasValue ? FormatBytes((double)Math.Max(0, bytes.Value)) : "--";
+
+    private static string FormatBytes(double bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB", "PB"];
+        var value = Math.Max(0, bytes);
+        var unit = 0;
+        while (value >= 1024 && unit < units.Length - 1)
+        {
+            value /= 1024;
+            unit++;
+        }
+
+        return $"{value:0.##} {units[unit]}";
+    }
+
+    private static string FormatIpAddresses(RuntimeDashboardStats? stats)
+    {
+        if (stats?.IpAddresses is not { Count: > 0 } addresses) return "--";
+        var shown = addresses.Take(2).ToArray();
+        var suffix = addresses.Count > shown.Length ? $" +{addresses.Count - shown.Length}" : string.Empty;
+        return string.Join(" / ", shown) + suffix;
+    }
+
+    private static string FormatNumber(int? value)
+        => value.HasValue ? value.Value.ToString("N0", CultureInfo.InvariantCulture) : "--";
+
+    public ValueTask DisposeAsync()
+    {
+        _statsCts?.Cancel();
+        _timer?.Dispose();
+        _statsCts?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

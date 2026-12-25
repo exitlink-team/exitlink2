@@ -1,0 +1,46 @@
+@page "/settings/updating"
+@model ExitLink.Web.Pages.UpdatingModel
+@{ Layout = null; }
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>正在升级 · ExitLink</title>
+    <link rel="stylesheet" href="/site.css">
+</head>
+<body>
+    <main class="update-progress">
+        <img src="/mark.svg" width="36" height="36" alt="ExitLink">
+        <h1>正在升级到 @Model.Target</h1>
+        <p role="status">安装完成后会自动返回。关闭此页不会中断升级。</p>
+        <a class="update-link" href="/settings/update">返回系统更新</a>
+    </main>
+    <script>
+        const statusText = document.querySelector('[role=status]');
+        const deadline = Date.now() + 35 * 60 * 1000;
+        async function poll() {
+            try {
+                const response = await fetch('/settings/updating?handler=Status', {
+                    cache: 'no-store', signal: AbortSignal.timeout(8000)
+                });
+                if (response.redirected || response.status === 401 || response.status === 403) {
+                    location.replace('/settings/update');
+                    return;
+                }
+                if (!response.ok) throw new Error('Waiting for panel');
+                if (!(await response.json()).running) {
+                    location.replace('/settings/update');
+                    return;
+                }
+                statusText.textContent = '正在安装和检查服务，完成后会自动返回。';
+            } catch {
+                statusText.textContent = '正在等待面板恢复连接…';
+            }
+            if (Date.now() < deadline) setTimeout(poll, 3000);
+            else statusText.textContent = '等待超时。请在服务器上运行 sudo exitlink status 检查状态。';
+        }
+        setTimeout(poll, 3000);
+    </script>
+</body>
+</html>

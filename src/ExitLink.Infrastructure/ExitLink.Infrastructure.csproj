@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>ExitLink.Infrastructure</RootNamespace>
+    <AssemblyName>ExitLink.Infrastructure</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.12" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.12" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ExitLink.Domain\ExitLink.Domain.csproj" />
+    <ProjectReference Include="..\ExitLink.Application\ExitLink.Application.csproj" />
+    <ProjectReference Include="..\ExitLink.Grpc.Xray\ExitLink.Grpc.Xray.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ExitLink.Infrastructure.Tests" />
+  </ItemGroup>
+
+</Project>

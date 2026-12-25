@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ExitLink.Domain/ExitLink.Domain.csproj" />
+    <Project Path="src/ExitLink.Application/ExitLink.Application.csproj" />
+    <Project Path="src/ExitLink.Infrastructure/ExitLink.Infrastructure.csproj" />
+    <Project Path="src/ExitLink.Grpc.Xray/ExitLink.Grpc.Xray.csproj" />
+    <Project Path="src/ExitLink.Web/ExitLink.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ExitLink.Infrastructure.Tests/ExitLink.Infrastructure.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,161 @@
+@page "/online"
+@attribute [Authorize]
+@implements IDisposable
+@inject IOnlineSnapshotService OnlineSnapshots
+@inject MonitoringService Monitoring
+@inject IDialogService Dialog
+@inject ISnackbar Snackbar
+
+<PageTitle>在线连接 - ExitLink</PageTitle>
+
+<section class="app-page">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">实时监控</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">在线连接</MudText>
+            <div class="app-page-subtitle">查看当前在线的客户端源 IP 和归属出口节点。</div>
+        </div>
+        <div class="app-page-actions">
+            <MudText Typo="Typo.body2">@(_sampledAt is { } at ? $"采样于 {at.LocalDateTime:HH:mm:ss}" : "")</MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Refresh"
+                       Disabled="_loading" OnClick="LoadAsync">刷新</MudButton>
+            <MudSwitch T="bool" @bind-Value="_autoRefresh" Color="Color.Primary" Label="自动刷新" />
+            <MudSelect T="int" @bind-Value="_interval" @bind-Value:after="UpdateInterval" Variant="Variant.Outlined"
+                       Margin="Margin.Dense" Disabled="@(!_autoRefresh)" Style="width: 110px;">
+                <MudSelectItem T="int" Value="10">10 秒</MudSelectItem>
+                <MudSelectItem T="int" Value="15">15 秒</MudSelectItem>
+                <MudSelectItem T="int" Value="30">30 秒</MudSelectItem>
+            </MudSelect>
+        </div>
+    </div>
+
+    <MudPaper Class="app-toolbar" Elevation="0">
+        <MudStack Row="true" Spacing="2" Class="mb-3" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+            <MudChip T="string" Size="Size.Small" Color="Color.Success">源 IP：@_rows.Length</MudChip>
+            <MudChip T="string" Size="Size.Small" Color="Color.Info">在线节点：@_nodeCount</MudChip>
+            <MudChip T="string" Size="Size.Small" Color="Color.Default">连接关系：@_relationCount</MudChip>
+        </MudStack>
+        <MudGrid Class="advanced-toolbar-grid" Style="align-items: center;" Spacing="2">
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="_search" T="string" Label="按源 IP / 出口节点 / 备注过滤"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Clearable="true"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Tune"
+                              OnAdornmentClick="OpenFilterAsync" Class="advanced-adornment-field advanced-toolbar-field" />
+            </MudItem>
+            <MudItem xs="8" sm="4">
+                <MudSelect T="string" @bind-Value="_sort" Label="排序字段" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelectItem T="string" Value="@("源 IP")">源 IP</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("节点数量")">节点数量</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="4" sm="2" Class="advanced-toolbar-switch">
+                <MudSwitch T="bool" @bind-Value="_descending" Color="Color.Primary" Label="降序" />
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+
+    <MudTable T="SourceConnection" Items="FilteredConnections" Class="app-table mt-3" Dense="true" Hover="true"
+              Striped="true" Elevation="0" RowsPerPage="20" Loading="_loading">
+        <HeaderContent>
+            <MudTh>源 IP</MudTh>
+            <MudTh>归属出口节点</MudTh>
+            <MudTh>节点数量</MudTh>
+            <MudTh>状态</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="源 IP"><MudText Typo="Typo.body2" Style="font-family:monospace">@context.Ip</MudText></MudTd>
+            <MudTd DataLabel="归属出口节点">
+                @foreach (var node in context.Nodes)
+                {
+                    <MudChip T="string" Size="Size.Small" Href="@($"/ip-pool/edit/{node.Id}")">@node.Label</MudChip>
+                }
+            </MudTd>
+            <MudTd DataLabel="节点数量">@context.Nodes.Length</MudTd>
+            <MudTd DataLabel="状态"><MudChip T="string" Size="Size.Small" Color="Color.Success">在线</MudChip></MudTd>
+        </RowTemplate>
+        <NoRecordsContent>
+            <MudText>@(_sampledAt is null ? "暂时无法获取在线数据" : _rows.Length == 0 ? "当前没有在线连接" : "没有匹配的连接")</MudText>
+        </NoRecordsContent>
+        <PagerContent><MudTablePager PageSizeOptions="new[] { 20, 50, 100, 300 }" /></PagerContent>
+    </MudTable>
+</section>
+
+@code {
+    private readonly CancellationTokenSource _page = new();
+    private readonly PeriodicTimer _timer = new(TimeSpan.FromSeconds(10));
+    private int _interval = 10;
+    private bool _autoRefresh = true;
+    private bool _loading;
+    private string? _search;
+    private string _sort = "节点数量";
+    private bool _descending = true;
+    private SourceConnection[] _rows = [];
+    private int _nodeCount, _relationCount;
+    private DateTimeOffset? _sampledAt;
+
+    private IEnumerable<SourceConnection> FilteredConnections
+    {
+        get
+        {
+            var terms = IpEntrySearchTerms.Split(_search).Take(IpEntrySearchTerms.MaxTerms).ToArray();
+            var rows = _rows.Where(row => terms.Length == 0 || terms.Any(t =>
+                row.Ip.Contains(t, StringComparison.OrdinalIgnoreCase) || row.Nodes.Any(n => n.Matches(t))));
+            if (_sort == "源 IP") return _descending ? rows.OrderByDescending(r => r.Ip) : rows.OrderBy(r => r.Ip);
+            return rows.OrderBy(r => _descending ? -r.Nodes.Length : r.Nodes.Length).ThenBy(r => r.Ip);
+        }
+    }
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender) _ = RefreshLoopAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_loading || _page.IsCancellationRequested) return;
+        _loading = true;
+        try
+        {
+            var snapshot = await OnlineSnapshots.GetSnapshotAsync(_page.Token);
+            _rows = snapshot.XrayReachable ? await Monitoring.GetConnectionsAsync(snapshot, _page.Token) : [];
+            _nodeCount = _rows.SelectMany(r => r.Nodes).DistinctBy(n => n.Id).Count();
+            _relationCount = _rows.Sum(r => r.Nodes.Length);
+            _sampledAt = snapshot.XrayReachable ? snapshot.SampledAt : null;
+        }
+        catch (OperationCanceledException) when (_page.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            Snackbar.Add("在线连接刷新失败，请稍后重试。", Severity.Warning);
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task OpenFilterAsync()
+    {
+        var parameters = new DialogParameters { ["Value"] = _search, ["Label"] = "源 IP / 出口节点 / 备注" };
+        var dialog = await Dialog.ShowAsync<IpBatchInputDialog>("高级筛选", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if (await dialog.Result is { Canceled: false, Data: string value }) _search = value;
+    }
+
+    private void UpdateInterval() => _timer.Period = TimeSpan.FromSeconds(_interval);
+
+    private async Task RefreshLoopAsync()
+    {
+        while (await _timer.WaitForNextTickAsync())
+        {
+            if (!_autoRefresh) continue;
+            await LoadAsync();
+            if (!_page.IsCancellationRequested) StateHasChanged();
+        }
+    }
+
+    public void Dispose()
+    {
+        _timer.Dispose();
+        _page.Cancel();
+        _page.Dispose();
+    }
+}

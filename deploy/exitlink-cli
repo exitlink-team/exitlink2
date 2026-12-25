@@ -1,0 +1,569 @@
+#!/usr/bin/env bash
+# ExitLink 管理命令。安装脚本把它链接为 /usr/local/bin/exitlink，指向当前版本目录，升级和回滚时自动跟着切换。
+# 不带参数时进入菜单，带子命令时直接执行，用法见 exitlink help。
+set -uo pipefail
+
+readonly BASE=/opt/exitlink
+readonly CURRENT=$BASE/current
+readonly DATA=$BASE/data
+readonly SERVICE=exitlink.service
+readonly UPDATE_STATUS=/run/exitlink-update.status
+readonly INSTALL_LOCK=/run/exitlink-install.lock
+readonly TCP_CC=net.ipv4.tcp_congestion_control
+readonly BBR_CONF=/etc/sysctl.d/90-exitlink-bbr.conf
+# 就绪检查始终通过回环地址，不能依赖 NAT 回流或公网防火墙。
+readonly HEALTH_URL=https://127.0.0.1:5080
+panel_url() {
+    local address
+    if [[ -f $CURRENT/panel-address ]]; then
+        read -r address < "$CURRENT/panel-address" || return 1
+        local detected
+        if [[ -f /run/exitlink/panel-ip ]] && detected=$(runuser -u exitlink -- head -c 16 /run/exitlink/panel-ip) &&
+            [[ $detected =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then address=$detected; fi
+        [[ $address != auto ]] || address='<服务器公网IP>'
+        printf 'https://%s:5080' "$address"
+    else
+        printf '%s' "$HEALTH_URL"
+    fi
+}
+readonly TAG_PATTERN='^v[0-9][0-9A-Za-z.-]*$'
+readonly REPO_PATTERN='^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$'
+ASSUME_YES=0
+
+fail() {
+    printf 'exitlink：%s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+用法：sudo exitlink [命令] [-y]
+不带命令时进入交互菜单。
+
+  status               查看版本、服务和初始化状态
+  network [status]     查看 TCP 拥塞控制、网卡队列和连接跟踪用量
+  network bbr          启用整机 TCP BBR，保存原设置
+  network restore      撤销本命令设置的 BBR
+  start | stop | restart
+                       启动、停止或重启服务（停止和重启会断开所有代理连接）
+  logs [-f]            查看最近的日志；-f 持续跟踪，Ctrl+C 退出
+  reset-password       重置管理员密码，按提示输入新密码
+  setup-url            显示首次设置的专属链接
+  cert [status|retry]  查看公网证书状态，或立即重新检查申请/续期
+  update [vX.Y.Z]      升级到最新正式版或指定版本
+  uninstall [--purge]  卸载服务和程序；--purge 同时删除全部数据
+  version              显示已安装的版本
+
+  -y, --yes            跳过确认，用于脚本
+EOF
+}
+
+require_root() {
+    [[ $EUID -eq 0 ]] || fail '需要 root 权限，请用 sudo exitlink 运行。'
+    [[ -x $CURRENT/exitlink-server ]] || fail "没有找到已安装的 ExitLink（$CURRENT）。"
+}
+
+no_args() {
+    (($# == 0)) || fail "多余的参数：$*"
+}
+
+installed_version() {
+    local version=''
+    if [[ -r $CURRENT/VERSION ]]; then
+        read -r version < "$CURRENT/VERSION" || true
+    fi
+    printf '%s\n' "${version:-未知}"
+}
+
+service_state() {
+    case $(systemctl is-active "$SERVICE" 2>/dev/null) in
+        active) echo '运行中' ;;
+        activating | reloading) echo '启动中' ;;
+        deactivating) echo '停止中' ;;
+        failed) echo '启动失败' ;;
+        *) echo '已停止' ;;
+    esac
+}
+
+# 未完成初始化时，服务每次启动都会生成新的口令文件，完成初始化后删除。
+setup_pending() {
+    [[ -s $DATA/setup.token ]]
+}
+
+confirm() {
+    local answer=''
+    ((ASSUME_YES)) && return 0
+    [[ -t 0 ]] || fail "$1 非交互环境请加 -y 确认。"
+    read -r -p "$1 [y/N] " answer || true
+    if [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
+        return 0
+    fi
+    echo '已取消。'
+    return 1
+}
+
+# 与 install.sh 的就绪判断相同：服务处于运行状态，并且面板能用自己的证书完成 HTTPS 请求。
+wait_ready() {
+    local _
+    for _ in {1..30}; do
+        if systemctl is-active --quiet "$SERVICE" && [[ -s $DATA/panel.crt ]] &&
+            curl --noproxy '*' -fs -m 2 --cacert "$DATA/panel.crt" "$HEALTH_URL/login" -o /dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+cmd_status() {
+    no_args "$@"
+    printf '版本：%s\n' "$(installed_version)"
+    printf '服务：%s\n' "$(service_state)"
+    if setup_pending; then
+        echo '初始化：未完成，运行 sudo exitlink setup-url 查看初始化地址'
+    elif [[ -e $DATA/exitlink.db ]]; then
+        echo '初始化：已完成'
+    else
+        echo '初始化：服务还没有成功启动过'
+    fi
+    printf '面板：%s\n' "$(panel_url)"
+    printf '数据：%s\n\n' "$DATA"
+    systemctl --no-pager --lines=0 status "$SERVICE"
+    return 0
+}
+
+network_status() {
+    local count max previous
+    printf 'CPU：%s 核\n' "$(nproc 2>/dev/null || echo 未知)"
+    awk '/^MemTotal:/ {printf "内存：%.0f MiB\n", $2 / 1024}' /proc/meminfo
+    printf 'TCP 默认拥塞控制：%s（当前可用：%s）\n' "$(sysctl -n "$TCP_CC" 2>/dev/null || echo 未知)" \
+        "$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || echo 未知)"
+    if [[ -e $BBR_CONF || -L $BBR_CONF ]]; then
+        if previous=$(bbr_previous); then
+            printf 'ExitLink 持久化配置：bbr（原值 %s）\n' "$previous"
+        else
+            printf '配置文件不是 ExitLink 原始配置，不会修改：%s\n' "$BBR_CONF"
+        fi
+    fi
+    printf '默认队列：%s\n' "$(sysctl -n net.core.default_qdisc 2>/dev/null || echo 未知)"
+    if command -v tc >/dev/null; then
+        tc qdisc show | awk '/ root / {print "  " $0}' || echo '无法读取网卡队列。'
+    else
+        echo '未找到 tc（iproute2），无法查看网卡实际队列。'
+    fi
+    count=$(sysctl -n net.netfilter.nf_conntrack_count 2>/dev/null)
+    max=$(sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null)
+    if [[ $count =~ ^[0-9]+$ && $max =~ ^[1-9][0-9]*$ ]]; then
+        printf '连接跟踪：%s / %s（%d%%）\n' "$count" "$max" "$((100 * count / max))"
+    else
+        echo '连接跟踪：不可用或尚未加载。'
+    fi
+}
+
+# 原值随配置保存，不执行配置文件；只认本工具生成且未被编辑的内容。
+bbr_config() {
+    printf '# ExitLink BBR previous=%s\n%s = bbr\n' "$1" "$TCP_CC"
+}
+
+bbr_previous() {
+    local header previous
+    [[ -f $BBR_CONF && ! -L $BBR_CONF ]] || return 1
+    IFS= read -r header < "$BBR_CONF" || return 1
+    previous=${header#'# ExitLink BBR previous='}
+    [[ $previous =~ ^[[:alnum:]_-]{1,15}$ && $previous != bbr ]] || return 1
+    cmp -s "$BBR_CONF" <(bbr_config "$previous") || return 1
+    printf '%s\n' "$previous"
+}
+
+set_congestion() {
+    local actual
+    sysctl -w "$TCP_CC=$1" >/dev/null || return 1
+    if ! actual=$(sysctl -n "$TCP_CC"); then
+        # 写入成功但无法确认时回退本次操作，若回退也失败则保留原值记录。
+        sysctl -w "$TCP_CC=$2" >/dev/null || fail "无法核实或回退 TCP 设置，请检查 $BBR_CONF。"
+        return 1
+    fi
+    [[ $actual == "$1" ]]
+}
+
+change_bbr() (
+    local current previous='' tmp
+    flock -n 9 || fail '无法锁定网络设置，请检查 flock 或稍后重试。'
+    command -v cmp >/dev/null || fail '缺少 cmp（diffutils），无法校验配置。'
+    current=$(sysctl -n "$TCP_CC") || fail '无法读取 TCP 拥塞控制，请检查 sysctl 和内核支持。'
+    [[ $current =~ ^[[:alnum:]_-]{1,15}$ ]] || fail '无法识别当前的 TCP 拥塞控制。'
+    if [[ -e $BBR_CONF || -L $BBR_CONF ]]; then
+        previous=$(bbr_previous) || fail "配置文件已被修改或不属于 ExitLink，未操作：$BBR_CONF"
+    fi
+    if [[ $1 == restore ]]; then
+        [[ -n $previous ]] || { echo '没有由 ExitLink 管理的 BBR 配置。'; return 0; }
+        if [[ $current == bbr ]]; then
+            confirm "将整机 TCP 默认拥塞控制恢复为 $previous，继续吗？" || return 0
+        else
+            confirm "当前值已变为 $current，只移除 ExitLink 的持久化配置，继续吗？" || return 0
+        fi
+        [[ $(bbr_previous) == "$previous" && $(sysctl -n "$TCP_CC") == "$current" ]] || fail '确认期间配置已变动，请重试。'
+        if [[ $current == bbr ]]; then
+            set_congestion "$previous" "$current" || fail "无法恢复 $previous，保留 $BBR_CONF 以便重试。"
+        fi
+        rm -- "$BBR_CONF" || fail "未能移除 $BBR_CONF，请检查后重试。"
+        echo '已移除 ExitLink 的 BBR 配置。'
+        return 0
+    fi
+    [[ $current != bbr ]] || { echo '整机默认已是 BBR，未修改配置。'; return 0; }
+    [[ -z $previous ]] || fail '已有 BBR 配置，但当前算法不是 BBR。请检查其他 sysctl 配置，或先执行 exitlink network restore。'
+    confirm "将整机 TCP 默认拥塞控制从 $current 改为 bbr，卸载后也会保留。继续吗？" || return 0
+    [[ $(sysctl -n "$TCP_CC") == "$current" ]] || fail '确认期间拥塞控制已变动，请重试。'
+    # 临时文件不以 .conf 结尾。硬链接原子发布，不覆盖已有的系统配置。
+    tmp=$(mktemp "$BBR_CONF.XXXXXXXX") || fail "无法在 ${BBR_CONF%/*} 创建配置。"
+    trap 'rm -f -- "$tmp"' EXIT
+    if ! bbr_config "$current" > "$tmp" || ! chmod 644 "$tmp" || ! ln -T "$tmp" "$BBR_CONF"; then
+        fail "无法保存 $BBR_CONF。"
+    fi
+    if ! set_congestion bbr "$current"; then
+        if [[ $BBR_CONF -ef $tmp ]]; then rm -- "$BBR_CONF" || fail "请手动检查 $BBR_CONF。"; fi
+        fail '未能启用 BBR，请检查内核是否支持 tcp_bbr 及是否有修改 sysctl 的权限。'
+    fi
+    echo '已启用整机 TCP BBR。不会重启服务；已有监听套接字可能仍使用原算法。'
+)
+
+cmd_network() {
+    (($# <= 1)) || fail '用法：exitlink network [status|bbr|restore]'
+    case ${1:-status} in
+        status) network_status ;;
+        bbr | restore) require_root && change_bbr "$1" 9<"$BASE" ;;
+        *) fail '用法：exitlink network [status|bbr|restore]' ;;
+    esac
+}
+
+cmd_start() {
+    no_args "$@"
+    systemctl start "$SERVICE" || fail '启动失败，请运行 sudo exitlink logs 查看原因。'
+    wait_ready || fail '服务没有在 30 秒内就绪，请运行 sudo exitlink logs 查看原因。'
+    echo '已启动。'
+}
+
+cmd_stop() {
+    no_args "$@"
+    confirm '停止服务会断开所有代理连接，确定停止吗？' || return 0
+    systemctl stop "$SERVICE" || fail '停止失败。'
+    echo '已停止。'
+}
+
+cmd_restart() {
+    no_args "$@"
+    confirm '重启服务会断开所有代理连接，确定重启吗？' || return 0
+    systemctl restart "$SERVICE" || fail '重启失败，请运行 sudo exitlink logs 查看原因。'
+    wait_ready || fail '服务没有在 30 秒内就绪，请运行 sudo exitlink logs 查看原因。'
+    echo '已重启。'
+}
+
+cmd_logs() {
+    case $# in
+        0) journalctl -u "$SERVICE" -n 100 --no-pager ;;
+        1)
+            [[ $1 == -f || $1 == --follow ]] || fail "未知参数：$1（用法：exitlink logs [-f]）"
+            journalctl -u "$SERVICE" -n 50 -f
+            ;;
+        *) fail '用法：exitlink logs [-f]' ;;
+    esac
+}
+
+cmd_reset_password() {
+    no_args "$@"
+    command -v runuser >/dev/null || fail '缺少 runuser（util-linux），无法切换到 exitlink 用户。'
+    # 与服务使用同一身份读写数据目录。新密码由程序隐藏输入，不经过命令行参数。
+    runuser -u exitlink -- "$CURRENT/exitlink-server" reset-password
+}
+
+cmd_cert() {
+    [[ $# -le 1 ]] || fail '用法：sudo exitlink cert [status|retry]'
+    if [[ ! -f $CURRENT/panel-acme ]]; then echo '未启用自动公网证书。'; return 0; fi
+    systemctl is-active --quiet "$SERVICE" || fail '请先启动服务。'
+    local state expiry next
+    if ! read -r state expiry next < <(runuser -u exitlink -- head -c 120 /run/exitlink/cert-status 2>/dev/null); then
+        echo '公网证书：正在启动或使用自定义 TLS 配置。'
+        return 0
+    fi
+    case ${1:-status} in
+        retry|issue|renew)
+            [[ $state != skipped ]] || fail '未检测到可申请证书的公网 IPv4。'
+            runuser -u exitlink -- touch /run/exitlink/cert-retry || fail '无法提交请求。'
+            echo '已请求检查证书，未到续期时间不会重复签发。'
+            return 0 ;;
+        status) ;;
+        *) fail '用法：sudo exitlink cert [status|retry]' ;;
+    esac
+    if [[ $expiry =~ ^[0-9TZ:-]+$ ]]; then
+        printf "公网证书：Let's Encrypt，过期时间 %s\n" "$expiry"
+    else
+        echo '公网证书：当前为自签名，浏览器可能警告，请勿跳过证书核验。'
+    fi
+    case $state in
+        requesting) echo '正在申请或续期，请稍后再次查看。' ;;
+        skipped) echo '未检测到可申请证书的公网 IPv4。' ;;
+        retry) echo '申请失败。请检查 TCP 80 的公网入站；若 80 已占用，请确认 TCP 443 空闲且公网可达。详情见 sudo exitlink logs。' ;;
+    esac
+    if [[ $next =~ ^[0-9][0-9TZ:-]+$ ]]; then printf '下次检查：%s\n' "$next"; fi
+}
+
+cmd_setup_url() {
+    no_args "$@"
+    if ! setup_pending; then
+        if [[ -e $DATA/exitlink.db ]]; then
+            echo "已完成初始化。面板地址：$(panel_url)"
+        else
+            echo '服务还没有成功启动过，请运行 sudo exitlink logs 查看原因。'
+        fi
+        return 0
+    fi
+    local token
+    [[ $(systemctl is-active "$SERVICE" 2>/dev/null) == active ]] || fail '请先启动服务再获取专属链接。'
+    [[ ! -L $DATA/setup.token && -f $DATA/setup.token ]] || fail '初始化链接不可用。'
+    token=$(<"$DATA/setup.token")
+    [[ $token =~ ^[A-Za-z0-9_-]{32}$ ]] || fail '初始化链接不可用，请重试。'
+    if [[ ! -f $CURRENT/panel-address ]]; then
+        echo '仅本机监听。可使用 SSH 隧道：ssh -N -L 5080:127.0.0.1:5080 用户@服务器'
+    fi
+    echo '请核对面板 IP 和证书。专属链接可创建管理员，切勿分享；重启或完成设置后失效。'
+    printf '专属设置链接：%s/setup#token=%s\n' "$(panel_url)" "$token"
+}
+
+install_source() {
+    local repo=''
+    [[ -r $BASE/install-source ]] || return 1
+    read -r repo < "$BASE/install-source" || true
+    [[ $repo =~ $REPO_PATTERN ]] || return 1
+    printf '%s\n' "$repo"
+}
+
+# /releases/latest 会重定向到 /releases/tag/<版本>，不用调用有频率限制的 GitHub API。
+latest_tag() {
+    local url prefix="https://github.com/$1/releases/tag"
+    url=$(curl --proto '=https' -fsSI -m 20 -o /dev/null -w '%{redirect_url}' \
+        "https://github.com/$1/releases/latest") || return 1
+    local base=${url%/*}
+    [[ ${base,,} == "${prefix,,}" && ${url##*/} =~ $TAG_PATTERN ]] || return 1
+    printf '%s\n' "${url##*/}"
+}
+
+cmd_update() {
+    local tag='' repo
+    case $# in
+        0) ;;
+        1)
+            [[ $1 =~ $TAG_PATTERN ]] || fail "版本号格式不对：$1（例如 v1.0.0）"
+            tag=$1
+            ;;
+        *) fail '用法：exitlink update [vX.Y.Z]' ;;
+    esac
+    repo=$(install_source) ||
+        fail '这台服务器是用本地安装包安装的，请用新版本的 install.sh 重新安装：sudo bash install.sh --local 安装包目录'
+    if [[ -z $tag ]]; then
+        tag=$(latest_tag "$repo") ||
+            fail "无法获取 $repo 的最新版本。请检查网络，或指定版本号：sudo exitlink update vX.Y.Z"
+        if [[ $tag == "$(installed_version)" ]]; then
+            echo "已是最新版本 $tag。"
+            return 0
+        fi
+    fi
+    confirm "将从 $repo 安装 $tag，重启服务、断开现有连接并默认开启公网面板（TCP 5080，80 空闲时提供 HTTP 跳转）。继续吗？" || return 0
+    install_tag "$repo" "$tag"
+}
+
+install_tag() {
+    local repo=$1 tag=$2 work status=0
+    shift 2
+    work=$(mktemp -d /tmp/exitlink-update.XXXXXXXX) || fail '无法创建临时目录。'
+    # 用目标版本自己的安装脚本；安装包的 SHA-256 仍由它校验。
+    if curl --proto '=https' --proto-redir '=https' --fail -sSL --retry 3 \
+        "https://github.com/$repo/releases/download/$tag/install.sh" -o "$work/install.sh"; then
+        bash "$work/install.sh" "$@" "$repo" "$tag" || status=$?
+    else
+        echo "exitlink：下载 $tag 的安装脚本失败。" >&2
+        status=1
+    fi
+    rm -rf -- "$work"
+    return "$status"
+}
+
+# Web 只允许从已知版本向上升级，不能使用 CLI 的指定版本重装或降级功能。
+newer_release() {
+    local part='(0|[1-9][0-9]{0,8})' i
+    local version="^v$part\\.$part\\.$part"
+    [[ $1 =~ $version(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]] || return 1
+    local from=("${BASH_REMATCH[@]}")
+    [[ $2 =~ $version$ ]] || return 1
+    for i in 1 2 3; do
+        if (( BASH_REMATCH[i] > from[i] )); then return 0; fi
+        if (( BASH_REMATCH[i] < from[i] )); then return 1; fi
+    done
+    [[ $1 == *-* ]]
+}
+
+update_status() {
+    printf '%s %s\n' "$1" "$2" > "$UPDATE_STATUS.tmp" &&
+        mv -f -- "$UPDATE_STATUS.tmp" "$UPDATE_STATUS"
+}
+
+# 仅由 systemd 套接字按需启动。客户端只能提供一个有长度限制的版本号，
+# 不能指定仓库、下载地址、脚本路径或安装参数。重启面板不会中断这个进程。
+web_update() (
+    umask 022
+    IFS= read -r -t 5 -n 40 tag || exit 1
+    exec 9>"$INSTALL_LOCK" || exit 1
+    flock -n 9 || fail '另一个安装任务正在运行。'
+    repo=$(install_source) || fail '缺少 GitHub 安装来源。'
+    [[ -f $CURRENT/update-repo && $(<"$CURRENT/update-repo") == "$repo" ]] || fail '安装来源不匹配。'
+    newer_release "$(installed_version)" "$tag" || fail '不是更高的正式版本。'
+    update_status running "$tag" || exit 1
+    trap 'update_status failed "$tag"' EXIT
+    echo accepted || exit 1
+    exec </dev/null >&2
+    [[ $(latest_tag "$repo") == "$tag" ]] || fail '最新正式版已变化或无法验证，请重新检查。'
+    options=()
+    if [[ ! -f $CURRENT/panel-address ]]; then
+        options+=(--loopback)
+    else
+        [[ -f $CURRENT/panel-acme ]] || options+=(--self-signed)
+        if [[ -f $CURRENT/panel-dynamic ]]; then
+            options+=(--public)
+        else
+            read -r address < "$CURRENT/panel-address" || fail '无法读取面板地址。'
+            options+=("--public=$address")
+        fi
+    fi
+    install_tag "$repo" "$tag" "${options[@]}" || exit 1
+    update_status success "$tag" || exit 1
+    trap - EXIT
+)
+
+cmd_uninstall() {
+    local purge=0
+    case $# in
+        0) ;;
+        1)
+            [[ $1 == --purge ]] || fail "未知参数：$1（用法：exitlink uninstall [--purge]）"
+            purge=1
+            ;;
+        *) fail '用法：exitlink uninstall [--purge]' ;;
+    esac
+    [[ -r $CURRENT/install.sh ]] || fail '当前版本没有附带 install.sh，请下载安装脚本后执行：sudo bash install.sh --uninstall'
+    if bbr_previous >/dev/null; then
+        echo '卸载会保留整机 BBR 设置。如需撤销，请先取消卸载并运行 sudo exitlink network restore。'
+    fi
+    # 安装脚本会删除版本目录，包括它自己和本命令；bash 已经打开了脚本文件，删除后仍能执行完。
+    if ((purge)); then
+        confirm '将卸载 ExitLink，并永久删除数据库、证书和密钥，无法恢复。确定吗？' || return 0
+        bash "$CURRENT/install.sh" --uninstall --purge
+    else
+        confirm "将卸载 ExitLink，数据保留在 $DATA。确定吗？" || return 0
+        bash "$CURRENT/install.sh" --uninstall
+    fi
+}
+
+# 菜单项在子 shell 里执行：fail 和 Ctrl+C 只结束当前操作，不会退出菜单。
+run() {
+    ("$@") || return 0
+}
+
+pause() {
+    local _
+    read -r -p '按回车返回菜单…' _ || true
+}
+
+menu_network() {
+    local choice
+    network_status
+    read -r -p '1) 启用整机 BBR  2) 恢复原设置  回车返回：' choice || return 0
+    case $choice in
+        1) cmd_network bbr ;;
+        2) cmd_network restore ;;
+    esac
+}
+
+menu_uninstall() {
+    local answer=''
+    read -r -p '是否同时删除全部数据（数据库、证书和密钥）？[y/N] ' answer || return 0
+    if [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
+        cmd_uninstall --purge
+    else
+        cmd_uninstall
+    fi
+}
+
+menu() {
+    local choice
+    trap 'echo' INT
+    while true; do
+        printf '\nExitLink 管理（版本 %s，%s）\n' "$(installed_version)" "$(service_state)"
+        cat <<'EOF'
+  1) 查看状态        5) 显示初始化地址
+  2) 重启服务        6) 升级
+  3) 查看日志        7) 卸载
+  4) 重置管理员密码  8) 网络状态与 BBR
+  0) 退出
+EOF
+        read -r -p '请选择：' choice || { echo; return 0; }
+        case $choice in
+            1) run cmd_status ;;
+            2) run cmd_restart ;;
+            3) run cmd_logs ;;
+            4) run cmd_reset_password ;;
+            5) run cmd_setup_url ;;
+            6) run cmd_update ;;
+            7)
+                run menu_uninstall
+                [[ -e $CURRENT ]] || return 0
+                ;;
+            8) run menu_network ;;
+            0 | q | Q) return 0 ;;
+            '') continue ;;
+            *)
+                echo '请输入 0-8。'
+                continue
+                ;;
+        esac
+        pause
+    done
+}
+
+main() {
+    local command=${1:-menu} arg
+    local args=()
+    (($#)) && shift
+    for arg in "$@"; do
+        case $arg in
+            -y | --yes) ASSUME_YES=1 ;;
+            *) args+=("$arg") ;;
+        esac
+    done
+    set -- "${args[@]}"
+    case $command in
+        menu)
+            require_root
+            no_args "$@"
+            menu
+            ;;
+        status) require_root && cmd_status "$@" ;;
+        network) cmd_network "$@" ;;
+        start) require_root && cmd_start "$@" ;;
+        stop) require_root && cmd_stop "$@" ;;
+        restart) require_root && cmd_restart "$@" ;;
+        logs | log) require_root && cmd_logs "$@" ;;
+        reset-password) require_root && cmd_reset_password "$@" ;;
+        cert) require_root && cmd_cert "$@" ;;
+        setup-url) require_root && cmd_setup_url "$@" ;;
+        update | upgrade) require_root && cmd_update "$@" ;;
+        --web-update) require_root && web_update ;;
+        uninstall) require_root && cmd_uninstall "$@" ;;
+        version | -v | --version) installed_version ;;
+        help | -h | --help) usage ;;
+        *)
+            usage >&2
+            exit 2
+            ;;
+    esac
+}
+
+main "$@"

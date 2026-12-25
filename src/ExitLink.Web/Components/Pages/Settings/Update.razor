@@ -1,0 +1,107 @@
+@page "/settings/update"
+@attribute [Authorize]
+@inject PanelUpdates Updates
+
+<PageTitle>系统更新 - ExitLink</PageTitle>
+
+@{ var job = Updates.Installation; }
+<section class="app-page update-page">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">系统运行</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">系统更新</MudText>
+            <div class="app-page-subtitle">@(Updates.Repository is null ? "当前安装未关联 GitHub 仓库。" : "启动时和每 6 小时检查一次正式版。只有你确认后才会安装并重启。")</div>
+        </div>
+        @if (Updates.Repository is not null)
+        {
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Refresh"
+                       Disabled="@(Check.Checking || job.State == "running")" OnClick="CheckNow">
+                @(Check.Checking ? "正在检查…" : "检查更新")
+            </MudButton>
+        }
+    </div>
+    <MudPaper Class="app-panel" Elevation="0">
+        <div class="app-section-title" role="status">
+            @if (job.State == "running") { <span>正在安装 @job.Tag</span> }
+            else if (Updates.Repository is null) { <span>本地安装</span> }
+            else if (Check.Checking || Check.CheckedAt is null) { <span>正在检查新版本…</span> }
+            else if (Check.Error is not null) { <span>暂时无法检查更新</span> }
+            else if (Check.Available) { <span class="update-notice">有新版本可用</span> }
+            else { <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" /> <span>暂无更新</span> }
+        </div>
+        <dl class="update-versions">
+            <div><dt>当前版本</dt><dd>@Updates.Current</dd></div>
+            @if (Updates.Repository is not null)
+            {
+                <div><dt>最新正式版</dt><dd>@(Check.Latest ?? "—")</dd></div>
+                <div><dt>上次检查（服务器时间）</dt><dd>@(Check.CheckedAt?.LocalDateTime.ToString("yyyy-MM-dd HH:mm") ?? "—")</dd></div>
+            }
+        </dl>
+        @if (job.State == "running")
+        {
+            <a class="update-link" href="/settings/updating" data-enhance-nav="false">查看升级进度 →</a>
+        }
+        else if (Updates.Repository is null)
+        {
+            <p class="app-section-note">本地安装包或源码运行时不会联网检查。请使用新版的 <code>install.sh --local</code> 升级。</p>
+        }
+        else
+        {
+            @if (Rejected is not null)
+            {
+                <MudAlert Severity="Severity.Error" Class="mb-3">未能确认升级请求。请重新检查版本，或查看服务器上的 exitlink-update.socket 状态。</MudAlert>
+            }
+            @if (job.State == "failed")
+            {
+                <MudAlert Severity="Severity.Error" Class="mb-3">上次升级到 @job.Tag 未完成。请核对当前版本，并在服务器查看 <code>sudo journalctl -u 'exitlink-update@@*'</code>。</MudAlert>
+            }
+            else if (job.State == "success" && job.Tag == Updates.Current)
+            {
+                <MudAlert Severity="Severity.Success" Class="mb-3">已成功升级到 @job.Tag，服务已恢复。</MudAlert>
+            }
+            @if (Check.Error is not null)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-3">@Check.Error</MudAlert>
+            }
+            <a class="update-link" href="@ReleaseUrl" target="_blank" rel="noopener noreferrer">查看 GitHub 发布说明 ↗</a>
+            @if (Check.Available && !Check.Checking)
+            {
+                @if (_confirm == Check.Latest)
+                {
+                    <form method="post" action="/settings/updating" class="mt-4">
+                        <AntiforgeryToken />
+                        <input type="hidden" name="target" value="@_confirm" />
+                        <MudAlert Severity="Severity.Warning" Class="update-warning">
+                            将从 @Updates.Current 升级到 @_confirm。面板和 Xray 会重启，所有代理连接都会断开。
+                            请先备份 /opt/exitlink/data。启动失败时会尝试切回上一版程序，但不会还原数据库。
+                        </MudAlert>
+                        <div class="app-form-actions">
+                            <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary">确认升级并重启</MudButton>
+                            <MudButton Variant="Variant.Outlined" OnClick="@(() => _confirm = null)">取消</MudButton>
+                        </div>
+                    </form>
+                }
+                else
+                {
+                    <div class="app-form-actions">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => _confirm = Check.Latest)">升级到 @Check.Latest</MudButton>
+                    </div>
+                }
+            }
+        }
+    </MudPaper>
+</section>
+
+@code {
+    [CascadingParameter] private ReleaseCheck Check { get; set; } = new();
+    [SupplyParameterFromQuery(Name = "rejected")] private string? Rejected { get; set; }
+    private string? _confirm;
+    private string ReleaseUrl => $"https://github.com/{Updates.Repository}/releases" +
+        (Check.Latest is null ? "" : $"/tag/{Check.Latest}");
+
+    private Task CheckNow()
+    {
+        _confirm = null;
+        return Updates.CheckAsync();
+    }
+}

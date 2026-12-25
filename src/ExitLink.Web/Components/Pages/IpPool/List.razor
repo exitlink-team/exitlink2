@@ -1,0 +1,691 @@
+@page "/ip-pool"
+@attribute [Authorize]
+@implements IAsyncDisposable
+@inject IIpEntryService Service
+@inject IOnlineSnapshotService OnlineSnapshots
+@inject NavigationManager Nav
+@inject IDialogService Dialog
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@using System.Text.Json
+
+<PageTitle>出口节点 - ExitLink</PageTitle>
+
+<section class="app-page ip-pool-page">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">节点资源</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">出口节点</MudText>
+            <div class="app-page-subtitle">管理出口节点，复制客户端链接或扫码导入。</div>
+        </div>
+        <div class="app-page-actions">
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.UploadFile"
+                       OnClick="OnQuickImport">
+                快捷导入
+            </MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                       OnClick="OnCreate">
+                新增
+            </MudButton>
+        </div>
+    </div>
+
+    <MudPaper Class="app-toolbar ip-pool-toolbar" Elevation="0">
+        <MudGrid Class="ip-pool-filters" Style="align-items: center;" Spacing="2">
+            <MudItem xs="12" sm="2" Class="ip-pool-filter-search">
+                <MudTextField @bind-Value="_search" T="string" Label="按出口地址、备注或账号搜索"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="false" Clearable="true"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Tune"
+                              OnAdornmentClick="OpenSearchAdvancedAsync"
+                              Class="advanced-adornment-field advanced-toolbar-field" />
+            </MudItem>
+            <MudItem xs="6" sm="2" Class="ip-pool-filter-status">
+                <MudSelect @bind-Value="_statusFilter" T="EntryStatus?" Label="状态" Variant="Variant.Outlined"
+                           Margin="Margin.Dense" Clearable="true">
+                    <MudSelectItem T="EntryStatus?" Value="null">全部</MudSelectItem>
+                    <MudSelectItem T="EntryStatus?" Value="EntryStatus.Enabled">启用</MudSelectItem>
+                    <MudSelectItem T="EntryStatus?" Value="EntryStatus.Disabled">停用</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="6" sm="2" Class="ip-pool-filter-country">
+                <MudAutocomplete T="string" @bind-Value="_countryFilter" Label="国家" Placeholder="中文名 / 国家码"
+                                 Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true" Strict="false"
+                                 ResetValueOnEmptyText="true" SearchFunc="CountryCatalog.Search" ToStringFunc="CountryCatalog.Text" />
+            </MudItem>
+            <MudItem xs="12" sm="2" Class="ip-pool-filter-date">
+                <MudDateRangePicker DateRange="_dateRange" DateRangeChanged="@(value => OnDateRangeChanged(value))"
+                                    Label="创建时间" Variant="Variant.Outlined"
+                                    Margin="Margin.Dense" Clearable="true" />
+            </MudItem>
+            <MudItem xs="6" sm="2" Class="ip-pool-filter-online-only">
+                <MudSwitch T="bool" Value="_onlineOnly" ValueChanged="OnOnlineOnlyChanged"
+                           Color="Color.Success" Label="仅在线" />
+            </MudItem>
+            <MudItem xs="6" sm="2" Class="ip-pool-filter-online-count">
+                <MudNumericField @bind-Value="_minOnlineIpCount" T="int?" Label="在线人数大于" Variant="Variant.Outlined"
+                                 Margin="Margin.Dense" Min="0" />
+            </MudItem>
+            <MudItem xs="6" sm="1" Class="ip-pool-filter-submit">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Search"
+                           FullWidth="true" OnClick="@OnQuery">
+                    查询
+                </MudButton>
+            </MudItem>
+        </MudGrid>
+    </MudPaper>
+
+    <MudPaper Class="app-toolbar ip-pool-selection-toolbar" Elevation="0">
+        <div class="ip-pool-selection-toolbar-actions">
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.ContentCopy"
+                       Class="ip-pool-selection-action" data-ip-pool-selection-action="true" OnClick="OnCopySelectedLinks">
+                复制选中链接<span class="ip-pool-selected-count" data-ip-pool-selected-count="true"></span>
+            </MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete"
+                       Class="ip-pool-selection-action" data-ip-pool-selection-action="true" OnClick="OnDeleteSelected">
+                删除选中<span class="ip-pool-selected-count" data-ip-pool-selected-count="true"></span>
+            </MudButton>
+        </div>
+    </MudPaper>
+
+    <MudTable T="IpEntryListItem" ServerData="LoadPageAsync" @ref="_table" Class="app-table ip-pool-table" Dense="true" Hover="true"
+              Bordered="false" Striped="true" Elevation="0" @bind-RowsPerPage="_rowsPerPage"
+              FixedHeader="true" FixedFooter="true" Height="100%"
+              Virtualize="true" OverscanCount="6" ItemSize="72">
+        <HeaderContent>
+            <MudTh Style="width:48px">
+                <input class="ip-pool-selection-checkbox" type="checkbox" aria-label="选择当前页" data-ip-pool-select-all="true" />
+            </MudTh>
+            <MudTh Style="width:72px">ID</MudTh>
+            <MudTh Style="width:240px">出口节点</MudTh>
+            <MudTh Style="width:112px">国家</MudTh>
+            <MudTh Style="width:244px">协议</MudTh>
+            <MudTh Style="width:92px">状态</MudTh>
+            <MudTh Style="width:120px">在线</MudTh>
+            <MudTh Style="width:132px">创建日期</MudTh>
+            <MudTh Style="width:174px">操作</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="选择">
+                <input class="ip-pool-selection-checkbox" type="checkbox" value="@context.Id" aria-label="选择 @context.Address"
+                       disabled="@(!CanModify(context))" data-ip-pool-select="true" />
+            </MudTd>
+            <MudTd DataLabel="ID">@context.Id</MudTd>
+            <MudTd DataLabel="出口节点">
+                <div class="ip-pool-entry-cell">
+                    <div class="ip-pool-entry-main">
+                        @if (context.OutboundMode == OutboundMode.LocalDirect)
+                        {
+                            @("本机直出")
+                        }
+                        else
+                        {
+                            @context.OutboundEndpoint
+                        }
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(context.Remark))
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="ip-pool-entry-meta">@context.Remark</MudText>
+                    }
+                </div>
+            </MudTd>
+            <MudTd DataLabel="国家">@(context.CountryCode is null ? "—" : CountryCatalog.Text(context.CountryCode))</MudTd>
+            <MudTd DataLabel="协议">
+                <div class="ip-pool-chip-row ip-pool-protocol-cell">
+                    @foreach (var p in context.Protocols)
+                    {
+                        <MudChip T="string" Size="Size.Small">@(p == ProtocolCode.Socks ? "SOCKS5" : p == ProtocolCode.Vless ? "VLESS" : "VMess")</MudChip>
+                    }
+                    <MudIconButton Icon="@Icons.Material.Filled.QrCode" Color="Color.Primary" Size="Size.Small"
+                                   Class="ip-pool-qr-button" title="扫码导入" aria-label="@($"节点 {context.Id} 扫码导入")"
+                                   Disabled="@(context.Protocols.Count == 0 || context.Status != EntryStatus.Enabled)"
+                                   OnClick="() => OnShowLinks(context.Id, qrCode: true)" />
+                </div>
+            </MudTd>
+            <MudTd DataLabel="状态">
+                <div class="ip-pool-state-cell">
+                    <MudChip T="string" Size="Size.Small"
+                             Color="@(context.Status == EntryStatus.Enabled ? Color.Success : Color.Default)">
+                        @(context.Status == EntryStatus.Enabled ? "启用" : "停用")
+                    </MudChip>
+                </div>
+            </MudTd>
+            <MudTd DataLabel="在线">
+                @{
+                    var online = GetOnline(context);
+                }
+                <MudTooltip Text="@(online is { OnlineIpCount: > 0 } ? string.Join("、", online.OnlineIps) : "当前没有在线 IP")">
+                    <MudChip T="string" Size="Size.Small" Color="@(online is { OnlineIpCount: > 0 } ? Color.Success : Color.Default)">
+                        @(online?.OnlineIpCount.ToString() ?? "—")
+                    </MudChip>
+                </MudTooltip>
+            </MudTd>
+            <MudTd DataLabel="创建日期">
+                <span class="ip-pool-date-cell">@context.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</span>
+            </MudTd>
+            <MudTd DataLabel="操作">
+                <div class="ip-pool-row-actions">
+                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" title="编辑"
+                                   Disabled="@(!CanModify(context))"
+                                   OnClick="() => OnEdit(context.Id)" />
+                    <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" title="复制客户端链接"
+                                   Disabled="@(!CanModify(context))"
+                                   OnClick="() => OnShowLinks(context.Id)" />
+                    <MudIconButton
+                        Icon="@(context.Status == EntryStatus.Enabled ? Icons.Material.Filled.PauseCircle : Icons.Material.Filled.PlayCircle)"
+                        Size="Size.Small" title="@(context.Status == EntryStatus.Enabled ? "停用" : "启用")"
+                        Disabled="@(!CanModify(context))"
+                        OnClick="() => OnToggle(context)" />
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" title="删除"
+                                   Disabled="@(!CanModify(context))"
+                                   OnClick="() => OnDelete(context)" />
+                </div>
+            </MudTd>
+        </RowTemplate>
+        <NoRecordsContent>
+            <MudText>暂无数据</MudText>
+        </NoRecordsContent>
+        <LoadingContent>
+            <MudText>加载中…</MudText>
+        </LoadingContent>
+        <PagerContent>
+            <MudTablePager PageSizeOptions="new[] { 20, 50, 100, 300, 500, 1000 }" />
+        </PagerContent>
+    </MudTable>
+</section>
+
+@code {
+    private const string FilterStorageKey = "exitlink.ipPool.filters";
+
+    private MudTable<IpEntryListItem>? _table;
+    private Dictionary<long, IpEntryListItem> _currentItemsById = new();
+    private long[] _currentPageIds = Array.Empty<long>();
+    private OnlineCountSnapshot _onlineSnapshot = OnlineCountSnapshot.Empty;
+    private HashSet<long>? _lastOnlineFilteredEntryIds;
+    private bool _resetClientSelectionPending;
+    private string? _search;
+    private EntryStatus? _statusFilter;
+    private string? _countryFilter;
+    private DateRange? _dateRange;
+    private bool _onlineOnly;
+    private int? _minOnlineIpCount;
+    private bool _filtersRestored;
+    private int _rowsPerPage = 20;
+    private PeriodicTimer? _refreshTimer;
+    private CancellationTokenSource? _refreshCts;
+
+    protected override void OnInitialized()
+    {
+        _refreshCts = new CancellationTokenSource();
+        _refreshTimer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        _ = RefreshLoopAsync(_refreshCts.Token);
+    }
+
+    private async Task RefreshLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (_refreshTimer is { } t && await t.WaitForNextTickAsync(ct))
+            {
+                _onlineSnapshot = await OnlineSnapshots.GetSnapshotAsync(ct);
+                var onlineFilteredEntryIds = GetOnlineFilteredEntryIds();
+                var onlineFilterChanged = TrackOnlineFilteredEntries(onlineFilteredEntryIds);
+
+                await InvokeAsync(async () =>
+                {
+                    if (onlineFilterChanged && _table is not null)
+                        await _table.ReloadServerData();
+                    else
+                        StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _refreshCts?.Cancel();
+        _refreshTimer?.Dispose();
+        _refreshCts?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender && !_resetClientSelectionPending) return;
+
+        try
+        {
+            if (firstRender)
+                await RestoreFilterStateAsync();
+
+            await JS.InvokeVoidAsync("exitLinkIpPoolSelection.init", _currentPageIds);
+            if (_resetClientSelectionPending)
+            {
+                _resetClientSelectionPending = false;
+                await JS.InvokeVoidAsync("exitLinkIpPoolSelection.clear", _currentPageIds);
+            }
+            else
+            {
+                await JS.InvokeVoidAsync("exitLinkIpPoolSelection.syncPage", _currentPageIds);
+            }
+        }
+        catch (JSException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private bool UsesOnlineFilters => _onlineOnly || _minOnlineIpCount.HasValue;
+
+    private long[]? GetOnlineFilteredEntryIds()
+    {
+        if (!UsesOnlineFilters)
+            return null;
+
+        return _onlineSnapshot.Entries.Values
+            .Where(e => (!_onlineOnly || e.OnlineIpCount > 0)
+                        && (!_minOnlineIpCount.HasValue || e.OnlineIpCount > _minOnlineIpCount.Value))
+            .Select(e => e.EntryId)
+            .ToArray();
+    }
+
+    private bool TrackOnlineFilteredEntries(long[]? entryIds)
+    {
+        if (entryIds is null)
+        {
+            _lastOnlineFilteredEntryIds = null;
+            return false;
+        }
+
+        var next = entryIds.ToHashSet();
+        if (_lastOnlineFilteredEntryIds is not null && _lastOnlineFilteredEntryIds.SetEquals(next))
+            return false;
+
+        _lastOnlineFilteredEntryIds = next;
+        return true;
+    }
+
+    private sealed record IpPoolFilterState(
+        string? Search,
+        EntryStatus? Status,
+        DateTime? CreatedFrom,
+        DateTime? CreatedTo,
+        bool OnlineOnly,
+        int? MinOnlineIpCount,
+        int RowsPerPage,
+        string? CountryCode);
+
+    private OnlineCountEntry? GetOnline(IpEntryListItem item)
+        => _onlineSnapshot.Entries.TryGetValue(item.Id, out var entry) ? entry : null;
+
+    private async Task<TableData<IpEntryListItem>> LoadPageAsync(TableState state, CancellationToken ct)
+    {
+        try
+        {
+            _onlineSnapshot = await OnlineSnapshots.GetSnapshotAsync(ct);
+            var onlineEntryIds = GetOnlineFilteredEntryIds();
+            TrackOnlineFilteredEntries(onlineEntryIds);
+            var page = await Service.ListAsync(new IpEntryQuery(
+                Search: _search,
+                Status: _statusFilter,
+                CountryCode: _countryFilter,
+                CreatedFrom: _dateRange?.Start?.Date.ToUniversalTime(),
+                CreatedTo: _dateRange?.End?.Date.AddDays(1).AddTicks(-1).ToUniversalTime(),
+                Page: state.Page + 1,
+                PageSize: state.PageSize,
+                EntryIds: onlineEntryIds), ct);
+
+            _currentItemsById = page.Items.ToDictionary(x => x.Id);
+            _currentPageIds = page.Items.Where(CanModify).Select(x => x.Id).ToArray();
+            _resetClientSelectionPending = true;
+            await SaveFilterStateAsync();
+
+            return new TableData<IpEntryListItem> { TotalItems = page.Total, Items = page.Items };
+        }
+        catch (OperationCanceledException)
+        {
+            _currentPageIds = _currentItemsById.Keys.ToArray();
+            return new TableData<IpEntryListItem> { TotalItems = _currentItemsById.Count, Items = _currentItemsById.Values.ToArray() };
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("加载失败：" + ex.Message, Severity.Error);
+            _currentPageIds = Array.Empty<long>();
+            return new TableData<IpEntryListItem> { TotalItems = 0, Items = Array.Empty<IpEntryListItem>() };
+        }
+    }
+
+    private async Task OnQuery()
+    {
+        WarnIfTooManySearchTerms();
+        await SaveFilterStateAsync();
+        await ClearClientSelectionAsync();
+        if (_table is null) return;
+        if (_table.CurrentPage != 0) _table.NavigateTo(0);
+        else await _table.ReloadServerData();
+    }
+
+    private void WarnIfTooManySearchTerms()
+    {
+        var count = IpEntrySearchTerms.Split(_search).Length;
+        if (count <= IpEntrySearchTerms.MaxTerms) return;
+
+        Snackbar.Add(
+            $"高级筛选最多 {IpEntrySearchTerms.MaxTerms} 条，去重后共 {count} 条，只按前 {IpEntrySearchTerms.MaxTerms} 条查询",
+            Severity.Warning);
+    }
+
+    private async Task OnDateRangeChanged(DateRange? value)
+    {
+        _dateRange = IsEmptyDateRange(value) ? null : value;
+        await SaveFilterStateAsync();
+    }
+
+    private static bool IsEmptyDateRange(DateRange? value)
+        => value is null || (!value.Start.HasValue && !value.End.HasValue);
+
+    private async Task OpenSearchAdvancedAsync()
+    {
+        var value = await OpenIpBatchDialogAsync("高级筛选", "出口地址 / 备注 / 账号");
+        if (value is null) return;
+
+        _search = value;
+        await OnQuery();
+    }
+
+    private async Task<string?> OpenIpBatchDialogAsync(string title, string label)
+    {
+        var parameters = new DialogParameters
+        {
+            ["Value"] = _search,
+            ["Label"] = label,
+            ["HelperText"] = $"一行一个关键词，最多 {IpEntrySearchTerms.MaxTerms} 条，也支持用逗号、空格或分号分隔；IP、域名、备注和账号都可以批量粘贴。"
+        };
+        var dialog = await Dialog.ShowAsync<IpBatchInputDialog>(title, parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        return result is not null && !result.Canceled ? result.Data as string : null;
+    }
+
+    private async Task OnOnlineOnlyChanged(bool value)
+    {
+        _onlineOnly = value;
+        await OnQuery();
+    }
+
+    private async Task RestoreFilterStateAsync()
+    {
+        try
+        {
+            var json = await JS.InvokeAsync<string?>("localStorage.getItem", FilterStorageKey);
+            if (!string.IsNullOrWhiteSpace(json))
+            {
+                var state = JsonSerializer.Deserialize<IpPoolFilterState>(json);
+                if (state is not null)
+                {
+                    _search = state.Search;
+                    _statusFilter = state.Status;
+                    _countryFilter = state.CountryCode;
+                    _dateRange = state.CreatedFrom.HasValue || state.CreatedTo.HasValue
+                        ? new DateRange(state.CreatedFrom, state.CreatedTo)
+                        : null;
+                    _onlineOnly = state.OnlineOnly;
+                    _minOnlineIpCount = state.MinOnlineIpCount;
+                    if (state.RowsPerPage > 0)
+                        _rowsPerPage = Math.Clamp(state.RowsPerPage, 1, 1000);
+                }
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _filtersRestored = true;
+        }
+
+        await (_table?.ReloadServerData() ?? Task.CompletedTask);
+        StateHasChanged();
+    }
+
+    private async Task SaveFilterStateAsync()
+    {
+        if (!_filtersRestored) return;
+
+        try
+        {
+            var state = new IpPoolFilterState(
+                _search,
+                _statusFilter,
+                _dateRange?.Start,
+                _dateRange?.End,
+                _onlineOnly,
+                _minOnlineIpCount,
+                _rowsPerPage,
+                _countryFilter);
+            await JS.InvokeVoidAsync("localStorage.setItem", FilterStorageKey, JsonSerializer.Serialize(state));
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task<long[]> GetSelectedIdsAsync()
+    {
+        try
+        {
+            return await JS.InvokeAsync<long[]>("exitLinkIpPoolSelection.getSelectedIds");
+        }
+        catch (JSException)
+        {
+            return Array.Empty<long>();
+        }
+        catch (InvalidOperationException)
+        {
+            return Array.Empty<long>();
+        }
+    }
+
+    private async Task ClearClientSelectionAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("exitLinkIpPoolSelection.clear");
+        }
+        catch (JSException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private string SelectionLabel(long id)
+        => _currentItemsById.TryGetValue(id, out var item) ? item.Address : $"#{id}";
+
+    private void OnCreate() => Nav.NavigateTo("/ip-pool/edit");
+
+    private static bool CanModify(IpEntryListItem _) => true;
+
+    private void OnEdit(long id) => Nav.NavigateTo($"/ip-pool/edit/{id}");
+
+    private async Task OnQuickImport()
+    {
+        var dialog = await Dialog.ShowAsync<QuickImportDialog>(
+            "快捷导入出口节点",
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is not null && !result.Canceled)
+        {
+            if (result.Data is IpEntryQuickImportResult importResult)
+                await OpenImportedBulkLinksAsync(importResult);
+            _ = InvokeAsync(ReloadTableAfterQuickImportAsync);
+        }
+    }
+
+    private async Task ReloadTableAfterQuickImportAsync()
+    {
+        try
+        {
+            await (_table?.ReloadServerData() ?? Task.CompletedTask);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("刷新出口节点列表失败：" + ex.Message, Severity.Warning);
+        }
+    }
+
+    private async Task OnShowLinks(long id, bool qrCode = false)
+    {
+        try
+        {
+            var share = await Service.BuildLinkShareInfoAsync(id, CancellationToken.None);
+            if (qrCode)
+            {
+                if (share.Links.Count == 0)
+                {
+                    Snackbar.Add("当前节点没有可用的协议链接", Severity.Info);
+                    return;
+                }
+                await Dialog.ShowAsync<QrCodeDialog>("扫码导入",
+                    new DialogParameters<QrCodeDialog> { { d => d.Share, share } },
+                    new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true, CloseButton = true, CloseOnEscapeKey = true });
+                return;
+            }
+            var parameters = new DialogParameters
+            {
+                ["Share"] = share,
+                ["EntryId"] = id
+            };
+            await Dialog.ShowAsync<LinksDialog>("客户端链接", parameters, new DialogOptions
+            {
+                MaxWidth = MaxWidth.Medium,
+                FullWidth = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("获取客户端链接失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task OnCopySelectedLinks()
+    {
+        var selectedIds = await GetSelectedIdsAsync();
+        if (selectedIds.Length == 0)
+        {
+            Snackbar.Add("请先选择出口节点", Severity.Info);
+            return;
+        }
+
+        try
+        {
+            await ShowBulkLinksDialogAsync(selectedIds, "批量复制客户端链接");
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("获取选中链接失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task OpenImportedBulkLinksAsync(IpEntryQuickImportResult result)
+    {
+        var ids = result.Rows
+            .Where(row => row.Success && row.Id.HasValue)
+            .Select(row => row.Id!.Value)
+            .ToArray();
+        if (ids.Length == 0) return;
+
+        try
+        {
+            await ShowBulkLinksDialogAsync(ids, "批量复制客户端链接");
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("获取客户端链接失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task ShowBulkLinksDialogAsync(IReadOnlyCollection<long> ids, string title)
+    {
+        var parameters = new DialogParameters
+        {
+            ["EntryIds"] = ids.ToArray()
+        };
+        await Dialog.ShowAsync<BulkLinksDialog>(title, parameters, new DialogOptions
+        {
+            MaxWidth = MaxWidth.Large,
+            FullWidth = true
+        });
+    }
+
+    private async Task OnToggle(IpEntryListItem entry)
+    {
+        try
+        {
+            if (entry.Status == EntryStatus.Enabled)
+                await Service.DisableAsync(entry.Id, CancellationToken.None);
+            else
+                await Service.EnableAsync(entry.Id, CancellationToken.None);
+
+            Snackbar.Add("状态已切换", Severity.Success);
+            await (_table?.ReloadServerData() ?? Task.CompletedTask);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("切换失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task OnDelete(IpEntryListItem entry)
+    {
+        var confirm = await Dialog.ShowMessageBox("确认删除", $"确定删除出口节点 {entry.Address} 吗？", yesText: "删除", cancelText: "取消");
+        if (confirm != true) return;
+
+        try
+        {
+            await Service.DeleteAsync(entry.Id, CancellationToken.None);
+            Snackbar.Add("已删除", Severity.Success);
+            await (_table?.ReloadServerData() ?? Task.CompletedTask);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("删除失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task OnDeleteSelected()
+    {
+        var selectedIds = (await GetSelectedIdsAsync()).OrderByDescending(x => x).ToArray();
+        if (selectedIds.Length == 0)
+        {
+            Snackbar.Add("请先选择出口节点", Severity.Info);
+            return;
+        }
+
+        var preview = string.Join("、", selectedIds.Take(3).Select(SelectionLabel));
+        if (selectedIds.Length > 3) preview += $" 等 {selectedIds.Length} 条";
+
+        var confirm = await Dialog.ShowMessageBox(
+            "确认批量删除",
+            $"确定删除选中的 {selectedIds.Length} 个出口节点吗？\n{preview}",
+            yesText: "删除",
+            cancelText: "取消");
+        if (confirm != true) return;
+
+        try
+        {
+            var deleted = await Service.DeleteManyAsync(selectedIds, CancellationToken.None);
+            await ClearClientSelectionAsync();
+            Snackbar.Add($"已删除 {deleted} 条", Severity.Success);
+            await (_table?.ReloadServerData() ?? Task.CompletedTask);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("批量删除失败：" + ex.Message, Severity.Error);
+        }
+    }
+}

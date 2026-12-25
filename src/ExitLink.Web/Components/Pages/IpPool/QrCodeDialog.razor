@@ -1,0 +1,74 @@
+@using QRCoder
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <DialogContent>
+        <div class="node-qr">
+            <MudText Typo="Typo.subtitle1">@Share.Alias</MudText>
+            <div class="node-qr-protocols" role="group" aria-label="选择导入协议">
+                @foreach (var protocol in Share.Links.Keys)
+                {
+                    <button type="button" aria-pressed="@(protocol == _protocol ? "true" : "false")"
+                            @onclick="() => Select(protocol)">@Label(protocol)</button>
+                }
+            </div>
+            @if (_image is not null)
+            {
+                <img class="node-qr-image" src="@_image" alt="@($"{Label(_protocol)} 节点二维码")" />
+                <div class="node-qr-hint" aria-live="polite">
+                    请用支持 @Label(_protocol) 的手机客户端扫码导入<br />
+                    二维码含节点凭据，请勿公开分享。
+                </div>
+            }
+            else
+            {
+                <MudAlert Severity="Severity.Warning">链接过长，无法生成二维码，请复制链接导入。</MudAlert>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton StartIcon="@Icons.Material.Filled.ContentCopy" Color="Color.Primary" OnClick="CopyAsync">复制当前链接</MudButton>
+        <MudButton OnClick="() => MudDialog.Close()">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public IpEntryLinkShareInfo Share { get; set; } = default!;
+    private string _protocol = "";
+    private string? _image;
+
+    protected override void OnInitialized() => Select(Share.Links.Keys.First());
+
+    private static string Label(string protocol) =>
+        protocol.StartsWith("VLESS", StringComparison.OrdinalIgnoreCase) ? "VLESS" : protocol;
+
+    private void Select(string protocol)
+    {
+        if (_protocol == protocol) return;
+        _protocol = protocol;
+        _image = CreateImage(Share.Links[protocol]);
+    }
+
+    internal static string? CreateImage(string link)
+    {
+        // Encode exactly the copied link, including its escaped alias. No external image service.
+        try
+        {
+            var png = PngByteQRCodeHelper.GetQRCode(link, QRCodeGenerator.ECCLevel.M, 6, drawQuietZones: true);
+            return "data:image/png;base64," + Convert.ToBase64String(png);
+        }
+        catch (QRCoder.Exceptions.DataTooLongException) { return null; }
+    }
+
+    private async Task CopyAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", Share.Links[_protocol]);
+            Snackbar.Add("已复制当前链接", Severity.Success);
+        }
+        catch (JSException) { Snackbar.Add("复制失败，请检查浏览器剪贴板权限", Severity.Error); }
+    }
+}

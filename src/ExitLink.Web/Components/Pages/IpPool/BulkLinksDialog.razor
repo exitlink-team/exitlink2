@@ -1,0 +1,372 @@
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject IIpEntryService Service
+
+<MudDialog>
+    <DialogContent>
+        <div class="app-dialog-content">
+        @if (_loading)
+        {
+            <MudStack Spacing="2" AlignItems="AlignItems.Center" Class="py-4">
+                <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+                <MudText Typo="Typo.body2" Color="Color.Secondary">正在生成客户端链接...</MudText>
+            </MudStack>
+        }
+        else if (!string.IsNullOrWhiteSpace(_loadError))
+        {
+            <MudAlert Severity="Severity.Error">@_loadError</MudAlert>
+        }
+        else if (Rows.Count == 0)
+        {
+            <MudText>选中的出口节点没有可用客户端链接。</MudText>
+        }
+        else
+        {
+            <MudStack Spacing="2">
+                @if (VisibleRows.Count > PreviewRows.Count)
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true">
+                        明细只预览前 @PreviewRows.Count 条，复制按钮仍会复制当前筛选下的全部 @VisibleRows.Count 条链接。
+                    </MudAlert>
+                }
+                <MudPaper Class="app-panel-soft" Elevation="0">
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="4">
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">出口节点</MudText>
+                            <MudText Typo="Typo.body1">@NodeCount</MudText>
+                        </MudItem>
+                        <MudItem xs="12" sm="4">
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">列表预览</MudText>
+                            <MudText Typo="Typo.body1">@PreviewRows.Count / @VisibleRows.Count</MudText>
+                        </MudItem>
+                        <MudItem xs="12" sm="4">
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">复制格式</MudText>
+                            <MudText Typo="Typo.body1">纯链接，每行一条</MudText>
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+
+                <MudStack Row="true" Spacing="1" Class="bulk-protocol-filter">
+                    @foreach (var option in ProtocolOptions)
+                    {
+                        <MudButton Variant="@ProtocolFilterVariant(option.Key)"
+                                   Color="@ProtocolFilterColor(option.Key)"
+                                   Size="Size.Small"
+                                   OnClick="@(() => SelectProtocol(option.Key))">
+                            @option.Label (@option.Count)
+                        </MudButton>
+                    }
+                </MudStack>
+
+                <MudTable T="BulkLinkRow"
+                          Items="@PreviewRows"
+                          Dense="true"
+                          Hover="true"
+                          Elevation="0"
+                          Class="app-table bulk-links-table"
+                          Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>链接别名</MudTh>
+                        <MudTh>协议</MudTh>
+                        <MudTh>客户端入口</MudTh>
+                        <MudTh>服务器出口</MudTh>
+                        <MudTh>客户端链接</MudTh>
+                        <MudTh Style="width:56px">操作</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="链接别名">
+                            <MudText Typo="Typo.body2" Class="bulk-link-alias">@Display(context.Alias)</MudText>
+                        </MudTd>
+                        <MudTd DataLabel="协议">
+                            <MudChip T="string" Size="Size.Small">@context.Protocol</MudChip>
+                        </MudTd>
+                        <MudTd DataLabel="客户端入口">@Display(context.ClientEntryHost)</MudTd>
+                        <MudTd DataLabel="服务器出口">@Display(context.OutboundEndpoint)</MudTd>
+                        <MudTd DataLabel="客户端链接">
+                            <MudTooltip Text="@context.Link">
+                                <MudText Typo="Typo.body2" Class="bulk-link-preview">@context.Link</MudText>
+                            </MudTooltip>
+                        </MudTd>
+                        <MudTd DataLabel="操作">
+                            <MudTooltip Text="复制此链接">
+                                <MudIconButton Icon="@Icons.Material.Filled.ContentCopy"
+                                               Size="Size.Small"
+                                               OnClick="() => CopyAsync(context)" />
+                            </MudTooltip>
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            </MudStack>
+        }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        @if (VisibleRows.Count > 0)
+        {
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.FactCheck" OnClick="CopyDetailsAsync">
+                复制明细
+            </MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="CopyAllAsync">
+                @CopyButtonText
+            </MudButton>
+        }
+        <MudButton OnClick="Close">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public IReadOnlyList<IpEntryLinkShareInfo>? Shares { get; set; }
+    [Parameter] public IReadOnlyCollection<long>? EntryIds { get; set; }
+
+    private const string AllProtocolsKey = "__all";
+    private const string DefaultProtocolKey = "vless";
+    private const int PreviewLimit = 200;
+    private string _selectedProtocolKey = AllProtocolsKey;
+    private IReadOnlyList<IpEntryLinkShareInfo> _shares = Array.Empty<IpEntryLinkShareInfo>();
+    private List<BulkLinkRow> _rows = new();
+    private IReadOnlyList<BulkLinkRow> _visibleRows = Array.Empty<BulkLinkRow>();
+    private IReadOnlyList<BulkLinkRow> _previewRows = Array.Empty<BulkLinkRow>();
+    private IReadOnlyList<ProtocolOption> _protocolOptions = Array.Empty<ProtocolOption>();
+    private bool _loading;
+    private string? _loadError;
+    private string? _activeLoadKey;
+    private string? _completedLoadKey;
+    private bool _initialProtocolSelected;
+    private int NodeCount => EntryIds?.Count ?? _shares.Count;
+    private string SelectedProtocolLabel => ProtocolOptions.FirstOrDefault(x => x.Key == _selectedProtocolKey)?.Label ?? "全部";
+    private string CopyButtonText => _selectedProtocolKey == AllProtocolsKey ? "复制全部链接" : $"复制 {SelectedProtocolLabel} 链接";
+    private IReadOnlyList<BulkLinkRow> Rows => _rows;
+    private IReadOnlyList<BulkLinkRow> VisibleRows => _visibleRows;
+    private IReadOnlyList<BulkLinkRow> PreviewRows => _previewRows;
+    private IReadOnlyList<ProtocolOption> ProtocolOptions => _protocolOptions;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Shares is not null)
+        {
+            _loading = false;
+            _loadError = null;
+            _activeLoadKey = null;
+            _completedLoadKey = null;
+            ApplyShares(Shares);
+            return;
+        }
+
+        var ids = EntryIds?.Where(id => id > 0).Distinct().ToArray() ?? Array.Empty<long>();
+        if (ids.Length == 0)
+        {
+            _loading = false;
+            _loadError = null;
+            _activeLoadKey = null;
+            _completedLoadKey = null;
+            ApplyShares(Array.Empty<IpEntryLinkShareInfo>());
+            return;
+        }
+
+        var loadKey = string.Join(",", ids);
+        if (_activeLoadKey == loadKey || _completedLoadKey == loadKey) return;
+
+        _activeLoadKey = loadKey;
+        _completedLoadKey = null;
+        _loading = true;
+        _loadError = null;
+        ApplyShares(Array.Empty<IpEntryLinkShareInfo>());
+
+        try
+        {
+            var shares = await Service.BuildLinkShareInfosAsync(ids, CancellationToken.None);
+            if (_activeLoadKey != loadKey) return;
+
+            ApplyShares(shares);
+            _completedLoadKey = loadKey;
+        }
+        catch (Exception ex)
+        {
+            if (_activeLoadKey != loadKey) return;
+
+            ApplyShares(Array.Empty<IpEntryLinkShareInfo>());
+            _loadError = "获取客户端链接失败：" + ex.Message;
+            _completedLoadKey = loadKey;
+        }
+        finally
+        {
+            if (_activeLoadKey == loadKey)
+            {
+                _activeLoadKey = null;
+                _loading = false;
+            }
+        }
+    }
+
+    private void ApplyShares(IReadOnlyList<IpEntryLinkShareInfo> shares)
+    {
+        _shares = shares;
+
+        _rows = _shares
+            .SelectMany(share => share.Links.Select(link => new BulkLinkRow(
+                share.Uuid,
+                share.Alias,
+                share.ClientEntryHost,
+                share.OutboundEndpoint,
+                link.Key,
+                ResolveProtocolKey(link.Key, link.Value),
+                ResolveProtocolLabel(link.Key, link.Value),
+                link.Value)))
+            .ToList();
+
+        _protocolOptions = BuildProtocolOptions(_rows);
+        if (!_initialProtocolSelected && _rows.Count > 0)
+        {
+            _selectedProtocolKey = _protocolOptions.Any(option => option.Key == DefaultProtocolKey)
+                ? DefaultProtocolKey
+                : AllProtocolsKey;
+            _initialProtocolSelected = true;
+        }
+        else if (_protocolOptions.All(option => option.Key != _selectedProtocolKey))
+        {
+            _selectedProtocolKey = AllProtocolsKey;
+        }
+
+        RefreshVisibleRows();
+    }
+
+    private void RefreshVisibleRows()
+    {
+        _visibleRows = _selectedProtocolKey == AllProtocolsKey
+            ? _rows
+            : _rows.Where(row => row.ProtocolKey == _selectedProtocolKey).ToList();
+        _previewRows = _visibleRows.Take(PreviewLimit).ToList();
+    }
+
+    private async Task CopyAsync(BulkLinkRow row)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", row.Link);
+            Snackbar.Add($"{row.Alias} {row.Protocol} 已复制", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("复制失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task CopyAllAsync()
+    {
+        var rows = VisibleRows;
+        if (rows.Count == 0) return;
+
+        try
+        {
+            var joined = string.Join("\n", rows.Select(row => row.Link));
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", joined);
+            Snackbar.Add($"已复制 {rows.Count} 条{SelectedProtocolLabel}链接", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("复制失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task CopyDetailsAsync()
+    {
+        var rows = VisibleRows;
+        if (rows.Count == 0) return;
+
+        try
+        {
+            var detailGroups = rows
+                .GroupBy(row => new { row.Uuid, row.Alias, row.ClientEntryHost, row.OutboundEndpoint })
+                .Select(group =>
+                    $"{group.Key.Alias}\n客户端入口: {Display(group.Key.ClientEntryHost)}\n服务器出口: {Display(group.Key.OutboundEndpoint)}\n" +
+                    string.Join("\n", group.Select(row => $"{row.Protocol}: {row.Link}")));
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", string.Join("\n\n", detailGroups));
+            Snackbar.Add($"已复制 {SelectedProtocolLabel} 链接明细", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("复制失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private void Close() => MudDialog.Close();
+
+    private void SelectProtocol(string key)
+    {
+        _selectedProtocolKey = key;
+        RefreshVisibleRows();
+    }
+
+    private static string Display(string? value)
+        => string.IsNullOrWhiteSpace(value) ? "—" : value;
+
+    private Variant ProtocolFilterVariant(string key)
+        => key == _selectedProtocolKey ? Variant.Filled : Variant.Outlined;
+
+    private Color ProtocolFilterColor(string key)
+        => key == _selectedProtocolKey ? Color.Primary : Color.Default;
+
+    private static IReadOnlyList<ProtocolOption> BuildProtocolOptions(IReadOnlyList<BulkLinkRow> rows)
+    {
+        var options = new List<ProtocolOption>
+        {
+            new(AllProtocolsKey, "全部", rows.Count, 0)
+        };
+
+        options.AddRange(rows
+            .GroupBy(row => new { row.ProtocolKey, row.ProtocolLabel })
+            .Select(group => new ProtocolOption(group.Key.ProtocolKey, group.Key.ProtocolLabel, group.Count(), ProtocolSort(group.Key.ProtocolKey)))
+            .OrderBy(option => option.Sort)
+            .ThenBy(option => option.Label, StringComparer.OrdinalIgnoreCase));
+
+        return options;
+    }
+
+    private static int ProtocolSort(string key) => key switch
+    {
+        AllProtocolsKey => 0,
+        "vless" => 10,
+        "vmess" => 20,
+        "socks" => 30,
+        "other" => 90,
+        _ => 80
+    };
+
+    private static string ResolveProtocolKey(string protocol, string link)
+    {
+        var value = $"{protocol} {link}".ToLowerInvariant();
+        if (value.Contains("vless")) return "vless";
+        if (value.Contains("vmess")) return "vmess";
+        if (value.Contains("socks")) return "socks";
+        return "other";
+    }
+
+    private static string ResolveProtocolLabel(string protocol, string link)
+    {
+        var key = ResolveProtocolKey(protocol, link);
+        return key switch
+        {
+            "vless" => "VLESS",
+            "vmess" => "VMess",
+            "socks" => "SOCKS5",
+            _ => "其他"
+        };
+    }
+
+    private sealed record BulkLinkRow(
+        string Uuid,
+        string Alias,
+        string ClientEntryHost,
+        string OutboundEndpoint,
+        string Protocol,
+        string ProtocolKey,
+        string ProtocolLabel,
+        string Link);
+
+    private sealed record ProtocolOption(
+        string Key,
+        string Label,
+        int Count,
+        int Sort);
+}

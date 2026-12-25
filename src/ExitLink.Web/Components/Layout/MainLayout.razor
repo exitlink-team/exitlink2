@@ -1,0 +1,79 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject PanelUpdates Updates
+@using System.Reflection
+@using System.Security.Claims
+
+<MudThemeProvider />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout Class="app-shell">
+    <MudAppBar Elevation="0" Dense="true" Class="app-shell-bar">
+        <MudText Typo="Typo.h6" Class="app-brand">
+            <img src="@App.AssetUrl("/mark.svg")" width="26" height="26" alt="" />ExitLink
+        </MudText>
+        <AuthorizeView>
+            <Authorized>
+                <a href="/settings/update" class="app-version" title="系统更新 · 当前版本 @Updates.Current" aria-live="polite">
+                    @if (Updates.Check.Available)
+                    {
+                        <span class="update-notice">新版 @Updates.Check.Latest</span>
+                    }
+                    else { @Updates.Current }
+                </a>
+                <MudSpacer />
+                <MudText Typo="Typo.body2" Class="me-3 app-user">
+                    @(context.User.FindFirst(ClaimTypes.GivenName)?.Value ?? context.User.Identity?.Name)
+                </MudText>
+                <form method="post" action="/auth/logout" style="display:inline">
+                    <AntiforgeryToken />
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Text" Color="Color.Inherit"
+                               StartIcon="@Icons.Material.Filled.Logout">
+                        登出
+                    </MudButton>
+                </form>
+            </Authorized>
+        </AuthorizeView>
+    </MudAppBar>
+
+    <MudDrawer Open="true" Elevation="0" ClipMode="DrawerClipMode.Always"
+               Variant="DrawerVariant.Persistent" Class="app-shell-drawer">
+        <NavMenu />
+    </MudDrawer>
+
+    <MudMainContent Class="app-main-content">
+        <MudContainer MaxWidth="MaxWidth.False" Class="app-content pa-4">
+            <CascadingValue Value="Updates.Check">
+                @Body
+            </CascadingValue>
+        </MudContainer>
+    </MudMainContent>
+</MudLayout>
+
+@code {
+    protected override void OnInitialized() => Updates.Changed += Refresh;
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+    public void Dispose() => Updates.Changed -= Refresh;
+
+    internal static string ReadPanelVersion(string directory)
+    {
+        // 发布包与 exitlink version 共用 VERSION；源码运行时保留预发布标识和短提交号。
+        var path = Path.Combine(directory, "VERSION");
+        try
+        {
+            if (File.Exists(path) && File.ReadLines(path).FirstOrDefault()?.Trim() is { Length: > 0 } version)
+                return version;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 版本文件不可读时仍可显示程序集版本。
+        }
+
+        var build = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (string.IsNullOrWhiteSpace(build)) return "版本未知";
+        var separator = build.IndexOf('+');
+        return separator >= 0 && build.Length > separator + 8 ? build[..(separator + 8)] : build;
+    }
+}

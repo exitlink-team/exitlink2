@@ -1,0 +1,56 @@
+@page "/login"
+@layout EmptyLayout
+@inject NavigationManager Nav
+
+<PageTitle>登录 - ExitLink</PageTitle>
+
+<MudCard Class="login-card" Elevation="0">
+    <MudCardContent>
+        <MudText Typo="Typo.h5" Align="Align.Center" Class="login-title mb-1">
+            <img src="@App.AssetUrl("/mark.svg")" width="32" height="32" alt="" />ExitLink
+        </MudText>
+        <MudText Typo="Typo.body2" Align="Align.Center" Color="Color.Secondary" Class="mb-4">登录后台管理系统</MudText>
+
+        @if (!string.IsNullOrEmpty(Error))
+        {
+            <MudAlert Severity="Severity.Error" Class="mb-3" Dense="true">
+                @ErrorMessage
+            </MudAlert>
+        }
+
+        <form method="post" action="/auth/login">
+            <AntiforgeryToken />
+            <input type="hidden" name="returnUrl" value="@ReturnUrl" />
+
+            <MudTextField T="string" Label="用户名" name="username" autocomplete="username" MaxLength="64" Required="true" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" Class="mb-3" />
+
+            <MudTextField T="string" Label="密码" name="password" autocomplete="current-password" MaxLength="256" InputType="InputType.Password" Required="true"
+                          Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-4" />
+
+            <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" FullWidth="true">
+                登 录
+            </MudButton>
+        </form>
+    </MudCardContent>
+</MudCard>
+
+@code {
+    private string? Error { get; set; }
+    private string? ReturnUrl { get; set; }
+
+    private string ErrorMessage => Error switch
+    {
+        "invalid" => "用户名或密码错误。",
+        "missing" => "请填写用户名和密码。",
+        _ => "登录失败，请重试。"
+    };
+
+    protected override void OnInitialized()
+    {
+        var uri = Nav.ToAbsoluteUri(Nav.Uri);
+        var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+        if (q.TryGetValue("error", out var err)) Error = err.ToString();
+        if (q.TryGetValue("returnUrl", out var ru)) ReturnUrl = ru.ToString();
+    }
+}

@@ -1,0 +1,14 @@
+@page "/Error"
+@layout EmptyLayout
+
+<PageTitle>错误 - ExitLink</PageTitle>
+
+<MudCard Class="app-state-card mx-auto mt-8" Style="max-width:480px" Elevation="0">
+    <MudCardContent>
+        <MudText Typo="Typo.h5" Color="Color.Error">发生错误</MudText>
+        <MudText Class="mt-2">请求处理时出错，请稍后重试或联系管理员。</MudText>
+    </MudCardContent>
+    <MudCardActions>
+        <MudButton Href="/" Variant="Variant.Text">返回首页</MudButton>
+    </MudCardActions>
+</MudCard>

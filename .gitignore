@@ -1,0 +1,85 @@
+# Build outputs
+[Bb]in/
+[Oo]bj/
+out/
+artifacts/
+publish/
+TestResults/
+coverage/
+*.binlog
+*.coverage
+*.coveragexml
+*.nupkg
+*.snupkg
+
+# Local runtime data
+/data/
+**/data/keys/
+setup.token
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Logs
+/logs/
+*.log
+
+# Local secrets and machine-specific settings
+.env
+.env.*
+!.env.example
+*.cookies
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+appsettings.Local.json
+appsettings.*.Local.json
+src/**/appsettings.Local.json
+src/**/appsettings.*.Local.json
+
+# Visual Studio / VS Code local state
+.vs/
+.idea/
+.vscode/launch.json
+.vscode/*.local.json
+*.swp
+
+# Xray downloaded runtime assets
+/tools/xray/xray
+/tools/xray/xray.exe
+/tools/xray/geoip.dat
+/tools/xray/geosite.dat
+/tools/xray/.version
+xray-runtime-config.json
+xray-runtime-config.json.*
+/tools/xray/logs/
+/tools/xray/windows-*/
+/tools/xray/linux-*/
+/tools/xray/macos-*/
+/tools/xray/freebsd-*/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local project notes
+/task_plan.md
+/findings.md
+/progress.md
+AGENTS.md
+AGENTS.override.md
+DEPLOY-AGENT.md
+/docs/plans/
+/docs/internal/
+
+# Local indexes and private runtime data
+.codegraph/
+/src/ExitLink.Web/data/
+*.token
+*.pem
+*.key
+*.pfx

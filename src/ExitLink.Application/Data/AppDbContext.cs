@@ -1,0 +1,87 @@
+using Microsoft.EntityFrameworkCore;
+using ExitLink.Domain.Entities;
+
+namespace ExitLink.Application.Data;
+
+public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+{
+    public DbSet<SystemUser> Users => Set<SystemUser>();
+    public DbSet<IpEntry> IpEntries => Set<IpEntry>();
+    public DbSet<Protocol> Protocols => Set<Protocol>();
+    public DbSet<IpEntryProtocol> IpEntryProtocols => Set<IpEntryProtocol>();
+    public DbSet<GatewayConfig> GatewayConfigs => Set<GatewayConfig>();
+
+    /// <summary>禁止使用旧版或其他应用的数据库。连接打开后、启用 WAL 和迁移前检查。</summary>
+    public async Task EnsureCompatibleDatabaseAsync(CancellationToken ct = default)
+    {
+        var applied = (await Database.GetAppliedMigrationsAsync(ct)).ToArray();
+        if (applied.Length == 0)
+        {
+            // 只有真正空的库才能执行新的 InitialCreate，避免覆盖没有迁移记录的旧库。
+            await using var command = Database.GetDbConnection().CreateCommand();
+            command.CommandText = """
+                SELECT 1 FROM sqlite_master WHERE type = 'table'
+                  AND name NOT GLOB 'sqlite_*' AND name NOT IN ('__EFMigrationsHistory', '__EFMigrationsLock') LIMIT 1
+                """;
+            if (await command.ExecuteScalarAsync(ct) is null) return;
+        }
+        else if (!applied.Except(Database.GetMigrations()).Any())
+        {
+            return;
+        }
+        throw new InvalidOperationException("数据库与 ExitLink 不兼容。请为开源版指定独立的数据目录，不要复用旧版数据库。");
+    }
+
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<SystemUser>(e =>
+        {
+            e.ToTable("SystemUser");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Username).IsUnique();
+            e.Property(x => x.Username).IsRequired().HasMaxLength(64);
+            e.Property(x => x.PasswordHash).IsRequired();
+        });
+
+        b.Entity<IpEntry>(e =>
+        {
+            e.ToTable("IpEntry");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Uuid).IsUnique();
+            e.HasIndex(x => x.Address);
+            e.HasIndex(x => x.Status);
+            e.Property(x => x.Address).HasMaxLength(255);
+            e.Property(x => x.SocksUser).HasMaxLength(64);
+            e.Property(x => x.SocksPass).HasMaxLength(128);
+            e.Property(x => x.Uuid).IsRequired().HasMaxLength(64);
+            e.Property(x => x.InboundPassword).HasMaxLength(64);
+            e.Property(x => x.AppliedState).HasConversion<string>().HasMaxLength(16);
+            e.Property(x => x.LastError).HasMaxLength(1024);
+        });
+
+        b.Entity<Protocol>(e =>
+        {
+            e.ToTable("Protocol");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Code).IsUnique();
+            e.Property(x => x.Code).HasConversion<string>().HasMaxLength(16);
+            e.Property(x => x.DisplayName).IsRequired().HasMaxLength(64);
+            e.Property(x => x.InboundTag).IsRequired().HasMaxLength(64);
+            e.Property(x => x.LinkTemplate).IsRequired();
+            e.Property(x => x.SettingsJson).HasDefaultValue("{}");
+        });
+
+        b.Entity<IpEntryProtocol>(e =>
+        {
+            e.ToTable("IpEntryProtocol");
+            e.HasKey(x => new { x.IpEntryId, x.ProtocolId });
+            e.Property(x => x.AppliedState).HasConversion<string>().HasMaxLength(16);
+            e.HasOne(x => x.IpEntry).WithMany(x => x.Protocols)
+                .HasForeignKey(x => x.IpEntryId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Protocol).WithMany()
+                .HasForeignKey(x => x.ProtocolId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        b.Entity<GatewayConfig>().ToTable("GatewayConfig");
+    }
+}

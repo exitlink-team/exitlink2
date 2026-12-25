@@ -1,0 +1,116 @@
+# ExitLink
+
+[English](README.en.md) · [架构与发布](docs/architecture.md)
+
+ExitLink 是一个单管理员的 Xray 面板。添加 SOCKS5 上游或选择本机直出，即可复制 VLESS-REALITY、VMess 和 SOCKS5 客户端链接。面板管理 Xray 进程，不需要 Docker、外部数据库或单独的 Xray 服务。
+
+## 安装
+
+适用于使用 glibc 和 systemd 的 Linux x86_64 / ARM64，例如 Debian 12、Ubuntu 22.04 及更新版本。发布包已包含 .NET 运行时和 Xray，不需要另外安装 .NET。安装脚本会先检查运行环境：缺少 curl、CA 证书、OpenSSL、libstdc++ 等组件时，用 apt、dnf/yum 或 zypper 自动安装；glibc 过旧的系统（如 CentOS 7）会在切换版本前报错退出，不影响正在运行的版本。请从可信来源获取并检查 `install.sh`、发布包和校验文件。
+
+```bash
+# 从 GitHub Release 安装，替换 OWNER/REPO。末尾可加版本号（如 v1.0.0），省略则安装最新正式版
+# 没有 curl 时，可以用 wget -O install.sh 加同一个地址下载
+curl -fsSLO https://github.com/OWNER/REPO/releases/latest/download/install.sh
+sudo bash install.sh OWNER/REPO
+
+# 尚未发布到远端时，使用本地包和同名 .sha256 文件
+sudo bash install.sh --local ./artifacts
+```
+
+安装完成后用 `sudo exitlink` 管理服务，见「维护」。
+
+新装和升级都默认通过 **`https://服务器公网IPv4:5080`** 访问，无需 SSH 隧道。请先在云安全组和系统防火墙中仅对可信管理 IP 放行 TCP 5080，**不要开放 Xray 管理端口 10085**。安装器不会自动放行端口。优先读取网卡地址，没有公网 IPv4 时尝试查询 ipify；NAT 环境需确认端口转发和实际入口 IP。
+
+**旧版仅本机的安装也会切换到公网模式**，原管理员与密码保持不变。升级前先备份并确认管理员密码足够强。需要私有部署时，每次安装或升级都在安装来源前加 `--loopback`，不要直接使用 `exitlink update`。公网模式监听所有 IPv4 网卡，自动检测的地址用于提示和证书；NAT 下可用 `--public=公网IPv4` 覆盖地址。以下命令二选一：
+
+```bash
+sudo bash install.sh --local .             # 默认公网，自动识别 IP
+sudo bash install.sh --loopback --local .  # 仅本机访问
+```
+
+**HTTP 跳转**：公网模式下，浏览器访问 `http://服务器IP:5080/` 会跳转到 `https://服务器IP:5080/`，保留路径和查询参数。若 TCP 80 空闲且公网可达，省略端口访问 `http://服务器IP/` 也会跳转。80 已被其他服务占用或分配给 Xray 时，5080 仍能独立跳转。明文请求不处理登录或表单提交。请直接使用 HTTPS 登录，不要通过 HTTP 发送敏感信息。`--loopback` 不监听 80。
+
+**公网 HTTPS 证书**：默认安装即同意 [Let's Encrypt 订户协议](https://letsencrypt.org/repository/)，公网 IP 将记录在证书透明度日志中。签发和续期复用 **TCP 80** 的 HTTP 跳转服务，验证路径直接返回 HTTP-01 应答。仅当 80 被占用或分配给 Xray 时，才临时使用 **TCP 443**（TLS-ALPN-01），验证结束后释放 443。请确保实际使用的验证端口可从公网访问。防火墙拦截 80 不等同于本机占用，不会触发切换。已配置给 Xray 的 443 不用于验证，即使它正在重启。两个端口都不可用时不会停止已有服务，面板始终使用 5080。服务器还需能解析 DNS 并出站访问 HTTPS。无需域名、Certbot 或反向代理。若不希望申请，新装和升级时都使用 `sudo bash install.sh --self-signed --local .`；`--loopback` 也不申请。
+
+服务启动时检查 IP 和缓存证书，每小时检查一次，到期前 72 小时内自动续期、热切换。`sudo exitlink cert status` 查看进度及到期时间。签发失败不停止服务，保留未过期的旧证书，30 分钟后重试，连续失败间隔最长 4 小时。排查 80/443 端口占用、安全组、NAT 映射后执行 `sudo exitlink cert retry` 可提前检查，不会强制重签有效证书。自动识别模式在服务重启时重新检测地址。
+
+没有有效公网证书时使用自签名证书。**不要直接跳过浏览器警告**。请等待受信证书生效，或在可信终端核对自签名证书的 SHA-256 指纹：`sudo openssl x509 -in /opt/exitlink/data/panel.crt -noout -fingerprint -sha256`。此指纹只适用于本机或回退证书。不要分享 `panel.pfx`、`panel-acme.pem`、`acme-account.pem`。仅本机模式可在自己电脑上执行 `ssh -N -L 5080:127.0.0.1:5080 user@server` 后访问 `https://127.0.0.1:5080`。
+
+## 首次使用
+
+1. 打开安装器输出的 `/setup` 地址，无需输入初始化口令。安装时能取得 SSH 客户端的公网 IPv4 时，同一来源 IP 在 15 分钟内可以直接创建管理员；重启后失效。**共享出口的其他人也可能使用该地址，请在可信网络上操作并立即完成设置。** 如果来源不同、使用了反向代理、sudo 清除了 SSH 环境或时间已过，打开终端显示的专属设置链接（`sudo exitlink setup-url` 可重查）。链接含授权凭据，切勿分享；服务重启或完成设置后失效。仅本机模式可通过 SSH 转发直接设置。
+2. 设置管理员账号和强密码（公网模式新密码至少 12 位，仅本机模式至少 6 位）。验证后服务器会在后台向 ipify 或 icanhazip 查询公网 IP，并预填对外地址。请核实地址，尤其注意 NAT 或代理环境。可改用直接解析到服务器的域名，不带协议、端口或路径，不要启用 CDN 代理。
+3. 默认勾选 VLESS-REALITY（443）、VMess（10086）和 SOCKS5（5001）。可取消不需要的协议，至少保留一种。所有节点共用开关，端口不能重复。
+4. 开启 VLESS 时，自动生成 REALITY 密钥或输入已有私钥。Short ID 随机生成。首次进入 REALITY 步骤时，服务器会自动并行检测 Apple、Cloudflare 和 Amazon，选择证书有效、支持 TLS 1.3 和 HTTP/2 且连接最快的站点，填入目标地址和 Server Names。可点「自动检测」重试，也可直接选站或手动填写。检测失败不会修改原值。手动填写时，目标使用服务器可访问的 `域名:443`，Server Names 第一项与目标域名一致。
+5. 默认勾选「同时创建一个本机直出节点」，不需要时可取消勾选。确认后自动登录，向导关闭。进入「出口节点」可添加上游、复制链接，或点击协议旁的二维码图标，选择协议后用手机客户端扫码导入。二维码含节点凭据，请勿公开分享。
+
+**SOCKS5 上游节点的入站账号密码与上游完全相同，链接包含这些凭据。** 只向可信用户分享，并在可信网络或加密隧道中使用 SOCKS5。开启该协议时，已启用节点的用户名不能重复。本机直出使用节点 UUID 和随机密码。
+
+## 节点与设置
+
+- 批量导入每行一个上游，支持 `地址 端口 用户名 密码`、`地址:端口:用户名:密码`、`socks://用户名:密码@地址:端口#备注`。链接也可使用 `socks5://`，`#备注` 可省略。账号、密码和备注支持 URL 百分号编码。地址、端口、用户名都相同的行会跳过。
+- 节点变更通过 gRPC 热更新。「在线连接」按源 IP 汇总归属节点。节点列表展示本次内核启动后的流量；「流量」页在内存中保留最近 14 天的每日用量，面板重启后清零。
+- 只改对外地址不会重启 Xray。修改协议、端口、REALITY 或启动模板时，面板会先校验配置，再重启 Xray；切换失败时尝试恢复旧配置。重启会断开现有连接。更换密钥后要重新分发 VLESS 链接。
+
+## 维护
+
+### 面板更新
+
+从 GitHub Release 安装后，面板启动时和之后每 6 小时检查一次正式版（`vX.Y.Z`）。发现更高版本时，顶部版本号会显示新版提醒。点击提醒或打开「系统更新」可手动检查、查看发布说明。**检查不会安装或重启**，你可以等到维护窗口再操作。本地包和源码运行不联网检查。
+
+先备份数据，再点击「升级到…」→「确认升级并重启」。Web 升级保留仅本机/公网模式、固定 IP 或自动检测、证书设置。重启会断开所有代理连接，等待页会在服务恢复后返回。失败时请查看 `sudo journalctl -u 'exitlink-update@*'` 和 `sudo exitlink logs`。程序回退不会还原数据库。
+
+旧版需先用新版 `install.sh` 从 GitHub 升级一次，安装面板更新组件；请带上原有的 `--loopback`、`--self-signed` 或 `--public=IPv4` 等适用参数。
+
+### 命令行管理
+
+安装脚本会创建管理命令 `exitlink`。`sudo exitlink` 打开菜单，也可以直接带子命令：
+
+```bash
+sudo exitlink status            # 版本、服务和初始化状态
+sudo exitlink logs -f           # 跟踪日志，Ctrl+C 退出
+sudo exitlink restart           # 重启会断开所有代理连接
+sudo exitlink reset-password    # 重置管理员密码
+sudo exitlink setup-url         # 查看专属设置链接或已初始化的面板地址
+sudo exitlink update            # 升级到最新正式版，也可以指定 vX.Y.Z
+sudo exitlink uninstall         # 卸载并保留数据；加 --purge 同时删除数据和 exitlink 用户
+```
+
+重置密码时按提示输入新密码，不要写在命令行里。重置后旧的登录全部失效，已经打开的页面也会在 1 分钟内退出。
+
+升级前先用 `sudo exitlink stop` 停止服务，再完整备份 `/opt/exitlink/data`（数据库、密钥、证书、启动配置等），保留所有者和权限。备份、日志和分享链接均可能含敏感信息。`exitlink update` 使用目标版本自带的安装脚本，数据目录不变，新版本没有就绪时自动切回上一版；`/opt/exitlink/releases` 只保留当前和上一版程序。程序回退不会恢复数据库，需要时配套还原备份。用本地包安装的服务器，用新版本的 `install.sh --local` 升级。
+
+`exitlink` 位于 `/usr/local/bin`。如果 sudo 提示找不到命令（secure_path 不含该目录），改用 `sudo /usr/local/bin/exitlink`。
+
+### 网络检查与 BBR（可选）
+
+```bash
+exitlink network                # 只读：CPU、内存、TCP 算法、网卡队列和 conntrack 用量
+sudo exitlink network bbr       # 保存当前算法，将整机 TCP 默认拥塞控制改为 BBR
+sudo exitlink network restore   # 撤销 ExitLink 设置的 BBR
+```
+
+安装和升级不自动调参。建议在业务高峰执行检查；未安装 `tc` 时只能看到系统默认队列。命令不接管网卡队列，不调大连接跟踪表或 TCP 缓冲区，不增加常驻进程。**BBR 不是节点限速，也不作用于 UDP。**
+
+启用前需确认内核支持 BBR，并允许修改系统参数。此设置影响整台服务器，不会重启服务。已有连接和已打开的监听套接字可能继续使用原算法；如需重建监听，请在维护窗口运行 `sudo exitlink restart`（会断开连接）。
+
+原值和设置保存在 `/etc/sysctl.d/90-exitlink-bbr.conf`。已有 BBR 不会被接管。重启后可用 `exitlink network` 核对实际算法；其他系统配置可能有更高优先级。恢复时，若管理员已切换为其他算法，则只移除本工具的配置；手动编辑过的文件不会被覆盖或删除。**卸载会保留整机设置**，如需撤销请先执行 `network restore`。
+
+## 源码运行
+
+安装 .NET 10 SDK。在 Linux 仓库根目录执行：
+
+```bash
+bash scripts/fetch-xray.sh  # 需要 unzip
+export XRAY_TEST_BINARY="$PWD/tools/xray/xray"
+dotnet test
+dotnet dev-certs https --trust
+dotnet run --project src/ExitLink.Web
+```
+
+也可以通过 `Xray__BinaryPath` 指定已有的可执行文件，Windows 默认使用 `tools/xray/xray.exe`。不要另外启动它。开发环境默认数据在仓库的 `data/`，重置密码用 `dotnet run --project src/ExitLink.Web -- reset-password`。
+
+## 许可证
+
+ExitLink 自有代码见 [MIT](LICENSE)。Xray 和相关协议定义见 [MPL-2.0](LICENSES/MPL-2.0.txt) 及[第三方声明](THIRD_PARTY_NOTICES.md)。

@@ -1,0 +1,8 @@
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Internal work notes are not part of public source archives.
+/docs/plans export-ignore
+/.vscode export-ignore

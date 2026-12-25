@@ -1,0 +1,65 @@
+name: Test and package
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint shell scripts
+        run: |
+          command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -yq shellcheck; }
+          shellcheck install.sh deploy/exitlink-cli deploy/exitlink-server scripts/fetch-xray.sh scripts/package.sh tests/exitlink-network.sh tests/exitlink-update.sh
+      - name: Test confirmed upgrades without touching systemd
+        run: bash tests/exitlink-update.sh
+      - name: Test network management without changing host settings
+        run: bash tests/exitlink-network.sh
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: bash scripts/fetch-xray.sh x64
+      - run: dotnet test -c Release
+        env:
+          XRAY_TEST_BINARY: ${{ github.workspace }}/tools/xray/xray
+  package:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: bash scripts/package.sh "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: artifacts/exitlink-*.tar.gz*
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      # install.sh is published with the packages so that `exitlink update` runs the installer of the target version.
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish release
+        run: |
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}" exitlink-*.tar.gz* install.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

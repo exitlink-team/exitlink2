@@ -1,0 +1,107 @@
+@* 分享链接展示对话框：节点信息 + 按协议分行展示 + 每行复制 + 一键复制全部。 *@
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <DialogContent>
+        <div class="app-dialog-content">
+        @if (Share is null || Share.Links.Count == 0)
+        {
+            <MudText>无可用链接（未启用任何协议）。</MudText>
+        }
+        else
+        {
+            <MudPaper Class="app-panel-soft" Elevation="0">
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" sm="4">
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">客户端入口</MudText>
+                        <MudText Typo="Typo.body1">@Display(Share.ClientEntryHost)</MudText>
+                    </MudItem>
+                    <MudItem xs="12" sm="4">
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">服务器出口</MudText>
+                        <MudText Typo="Typo.body1">@Display(Share.OutboundEndpoint)</MudText>
+                    </MudItem>
+                    <MudItem xs="12" sm="4">
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">链接别名</MudText>
+                        <MudText Typo="Typo.body1">@Display(Share.Alias)</MudText>
+                    </MudItem>
+                    <MudItem xs="12">
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">UUID</MudText>
+                        <MudText Typo="Typo.body1" Style="word-break: break-all;">@Display(Share.Uuid)</MudText>
+                    </MudItem>
+                </MudGrid>
+            </MudPaper>
+
+            @foreach (var kv in Share.Links)
+            {
+                <MudPaper Class="app-panel-soft" Elevation="0">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
+                        <MudIcon Icon="@Icons.Material.Filled.Link" Size="Size.Small" />
+                        <MudText Typo="Typo.subtitle2">@kv.Key</MudText>
+                        <MudSpacer />
+                        <MudTooltip Text="复制此链接">
+                            <MudIconButton Icon="@Icons.Material.Filled.ContentCopy"
+                                           Size="Size.Small"
+                                           OnClick="() => CopyAsync(kv.Key, kv.Value)" />
+                        </MudTooltip>
+                    </MudStack>
+                    <MudTextField Value="@kv.Value"
+                                  T="string"
+                                  ReadOnly="true"
+                                  Variant="Variant.Outlined"
+                                  Lines="3"
+                                  Margin="Margin.Dense" />
+                </MudPaper>
+            }
+        }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        @if (Share is { Links.Count: > 1 })
+        {
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="CopyAllAsync">
+                复制全部链接
+            </MudButton>
+        }
+        <MudButton OnClick="Close">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public IpEntryLinkShareInfo? Share { get; set; }
+    [Parameter] public long? EntryId { get; set; }
+
+    private async Task CopyAsync(string label, string value)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", value);
+            Snackbar.Add($"{label} 已复制", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("复制失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private async Task CopyAllAsync()
+    {
+        if (Share is null || Share.Links.Count == 0) return;
+        try
+        {
+            var joined = string.Join("\n", Share.Links.Values);
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", joined);
+            Snackbar.Add("已复制全部链接", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("复制失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private void Close() => MudDialog.Close();
+
+    private static string Display(string? value)
+        => string.IsNullOrWhiteSpace(value) ? "—" : value;
+}

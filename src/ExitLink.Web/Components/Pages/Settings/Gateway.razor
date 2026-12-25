@@ -1,0 +1,243 @@
+@page "/settings/gateway"
+@attribute [Authorize]
+@inject IGatewayConfigService Settings
+@inject DefaultBootstrapTemplateFile Defaults
+@inject AdminPasswordPolicy Policy
+@inject ISnackbar Snackbar
+@inject IDialogService Dialog
+
+<PageTitle>运行设置 - ExitLink</PageTitle>
+
+<section class="app-page app-page-narrow">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">系统运行</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">运行设置</MudText>
+            <div class="app-page-subtitle">管理入站协议、客户端对外入口和管理员账号。</div>
+        </div>
+    </div>
+
+    @if (_loaded is null)
+    {
+        <MudPaper Class="app-panel" Elevation="0"><MudProgressLinear Indeterminate="true" /></MudPaper>
+    }
+    else
+    {
+        <MudTabs @bind-ActivePanelIndex="_tab" Elevation="0" Rounded="true" Class="gateway-tabs mt-2">
+            <MudTabPanel Text="入站配置" Icon="@Icons.Material.Filled.VpnKey">
+                <MudAlert Severity="Severity.Info" Class="mt-3 mb-3" Dense="true">
+                    至少启用一种协议，端口不能重复。修改协议、端口、密钥或模板后，保存时会重启内核。
+                </MudAlert>
+                <MudPaper Class="app-form-panel gateway-form" Elevation="0">
+                    <fieldset disabled="@(_busy || _detecting)">
+                        <div class="app-form-section">
+                            <div class="app-section-title">全局入站协议</div>
+                            <MudGrid Spacing="3">
+                                @foreach (var item in _rows)
+                                {
+                                    <MudItem xs="12" sm="4">
+                                        <MudCheckBox @bind-Value="item.Enabled" Label="@item.Name" Color="Color.Primary" />
+                                        <MudTextField @bind-Value="item.Port" Label="@($"{item.Name} 端口")" Disabled="@(!item.Enabled)"
+                                                      Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                    </MudItem>
+                                }
+                            </MudGrid>
+                            @if (_rows[2].Enabled)
+                            {
+                                <MudText Typo="Typo.body2" Class="app-section-note mt-2">SOCKS5 链接包含上游账号和密码，启用节点的用户名不能重复。本机直出使用独立的随机凭据。</MudText>
+                            }
+                        </div>
+                        @if (_rows[0].Enabled)
+                        {
+                            <div class="app-form-section">
+                                <div class="app-section-title">REALITY 密钥</div>
+                                <MudStack Row="true" Spacing="2" Class="app-inline-actions mb-3">
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Refresh" OnClick="Generate">生成新密钥对</MudButton>
+                                    <MudText Typo="Typo.body2" Class="app-section-note align-self-center">保存时自动推导公钥。更换私钥后需要重新分发所有 VLESS 链接。</MudText>
+                                </MudStack>
+                                <div class="form-pair mb-2">
+                                    <MudTextField @bind-Value="_privateKey" Label="私钥" InputType="InputType.Password" autocomplete="off" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                    <MudTextField Value="@_publicKey" Label="公钥" ReadOnly="true" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                </div>
+                                <MudTextField @bind-Value="_shortIds" Label="Short ID" Placeholder="留空自动生成，多个用英文逗号分隔" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                            </div>
+                            <div class="app-form-section">
+                                <div class="app-section-title">REALITY 目标站点</div>
+                                <MudStack Row="true" Spacing="2" Class="app-inline-actions mb-2">
+                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.NetworkCheck" OnClick="DetectReality" Disabled="_detecting">
+                                        @(_detecting ? "检测中…" : "自动检测")
+                                    </MudButton>
+                                    @foreach (var site in RealityTargets.Presets)
+                                    {
+                                        var selected = _target == site.Host + ":443" && _names == site.Host;
+                                        <MudButton Variant="@(selected ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" title="@site.Host"
+                                                   aria-pressed="@(selected ? "true" : "false")" OnClick="() => SelectPreset(site)">@site.Name</MudButton>
+                                    }
+                                </MudStack>
+                                <MudText Typo="Typo.body2" Class="app-section-note mb-3" role="status">@(_detecting ? "正在从服务器检测各站点，最多需要 5 秒…" : RealityTargets.Hint)</MudText>
+                                <div class="form-pair mb-2">
+                                    <MudTextField @bind-Value="_target" Label="目标地址" Placeholder="www.example.org:443" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                    <MudTextField @bind-Value="_names" Label="Server Names" Placeholder="www.example.org" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                                  HelperText="多个域名用英文逗号分隔，第一项须与目标域名一致。" />
+                                </div>
+                            </div>
+                        }
+                        <details class="app-form-section advanced-template">
+                            <summary>高级 · 启动模板</summary>
+                            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">密钥、用户和路由在生成配置时写入。编辑模板中的端口后，点击“读取模板端口”同步上方输入框。</MudAlert>
+                            <MudTextField @bind-Value="_template" Label="bootstrap-config JSON" Lines="20" spellcheck="false" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
+                            <MudStack Row="true" Spacing="2" Class="app-inline-actions">
+                                <MudButton Variant="Variant.Outlined" OnClick="() => ReadPorts(false)">读取模板端口</MudButton>
+                                <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.RestartAlt" OnClick="() => ReadPorts(true)">恢复默认模板和端口</MudButton>
+                            </MudStack>
+                        </details>
+                    </fieldset>
+                </MudPaper>
+            </MudTabPanel>
+            <MudTabPanel Text="对外入口" Icon="@Icons.Material.Filled.Public">
+                <MudAlert Severity="Severity.Info" Class="mt-3 mb-3" Dense="true">只修改对外地址不重启内核，新生成的客户端链接将使用新地址。</MudAlert>
+                <MudPaper Class="app-form-panel gateway-form" Elevation="0">
+                    <div class="app-section-title">对外入口地址</div>
+                    <MudTextField @bind-Value="_host" Label="代理域名或 IP" Required="true" MaxLength="255" Disabled="_busy" Placeholder="proxy.example.org"
+                                  HelperText="不带协议、端口或路径。" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                </MudPaper>
+            </MudTabPanel>
+            <MudTabPanel Text="管理员账号" Icon="@Icons.Material.Filled.ManageAccounts">
+                @if (Account != null)
+                {
+                    <MudAlert Severity="@(Account == "saved" ? Severity.Success : Severity.Error)" Class="mt-3">@AccountMessage</MudAlert>
+                }
+                <MudPaper Class="app-form-panel mt-3" Elevation="0">
+                    <AuthorizeView>
+                        <form method="post" action="/auth/account">
+                            <AntiforgeryToken />
+                            <div class="app-section-title">管理员账号</div>
+                            <div class="form-pair mb-2">
+                                <MudTextField T="string" name="username" Value="@(context.User.Identity?.Name)" Label="用户名" autocomplete="username" Required="true" MaxLength="64" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                <MudTextField T="string" name="currentPassword" Label="当前密码" InputType="InputType.Password" autocomplete="current-password" Required="true" MaxLength="256" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                <MudTextField T="string" name="password" Label="新密码" InputType="InputType.Password" autocomplete="new-password" Placeholder="仅改用户名时留空" minlength="@Policy.MinimumLength" MaxLength="256" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                <MudTextField T="string" name="confirmPassword" Label="确认新密码" InputType="InputType.Password" autocomplete="new-password" MaxLength="256" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                            </div>
+                            <MudText Typo="Typo.body2" Class="app-section-note">新密码至少 @Policy.MinimumLength 个字符。修改账号后，其他浏览器需重新登录。</MudText>
+                            <div class="app-form-actions">
+                                <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary">更新账号</MudButton>
+                            </div>
+                        </form>
+                    </AuthorizeView>
+                </MudPaper>
+            </MudTabPanel>
+        </MudTabs>
+        @if (_tab != 2)
+        {
+            <div class="app-form-actions gateway-save">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Save" Disabled="@(_busy || _detecting)">@(_busy ? "正在应用…" : "保存设置")</MudButton>
+                <MudButton Variant="Variant.Outlined" OnClick="Load" Disabled="@(_busy || _detecting)">重新加载</MudButton>
+                <MudText Typo="Typo.caption" Class="app-section-note">同时保存入站配置和对外入口。</MudText>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "tab")] private string? Tab { get; set; }
+    [SupplyParameterFromQuery(Name = "account")] private string? Account { get; set; }
+    private string AccountMessage => Account switch
+    {
+        "saved" => "管理员账号已更新。",
+        "invalid" => "当前密码不正确。",
+        "name" => "用户名应为 1–64 个字符。",
+        _ => $"请确认两次密码一致，且长度为 {Policy.MinimumLength}–256 个字符。"
+    };
+    private GatewayConfigDto? _loaded;
+    private InboundPort[] _rows = [];
+    private string _host = "", _template = "", _target = "", _names = "", _privateKey = "", _publicKey = "", _shortIds = "";
+    private bool _busy, _detecting;
+
+    private int _tab;
+
+    protected override Task OnInitializedAsync()
+    {
+        _tab = Account is not null ? 2 : Tab == "host" ? 1 : 0;
+        return Load();
+    }
+
+    private async Task Load()
+    {
+        var dto = await Settings.GetAsync(CancellationToken.None);
+        _loaded = dto;
+        _rows = InboundPort.Read(dto);
+        _host = dto.PublicHost ?? "";
+        _template = dto.BootstrapTemplate;
+        _target = dto.RealityDest;
+        _names = dto.RealityServerNames;
+        _privateKey = dto.RealityPrivateKey;
+        _publicKey = dto.RealityPublicKey;
+        _shortIds = dto.RealityShortIds;
+    }
+
+    private void SelectPreset(RealityTargets.Preset site)
+    {
+        _target = site.Host + ":443";
+        _names = site.Host;
+    }
+
+    private async Task DetectReality()
+    {
+        if (_busy || _detecting) return;
+        _detecting = true;
+        try
+        {
+            var match = await RealityTargets.DetectAsync(CancellationToken.None);
+            if (match is null) { Snackbar.Add(RealityTargets.Unavailable, Severity.Warning); return; }
+            SelectPreset(match.Site);
+            Snackbar.Add($"已选择 {match.Site.Name}，连接耗时 {match.Milliseconds} ms。保存后生效。", Severity.Success);
+        }
+        catch (Exception) { Snackbar.Add(RealityTargets.Unavailable, Severity.Error); }
+        finally { _detecting = false; }
+    }
+
+    private async Task Generate()
+    {
+        var pair = await Settings.GenerateKeypairAsync(CancellationToken.None);
+        _privateKey = pair.PrivateKey;
+        _publicKey = pair.PublicKey;
+        Snackbar.Add("密钥已生成，保存后生效。", Severity.Info);
+    }
+
+    private void ReadPorts(bool reset)
+    {
+        try
+        {
+            var text = reset ? Defaults.Read() : _template;
+            var rows = InboundPort.Read(_loaded! with { BootstrapTemplate = text });
+            for (var i = 0; i < rows.Length; i++) rows[i].Enabled = _rows[i].Enabled;
+            _rows = rows;
+            _template = text;
+            Snackbar.Add("已读取模板，保存后生效。", Severity.Info);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task Save()
+    {
+        if (_busy || _detecting || _loaded is null) return;
+        if (string.IsNullOrWhiteSpace(_host)) { Snackbar.Add("请填写对外地址。", Severity.Warning); return; }
+        if (_loaded.RealityPrivateKey.Length > 0 && _privateKey.Trim() != _loaded.RealityPrivateKey &&
+            await Dialog.ShowMessageBox("确认更换私钥", "所有旧 VLESS 链接将失效。是否继续？", "更换", cancelText: "取消") != true) return;
+        _busy = true;
+        try
+        {
+            await Settings.UpdateAsync(_loaded with
+            {
+                PublicHost = _host, BootstrapTemplate = InboundPort.Apply(_template, _rows),
+                VlessEnabled = _rows[0].Enabled, VmessEnabled = _rows[1].Enabled, SocksEnabled = _rows[2].Enabled,
+                RealityPrivateKey = _privateKey, RealityPublicKey = _publicKey, RealityShortIds = _shortIds,
+                RealityDest = _target, RealityServerNames = _names
+            }, CancellationToken.None);
+            await Load();
+            Snackbar.Add("设置已保存。", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+        finally { _busy = false; }
+    }
+}

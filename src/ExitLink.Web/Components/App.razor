@@ -1,0 +1,35 @@
+@inject IHostEnvironment Env
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <base href="/" />
+    <link rel="icon" type="image/svg+xml" href="@AssetUrl("/mark.svg")" />
+
+    <link rel="stylesheet" href="_content/MudBlazor/MudBlazor.min.css" />
+    <link rel="stylesheet" href="@AssetUrl("app.css")" />
+    <link rel="stylesheet" href="@AssetUrl("site.css")" />
+
+    <HeadOutlet />
+</head>
+
+<body>
+    <Routes @rendermode="PageMode" />
+
+    <script src="_content/MudBlazor/MudBlazor.min.js"></script>
+    <script src="@AssetUrl("ip-pool-selection.js")"></script>
+    <script src="_framework/blazor.web.js"></script>
+</body>
+
+</html>
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    private IComponentRenderMode? PageMode => HttpContext.Request.Path.StartsWithSegments("/login") ? null : InteractiveServer;
+
+    private static readonly string AssetVersion = typeof(App).Assembly.ManifestModule.ModuleVersionId.ToString("N");
+
+    internal static string AssetUrl(string path) => $"{path}?v={AssetVersion}";
+}

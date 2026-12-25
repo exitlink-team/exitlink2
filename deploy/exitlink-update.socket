@@ -1,0 +1,14 @@
+[Unit]
+Description=ExitLink administrator update requests
+
+[Socket]
+ListenStream=/run/exitlink-update.sock
+SocketUser=root
+SocketGroup=exitlink
+SocketMode=0660
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,187 @@
+@page "/ip-pool/edit"
+@page "/ip-pool/edit/{Id:long}"
+@attribute [Authorize]
+@inject IIpEntryService Service
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<PageTitle>@(Id.HasValue ? "编辑出口节点" : "新增出口节点") - ExitLink</PageTitle>
+
+<section class="app-page app-page-narrow">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">节点配置</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">@(Id.HasValue ? "编辑出口节点" : "新增出口节点")</MudText>
+            <div class="app-page-subtitle">配置出口地址和上游账号。入站协议由运行设置统一控制。</div>
+        </div>
+    </div>
+
+    @if (_loading)
+    {
+        <MudPaper Class="app-panel" Elevation="0">
+            <MudProgressLinear Indeterminate="true" />
+        </MudPaper>
+    }
+    else
+    {
+        <MudPaper Class="app-form-panel" Elevation="0">
+            <MudForm @ref="_form" Model="_model" Class="mud-width-full">
+                <div class="app-form-section">
+                    <div class="app-section-title">出站模式</div>
+                    <MudRadioGroup T="OutboundMode" Value="_model.OutboundMode" ValueChanged="OnOutboundModeChanged">
+                        <MudRadio T="OutboundMode" Value="OutboundMode.Socks5Landing">远端 SOCKS5 落地</MudRadio>
+                        <MudRadio T="OutboundMode" Value="OutboundMode.LocalDirect">本机直出（freedom）</MudRadio>
+                    </MudRadioGroup>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-1">
+                        本机直出：从 服务器自身公网 IP 出网，下方地址 / 端口 / SOCKS 账号字段不参与拨号。
+                    </MudText>
+                </div>
+
+                <div class="app-form-section">
+                    <div class="app-section-title">基础信息</div>
+                    <MudTextField @bind-Value="_model.Address" Label="出口地址（IP 或域名）" Required="@IsSocksLanding"
+                                  Disabled="@(!IsSocksLanding)"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
+                    <MudNumericField @bind-Value="_model.Port" Label="出口端口" Min="1" Max="65535"
+                                     Required="@IsSocksLanding"
+                                     Disabled="@(!IsSocksLanding)"
+                                     Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
+                    <MudTextField @bind-Value="_model.Remark" Label="备注" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  Lines="2" Class="mb-3" />
+                </div>
+
+                <div class="app-form-section">
+                    <div class="app-section-title">SOCKS 账号</div>
+                    @if (IsSocksLanding)
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">
+                            开启 SOCKS5 入站后，客户端使用这里的账号和密码。修改后需重新分享 SOCKS5 链接。
+                        </MudText>
+                    }
+                    <MudTextField @bind-Value="_model.SocksUser" Label="出口 SOCKS 账号"
+                                  Required="@IsSocksLanding"
+                                  Disabled="@(!IsSocksLanding)"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
+                    <MudTextField @bind-Value="_model.SocksPass" Label="出口 SOCKS 密码" InputType="InputType.Password"
+                                  Required="@IsSocksLanding"
+                                  Disabled="@(!IsSocksLanding)"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
+                </div>
+
+                <div class="app-form-actions">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="OnSave" Disabled="_saving">
+                        @(_saving ? "保存中…" : "保存")
+                    </MudButton>
+                    <MudButton Variant="Variant.Outlined" OnClick="OnCancel">取消</MudButton>
+                </div>
+            </MudForm>
+        </MudPaper>
+    }
+</section>
+
+@code {
+    [Parameter] public long? Id { get; set; }
+
+    private MudForm? _form;
+    private bool _loading;
+    private bool _saving;
+    private IpEntryFormModel _model = new();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        try
+        {
+            if (Id.HasValue)
+            {
+                var entry = await Service.GetAsync(Id.Value, CancellationToken.None);
+                if (entry is null)
+                {
+                    Snackbar.Add("条目不存在", Severity.Error);
+                    Nav.NavigateTo("/ip-pool");
+                    return;
+                }
+                _model = IpEntryFormModel.FromEntity(entry);
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("加载失败：" + ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task OnSave()
+    {
+        if (_form is not null)
+        {
+            await _form.Validate();
+            if (!_form.IsValid) return;
+        }
+
+        _saving = true;
+        try
+        {
+            var input = new IpEntryInput(
+                Address: IsSocksLanding ? _model.Address : string.Empty,
+                Port: IsSocksLanding ? _model.Port : 0,
+                SocksUser: IsSocksLanding ? _model.SocksUser : string.Empty,
+                SocksPass: IsSocksLanding ? _model.SocksPass : string.Empty,
+                Remark: _model.Remark,
+                OutboundMode: _model.OutboundMode);
+
+            if (Id.HasValue)
+            {
+                await Service.UpdateAsync(Id.Value, input, CancellationToken.None);
+                Snackbar.Add("已更新", Severity.Success);
+            }
+            else
+            {
+                await Service.CreateAsync(input, CancellationToken.None);
+                Snackbar.Add("已创建", Severity.Success);
+            }
+
+            Nav.NavigateTo("/ip-pool");
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("保存失败：" + ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private void OnCancel() => Nav.NavigateTo("/ip-pool");
+
+    private void OnOutboundModeChanged(OutboundMode mode) => _model.OutboundMode = mode;
+
+    private bool IsSocksLanding => _model.OutboundMode == OutboundMode.Socks5Landing;
+
+    private sealed class IpEntryFormModel
+    {
+        public string Address { get; set; } = string.Empty;
+        public int Port { get; set; } = 1080;
+        public string SocksUser { get; set; } = string.Empty;
+        public string SocksPass { get; set; } = string.Empty;
+        public string? Remark { get; set; }
+        public OutboundMode OutboundMode { get; set; } = OutboundMode.Socks5Landing;
+
+        public static IpEntryFormModel FromEntity(IpEntryListItem e)
+        {
+            return new()
+            {
+                Address = e.Address,
+                Port = e.Port <= 0 ? 1080 : e.Port,
+                SocksUser = e.SocksUser,
+                SocksPass = e.SocksPass,
+                Remark = e.Remark,
+                OutboundMode = e.OutboundMode,
+            };
+        }
+    }
+}

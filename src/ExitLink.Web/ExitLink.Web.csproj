@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <RootNamespace>ExitLink.Web</RootNamespace>
+    <AssemblyName>ExitLink.Web</AssemblyName>
+    <Version>1.0.0-beta.5</Version>
+    <UserSecretsId>exitlink-dev</UserSecretsId>
+    <DefaultItemExcludes>$(DefaultItemExcludes);artifacts/**;data/**;tools/**</DefaultItemExcludes>
+    <!-- 不依赖系统 ICU，没有 libicu 的精简系统也能启动。代价是日期控件固定按英文格式显示，与 LANG=C.UTF-8 的服务器一致。 -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Certes" Version="4.1.0" />
+    <PackageReference Include="QRCoder" Version="1.10.0" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.12">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="MudBlazor" Version="7.16.0" />
+    <PackageReference Include="Serilog.AspNetCore" Version="9.0.0" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ExitLink.Application\ExitLink.Application.csproj" />
+    <ProjectReference Include="..\ExitLink.Infrastructure\ExitLink.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ExitLink.Infrastructure.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 默认 Bootstrap 模板：和 appsettings.json 一起放在程序目录，改它不用重新编译，见 DefaultBootstrapTemplateFile -->
+    <Content Update="xray-bootstrap-template.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+</Project>
