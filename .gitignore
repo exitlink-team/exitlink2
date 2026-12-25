@@ -28,6 +28,12 @@ setup.token
 *.log
 
 # Local secrets and machine-specific settings
+.ssh/
+.git-credentials
+id_rsa
+id_ed25519
+*.p12
+*.ppk
 .env
 .env.*
 !.env.example
