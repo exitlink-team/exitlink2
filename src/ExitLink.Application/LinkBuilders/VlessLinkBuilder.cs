@@ -7,6 +7,11 @@ namespace ExitLink.Application.LinkBuilders;
 
 public sealed class VlessLinkBuilder(IOptions<ClientLinkOptions>? options = null) : ILinkBuilder
 {
+    internal const string DefaultTemplate =
+        "vless://${uuid}@${host}:${port}?encryption=none&flow=${flow}&security=reality&sni=${sni}&fp=chrome&pbk=${pbk}&sid=${sid}&spx=${spx}&type=tcp&headerType=none#${remark}";
+    private const string LegacyDefaultTemplate =
+        "vless://${uuid}@${host}:${port}?encryption=none&security=reality&sni=${sni}&fp=chrome&pbk=${pbk}&sid=${sid}&spx=${spx}&type=tcp&headerType=none&flow=${flow}#${remark}";
+
     // appsettings 指定了 ClientLink:VlessPort 就只改链接端口，不碰协议表和模板，Xray 监听端口不变。
     private readonly int? _linkPortOverride = options?.Value.VlessPort is int port and > 0 ? port : null;
 
@@ -17,12 +22,13 @@ public sealed class VlessLinkBuilder(IOptions<ClientLinkOptions>? options = null
         var protocol = entryProtocol.Protocol ?? throw new InvalidOperationException("Protocol is required to build link");
         var stdUuid = StandardUuid.Parse(entry.Uuid).ToStandard();
         var remark = LinkAliasFormatter.Format(entry, countryCode);
+        var template = protocol.LinkTemplate == LegacyDefaultTemplate ? DefaultTemplate : protocol.LinkTemplate;
 
         var firstSid = FirstOrEmpty(gateway.RealityShortIds);
         var firstSni = FirstOrEmpty(gateway.RealityServerNames);
         var flow = NormalizeRealityFlow(gateway.RealityFlow);
 
-        var link = protocol.LinkTemplate
+        var link = template
             .Replace("${uuid}", stdUuid)
             .Replace("${host}", serverHost)
             .Replace("${port}", (_linkPortOverride ?? protocol.InboundPort).ToString())

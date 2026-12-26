@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using ExitLink.Application.LinkBuilders;
 using ExitLink.Application.Settings;
 using ExitLink.Domain.Entities;
 using ExitLink.Domain.Enums;
@@ -47,7 +48,7 @@ public sealed class SeedRunner(AppDbContext db, ILogger<SeedRunner> log)
                 InboundTag = "inbound-vless",
                 InboundPort = 443,
                 // Reality 参数（pbk/sid/sni/spx/flow）从 GatewayConfig 注入，模板里全部用占位符
-                LinkTemplate = "vless://${uuid}@${host}:${port}?encryption=none&security=reality&sni=${sni}&fp=chrome&pbk=${pbk}&sid=${sid}&spx=${spx}&type=tcp&headerType=none&flow=${flow}#${remark}",
+                LinkTemplate = VlessLinkBuilder.DefaultTemplate,
                 SettingsJson = "{}"
             },
             new Protocol

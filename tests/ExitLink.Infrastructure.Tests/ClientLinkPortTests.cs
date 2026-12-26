@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using ExitLink.Application.Data;
 using ExitLink.Application.LinkBuilders;
 using ExitLink.Domain.Entities;
 using ExitLink.Domain.Enums;
@@ -12,10 +13,39 @@ namespace ExitLink.Infrastructure.Tests;
 /// <summary>appsettings 的 ClientLink:VlessPort 只改 VLESS 链接端口；不填时链接端口照旧跟随模板（协议表）。</summary>
 public sealed class ClientLinkPortTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VlessLink_DefaultsUseOrderedRealityParametersAndKeepDashAlias(bool legacy)
+    {
+        var protocol = legacy
+            ? LegacyVlessProtocol(443)
+            : SeedRunner.CreateProtocols().Single(p => p.Code == ProtocolCode.Vless);
+        var storedTemplate = protocol.LinkTemplate;
+
+        var link = BuildLink(protocol, new VlessLinkBuilder(), "US");
+
+        Assert.Equal("vless://11111111-1111-4111-8111-111111111111@entry.example.test:443" +
+            "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=cover.example.test" +
+            "&fp=chrome&pbk=pbk&sid=a1b2c3d4&spx=%2F&type=tcp&headerType=none#US-203.0.113.1", link);
+        Assert.Equal(storedTemplate, protocol.LinkTemplate);
+    }
+
+    [Fact]
+    public void VlessLink_PreservesCustomTemplateOrderAndAlias()
+    {
+        var protocol = LegacyVlessProtocol(443);
+        protocol.LinkTemplate = "vless://${uuid}@${host}:${port}?type=tcp&encryption=none&flow=${flow}#${remark}";
+
+        var link = BuildLink(protocol, new VlessLinkBuilder(), "US");
+
+        Assert.EndsWith("?type=tcp&encryption=none&flow=xtls-rprx-vision#US-203.0.113.1", link);
+    }
+
     [Fact]
     public void VlessLink_UsesConfiguredPort_AndLeavesTheListenPortAlone()
     {
-        var protocol = VlessProtocol(inboundPort: 20168);
+        var protocol = LegacyVlessProtocol(inboundPort: 20168);
 
         var link = BuildLink(protocol, new VlessLinkBuilder(Options.Create(new ClientLinkOptions { VlessPort = 8443 })));
 
@@ -28,7 +58,7 @@ public sealed class ClientLinkPortTests
     [InlineData(0)]
     public void VlessLink_FollowsTheTemplatePort_WhenNoPortIsConfigured(int? configured)
     {
-        var link = BuildLink(VlessProtocol(inboundPort: 443), new VlessLinkBuilder(Options.Create(new ClientLinkOptions { VlessPort = configured })));
+        var link = BuildLink(LegacyVlessProtocol(inboundPort: 443), new VlessLinkBuilder(Options.Create(new ClientLinkOptions { VlessPort = configured })));
 
         Assert.Equal(443, new Uri(link).Port);
     }
@@ -83,7 +113,7 @@ public sealed class ClientLinkPortTests
 
         var builder = scope.ServiceProvider.GetRequiredService<LinkBuilderRegistry>().Resolve(ProtocolCode.Vless);
 
-        Assert.Equal(expectedPort, new Uri(BuildLink(VlessProtocol(inboundPort: 20168), builder)).Port);
+        Assert.Equal(expectedPort, new Uri(BuildLink(LegacyVlessProtocol(inboundPort: 20168), builder)).Port);
     }
 
     private static string FindRepoRoot()
@@ -95,7 +125,7 @@ public sealed class ClientLinkPortTests
         throw new InvalidOperationException("找不到仓库根目录（ExitLink.slnx）。");
     }
 
-    private static Protocol VlessProtocol(int inboundPort) => new()
+    private static Protocol LegacyVlessProtocol(int inboundPort) => new()
     {
         Code = ProtocolCode.Vless,
         InboundTag = "inbound-vless",
@@ -103,10 +133,10 @@ public sealed class ClientLinkPortTests
         LinkTemplate = "vless://${uuid}@${host}:${port}?encryption=none&security=reality&sni=${sni}&fp=chrome&pbk=${pbk}&sid=${sid}&spx=${spx}&type=tcp&headerType=none&flow=${flow}#${remark}"
     };
 
-    private static string BuildLink(Protocol protocol, ILinkBuilder builder)
+    private static string BuildLink(Protocol protocol, ILinkBuilder builder, string? countryCode = null)
     {
         var entry = new IpEntry { Id = 1, Uuid = "11111111111141118111111111111111", Address = "203.0.113.1" };
         var gateway = new GatewayConfig { RealityPublicKey = "pbk", RealityShortIds = "a1b2c3d4", RealityServerNames = "cover.example.test" };
-        return builder.Build(entry, new IpEntryProtocol { Protocol = protocol }, gateway, "entry.example.test");
+        return builder.Build(entry, new IpEntryProtocol { Protocol = protocol }, gateway, "entry.example.test", countryCode);
     }
 }
