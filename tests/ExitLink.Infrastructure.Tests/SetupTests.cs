@@ -1,9 +1,7 @@
-using System.Net;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using ExitLink.Application.Abstractions;
 using ExitLink.Application.Crypto;
 using ExitLink.Application.Data;
 using ExitLink.Application.Settings;
@@ -21,12 +19,12 @@ namespace ExitLink.Infrastructure.Tests;
 
 public sealed class SetupTests
 {
-    private const string Password = "test-6"; // Exactly the default minimum length.
+    private const string Password = "071592"; // Six digits, including a leading zero.
     private static readonly PasswordHasherService Hasher = new(new PasswordHasher<SystemUser>());
 
     private static SetupService Service(AppDbContext db, SetupState state, WriteInitialSnapshot? write = null)
         => new(db, state, new AdminPasswordPolicy(AdminPasswordPolicy.DefaultMinimumLength), Hasher, new RealityKeypairGenerator(),
-            new DefaultBootstrapTemplateFile(), write ?? ((_, _) => Task.FromResult("test")), NullLogger<SetupService>.Instance);
+            new DefaultBootstrapTemplateFile(), write ?? ((_, _) => Task.FromResult("test")));
 
     private static async Task<AppDbContext> EmptyDatabaseAsync(CancellationToken ct)
     {
@@ -38,10 +36,10 @@ public sealed class SetupTests
 
     internal static async Task InstallAllProtocolsAsync(AppDbContext db, CancellationToken ct)
     {
-        using var setup = new Installation();
-        await Service(db, setup.State).FinishAsync(new SetupRequest
+        var state = new SetupState();
+        await Service(db, state).FinishAsync(new SetupRequest
         {
-            Token = setup.Token, Username = "admin", Password = Password, ConfirmPassword = Password,
+            Username = "admin", Password = Password, ConfirmPassword = Password,
             PublicHost = "proxy.example.org", VlessEnabled = true, VmessEnabled = true, SocksEnabled = true,
             Target = "www.example.org:443", ServerNames = "www.example.org"
         }, 5080, ct);
@@ -67,11 +65,10 @@ public sealed class SetupTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var db = await EmptyDatabaseAsync(ct);
-        using var setup = new Installation();
-        var ready = setup.State.WaitAsync(ct);
+        var state = new SetupState();
+        var ready = state.WaitAsync(ct);
         Assert.False(ready.IsCompleted);
-        Assert.Equal(setup.Token, await File.ReadAllTextAsync(setup.TokenPath, ct));
-        var service = Service(db, setup.State, async (context, token) =>
+        var service = Service(db, state, async (context, token) =>
         {
             Assert.False(ready.IsCompleted);
             Assert.NotNull(context.Database.CurrentTransaction);
@@ -80,13 +77,13 @@ public sealed class SetupTests
         });
         var request = new SetupRequest
         {
-            Token = setup.Token, Username = " root ", Password = Password, ConfirmPassword = Password,
+            Username = " root ", Password = Password, ConfirmPassword = Password,
             PublicHost = "2001:db8::1", VlessEnabled = true, VlessPort = 8443, CreateDirect = true,
             Target = "www.example.org:443", ServerNames = "www.example.org, example.org"
         };
         var admin = await service.FinishAsync(request, 5080, ct);
         // 已完成初始化不等于 WaitAsync(ct) 的异步延续已获调度，单核运行时尤其明显。
-        Assert.True(setup.State.IsInitialized);
+        Assert.True(state.IsInitialized);
         await ready.WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.True(Hasher.Verify(admin, admin.PasswordHash, Password));
         Assert.Equal("root", admin.Username);
@@ -101,8 +98,6 @@ public sealed class SetupTests
         var entry = await db.IpEntries.SingleAsync(ct);
         Assert.Equal(OutboundMode.LocalDirect, entry.OutboundMode);
         Assert.NotEmpty(entry.InboundPassword);
-        Assert.False(File.Exists(setup.TokenPath));
-        Assert.False(setup.State.Verify(setup.Token));
         await Assert.ThrowsAsync<SetupValidationException>(() => service.FinishAsync(request, 5080, ct));
         Assert.Equal(1, await db.Users.CountAsync(ct));
     }
@@ -112,19 +107,18 @@ public sealed class SetupTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var db = await EmptyDatabaseAsync(ct);
-        using var setup = new Installation();
+        var state = new SetupState();
         var request = new SetupRequest
         {
-            Token = setup.Token, Username = "admin", Password = Password, ConfirmPassword = Password,
+            Username = "admin", Password = Password, ConfirmPassword = Password,
             PublicHost = "proxy.example.org", SocksEnabled = true, SocksPort = 6001, CreateDirect = true
         };
-        var broken = Service(db, setup.State, (_, _) => throw new IOException("test"));
+        var broken = Service(db, state, (_, _) => throw new IOException("test"));
         await Assert.ThrowsAsync<IOException>(() => broken.FinishAsync(request, 5080, ct));
         db.ChangeTracker.Clear();
         Assert.False(await new SeedRunner(db, NullLogger<SeedRunner>.Instance).RunAsync(ct));
-        Assert.True(setup.State.Verify(setup.Token));
-        Assert.True(File.Exists(setup.TokenPath));
-        await Service(db, setup.State).FinishAsync(request, 5080, ct);
+        Assert.False(state.IsInitialized);
+        await Service(db, state).FinishAsync(request, 5080, ct);
         Assert.Empty((await db.GatewayConfigs.SingleAsync(ct)).RealityPrivateKey);
         Assert.Equal(6001, (await db.Protocols.SingleAsync(p => p.Enabled, ct)).InboundPort);
     }
@@ -134,11 +128,11 @@ public sealed class SetupTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var db = await EmptyDatabaseAsync(ct);
-        using var setup = new Installation();
+        var state = new SetupState();
         var keys = await new RealityKeypairGenerator().GenerateAsync(ct);
-        await Service(db, setup.State).FinishAsync(new SetupRequest
+        await Service(db, state).FinishAsync(new SetupRequest
         {
-            Token = setup.Token, Username = "admin", Password = Password, ConfirmPassword = Password,
+            Username = "admin", Password = Password, ConfirmPassword = Password,
             PublicHost = "proxy.example.org", VlessEnabled = true, Target = "www.example.org:443",
             ServerNames = "www.example.org", ManualKey = true, PrivateKey = keys.PrivateKey
         }, 5080, ct);
@@ -153,10 +147,10 @@ public sealed class SetupTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var db = await EmptyDatabaseAsync(ct);
-        using var setup = new Installation();
-        await Service(db, setup.State).FinishAsync(new SetupRequest
+        var state = new SetupState();
+        await Service(db, state).FinishAsync(new SetupRequest
         {
-            Token = setup.Token, Username = "admin", Password = Password, ConfirmPassword = Password,
+            Username = "admin", Password = Password, ConfirmPassword = Password,
             PublicHost = "proxy.example.org", VmessEnabled = true
         }, 5080, ct);
         var settings = new GatewayConfigService(db, new TestConfigManager(), new RealityKeypairGenerator());
@@ -177,139 +171,124 @@ public sealed class SetupTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var db = await EmptyDatabaseAsync(ct);
-        using var setup = new Installation();
-        var service = Service(db, setup.State);
-        async Task Reject(int step, string? token = null, string username = "admin", string password = Password,
+        var state = new SetupState();
+        var service = Service(db, state);
+        async Task Reject(int step, string username = "admin", string password = Password,
             string confirmation = Password, string host = "proxy.example.org", bool vless = true, int port = 443,
             bool socks = false, string target = "www.example.org:443", string names = "www.example.org", bool manual = false)
         {
             var request = new SetupRequest
             {
-                Token = token ?? setup.Token, Username = username, Password = password, ConfirmPassword = confirmation,
+                Username = username, Password = password, ConfirmPassword = confirmation,
                 PublicHost = host, VlessEnabled = vless, VlessPort = port, SocksEnabled = socks,
                 Target = target, ServerNames = names, ManualKey = manual, PrivateKey = "invalid"
             };
             var ex = await Assert.ThrowsAsync<SetupValidationException>(() => service.FinishAsync(request, 5080, ct));
             Assert.Equal(step, ex.Step);
         }
-        await Reject(1, token: "wrong");
-        await Reject(2, username: " ");
-        await Reject(2, password: "short", confirmation: "short");
-        await Reject(2, confirmation: "another-password");
-        await Reject(3, host: "");
-        await Reject(3, host: "https://example.org");
-        await Reject(3, host: "example.org:123");
-        await Reject(4, vless: false);
-        await Reject(4, port: 5001, socks: true);
-        await Reject(4, port: 0);
-        await Reject(4, port: 65536);
-        await Reject(4, port: 10085);
-        await Reject(4, port: 5080);
-        await Reject(5, target: "127.0.0.1:443");
-        await Reject(5, names: "other.example.org");
-        await Reject(5, manual: true);
+        await Reject(1, username: " ");
+        await Reject(1, password: "07159", confirmation: "07159");
+        await Reject(1, confirmation: "another-password");
+        await Reject(2, host: "");
+        await Reject(2, host: "https://example.org");
+        await Reject(2, host: "example.org:123");
+        await Reject(3, vless: false);
+        await Reject(3, port: 5001, socks: true);
+        await Reject(3, port: 0);
+        await Reject(3, port: 65536);
+        await Reject(3, port: 10085);
+        await Reject(3, port: 5080);
+        await Reject(4, target: "127.0.0.1:443");
+        await Reject(4, names: "other.example.org");
+        await Reject(4, manual: true);
         Assert.False(await db.Users.AnyAsync(ct));
-        Assert.False(setup.State.IsInitialized);
+        Assert.False(state.IsInitialized);
     }
 
     [Theory]
-    [InlineData("127.0.0.1", "127.0.0.1:5080", null, true)]
-    [InlineData("::1", "localhost:5080", null, true)]
-    [InlineData("::1", "[::1]:5080", null, true)]
-    [InlineData("192.0.2.5", "127.0.0.1:5080", null, false)]
-    [InlineData("127.0.0.1", "panel.example.org", null, false)]
-    [InlineData("127.0.0.1", "localhost:5080", "Forwarded", false)]
-    [InlineData("127.0.0.1", "localhost:5080", "X-Forwarded-For", false)]
-    [InlineData("127.0.0.1", "localhost:5080", "X-Real-IP", false)]
-    public void Setup_OnlyDirectLocalHttpsCanSkipToken(string peer, string host, string? proxyHeader, bool allowed)
-    {
-        using var setup = new Installation();
-        var http = new DefaultHttpContext();
-        http.Connection.LocalIpAddress = IPAddress.Loopback;
-        http.Connection.RemoteIpAddress = IPAddress.Parse(peer);
-        http.Request.Scheme = "https";
-        http.Request.Host = new HostString(host);
-        http.Request.Headers.Origin = "https://" + host;
-        if (proxyHeader != null) http.Request.Headers[proxyHeader] = "192.0.2.1";
-        var page = new SetupModel(setup.State, new AdminPasswordPolicy(6), NullLogger<SetupModel>.Instance,
-            new SetupAccess(false, null, 0))
-        {
-            PageContext = new PageContext { HttpContext = http }
-        };
-        var request = new SetupRequest { Token = "" };
-        bool AutoAccepted() => System.Text.Json.JsonSerializer.SerializeToElement(
-            Assert.IsType<JsonResult>(page.OnPostVerify(request)).Value).GetProperty("ok").GetBoolean();
-        Assert.Equal(allowed, AutoAccepted());
-        http.Request.Headers.Origin = "https://other.example.org";
-        Assert.False(AutoAccepted());
-        http.Request.Scheme = "http";
-        http.Request.Headers.Origin = "http://" + host;
-        Assert.False(AutoAccepted());
-        Assert.IsType<JsonResult>(page.OnPostVerify(new SetupRequest { Token = setup.Token }));
-    }
-
-    [Theory]
-    [InlineData("192.0.2.7", 20, null, true)]
-    [InlineData("192.0.2.7", 900, null, false)]
-    [InlineData("192.0.2.7", -120, null, false)]
-    [InlineData("192.0.2.8", 20, null, false)]
-    [InlineData("192.0.2.7", 20, "Forwarded", false)]
-    [InlineData("192.0.2.7", 20, "X-Forwarded-For", false)]
-    [InlineData("192.0.2.7", 20, "X-Real-IP", false)]
-    [InlineData("127.0.0.1", 20, null, false)]
-    public void PublicSetup_OnlyRecentDirectInstallerCanSkipPrivateLink(string remote, int age, string? header, bool allowed)
-    {
-        using var setup = new Installation();
-        var http = new DefaultHttpContext();
-        http.Connection.LocalIpAddress = IPAddress.Parse("10.0.0.5");
-        http.Connection.RemoteIpAddress = IPAddress.Parse(remote);
-        http.Request.Scheme = "https";
-        http.Request.Host = new HostString("203.0.113.1:5080");
-        http.Request.Headers.Origin = "https://203.0.113.1:5080";
-        if (header != null) http.Request.Headers[header] = "192.0.2.7";
-        var access = new SetupAccess(true, IPAddress.Parse("192.0.2.7"), DateTimeOffset.UtcNow.ToUnixTimeSeconds() - age);
-        var page = new SetupModel(setup.State, new AdminPasswordPolicy(12), NullLogger<SetupModel>.Instance, access)
-        {
-            PageContext = new PageContext { HttpContext = http }
-        };
-        bool Accepted(string? link) => System.Text.Json.JsonSerializer.SerializeToElement(
-            Assert.IsType<JsonResult>(page.OnPostVerify(new SetupRequest { Token = link })).Value).GetProperty("ok").GetBoolean();
-        Assert.Equal(allowed, Accepted(null));
-        Assert.True(Accepted(setup.Token));
-        Assert.False(new SetupAccess(true, null, 0).Allows(http));
-        http.Request.Headers.Origin = "https://example.org";
-        Assert.False(Accepted(null));
-        http.Request.Headers.Origin = "https://203.0.113.1:5080";
-        http.Request.Scheme = "http";
-        Assert.False(Accepted(null));
-    }
-
-    [Fact]
-    public async Task Setup_LocalAccessStillClosesAfterFirstAdministrator()
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Setup_UsesDatabaseStateAndRemovesLegacyCredential(bool initialized)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var db = await EmptyDatabaseAsync(ct);
-        using var setup = new Installation();
-        var service = Service(db, setup.State);
-        var request = new SetupRequest
+        if (initialized) await InstallAllProtocolsAsync(db, ct);
+        var dir = Directory.CreateTempSubdirectory();
+        var legacyPath = Path.Combine(dir.FullName, "setup.token");
+        try
         {
-            Username = "admin", Password = Password, ConfirmPassword = Password,
-            PublicHost = "proxy.example.org", VmessEnabled = true
-        };
-        await Assert.ThrowsAsync<SetupValidationException>(() => service.FinishAsync(request, 5080, ct));
-        await service.FinishAsync(request, 5080, trustedAccess: true, ct);
-        await Assert.ThrowsAsync<SetupValidationException>(() => service.FinishAsync(request, 5080, trustedAccess: true, ct));
-        Assert.Equal(1, await db.Users.CountAsync(ct));
+            await File.WriteAllTextAsync(legacyPath, "obsolete", ct);
+            var state = new SetupState();
+            var ready = await new SeedRunner(db, NullLogger<SeedRunner>.Instance).RunAsync(ct);
+            state.Prepare(dir.FullName, ready, NullLogger.Instance);
+            Assert.Equal(initialized, state.IsInitialized);
+            Assert.False(File.Exists(legacyPath));
+
+            var page = new SetupModel(state, new AdminPasswordPolicy(AdminPasswordPolicy.DefaultMinimumLength), NullLogger<SetupModel>.Instance);
+            var result = await page.OnPostDetectAsync(new TestAddressResolver(), ct);
+            if (initialized)
+            {
+                Assert.IsType<NotFoundResult>(result);
+                Assert.IsType<NotFoundResult>(await page.OnPostDetectRealityAsync(ct));
+                Assert.IsType<NotFoundResult>(await page.OnPostFinishAsync(new SetupRequest(), Service(db, state), ct));
+            }
+            else Assert.IsType<JsonResult>(result);
+        }
+        finally
+        {
+            File.Delete(legacyPath);
+            dir.Delete();
+        }
     }
 
     [Fact]
-    public async Task RealityDetection_RequiresSetupToken()
+    public async Task Setup_ConcurrentSubmissionsCanOnlyCreateOneAdministrator()
     {
-        using var setup = new Installation();
-        var page = new SetupModel(setup.State, new AdminPasswordPolicy(AdminPasswordPolicy.DefaultMinimumLength), NullLogger<SetupModel>.Instance,
-            new SetupAccess(false, null, 0));
-        var result = await page.OnPostDetectRealityAsync(new SetupRequest { Token = "wrong" }, TestContext.Current.CancellationToken);
-        Assert.IsType<BadRequestObjectResult>(result);
+        var ct = TestContext.Current.CancellationToken;
+        var dir = Directory.CreateTempSubdirectory();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(dir.FullName, "test.db"), Pooling = false
+            }.ToString()).Options;
+        try
+        {
+            await using var db = new AppDbContext(options);
+            await db.Database.EnsureCreatedAsync(ct);
+            var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task<string?> Submit(string name)
+            {
+                await using var context = new AppDbContext(options);
+                // 独立的状态模拟两个都已进入向导的请求，不能仅靠内存标志防重。
+                var service = Service(context, new SetupState());
+                await start.Task.WaitAsync(ct);
+                try
+                {
+                    var user = await service.FinishAsync(new SetupRequest
+                    {
+                        Username = name, Password = Password, ConfirmPassword = Password,
+                        PublicHost = "proxy.example.org", VmessEnabled = true
+                    }, 5080, ct);
+                    return user.Username;
+                }
+                catch (SetupValidationException) { return null; }
+            }
+            var first = Submit("first");
+            var second = Submit("second");
+            start.SetResult();
+            var results = await Task.WhenAll(first, second);
+            var winner = Assert.Single(results, name => name is not null);
+            Assert.Equal(winner, (await db.Users.SingleAsync(ct)).Username);
+            Assert.Equal(1, await db.GatewayConfigs.CountAsync(ct));
+            Assert.Equal(3, await db.Protocols.CountAsync(ct));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    private sealed class TestAddressResolver : IPublicAddressResolver
+    {
+        public Task<IReadOnlyList<string>> GetIpAddressesAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<string>>(["192.0.2.1"]);
     }
 
     [Fact]
@@ -355,23 +334,5 @@ public sealed class SetupTests
         stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             RealityTargets.DetectAsync((_, ct) => Task.FromCanceled<int?>(ct), stop.Token));
-    }
-
-    private sealed class Installation : IDisposable
-    {
-        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory();
-        public SetupState State { get; }
-        public string Token { get; }
-        public string TokenPath => Path.Combine(_directory.FullName, "setup.token");
-        public Installation()
-        {
-            State = new SetupState();
-            Token = State.Prepare(_directory.FullName, false, NullLogger.Instance)!;
-        }
-        public void Dispose()
-        {
-            File.Delete(TokenPath);
-            _directory.Delete();
-        }
     }
 }

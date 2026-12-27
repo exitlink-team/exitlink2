@@ -40,8 +40,8 @@ If no valid public certificate is available, wait for issuance or verify the sel
 
 ## First run
 
-1. Open the installer's `/setup` URL. No setup passcode is required. If the installer sees a public SSH client IPv4 address, a direct browser connection from that IP can set up the administrator within 15 minutes, until restart. **Other users sharing that IP may also qualify. Use a trusted network and finish immediately.** Otherwise (including when sudo strips the SSH environment) use the private link printed in the terminal or run `sudo exitlink setup-url`. Keep the link secret; it grants access until restart or completion. Direct local HTTPS works in loopback mode.
-2. Choose an administrator name and a strong password (at least 12 characters in public mode, 6 in loopback mode). After verification the server queries ipify or icanhazip in the background to prefill the public IP. Check the result, especially behind NAT or a proxy. You can use a hostname pointing directly at this server without a scheme, port, path or CDN proxy.
+1. Open the panel address printed by the installer. A fresh installation takes you directly to administrator creation, without a special link. **The first person to finish the wizard becomes the only administrator. Restrict panel access before installation and complete setup immediately.**
+2. Choose an administrator name and a strong password (both modes default to a minimum of 6 characters, including digits only; use a longer random password for a public panel). On the address step, the server queries ipify or icanhazip in the background to prefill the public IP. Check the result, especially behind NAT or a proxy. You can use a hostname pointing directly at this server without a scheme, port, path or CDN proxy.
 3. VLESS-REALITY (443), VMess (10086) and SOCKS5 (5001) are all selected by default. Uncheck any you don't need, keeping at least one enabled. These settings apply to all nodes. Ports must be distinct.
 4. For VLESS, generate REALITY keys or enter a private key. ExitLink generates a random Short ID. The first time you reach the REALITY step, the server automatically checks Apple, Cloudflare and Amazon in parallel. It fills in the target and Server Names using the fastest site with a valid certificate, TLS 1.3 and HTTP/2. Click 自动检测 to retry or pick a site yourself. Failed detection leaves both fields unchanged. For manual entry, use a reachable `hostname:443` target and put that hostname first in Server Names.
 5. Setup creates a local direct node by default. Uncheck this option if you don't need one. Confirm to sign in and close setup permanently. Open **出口节点** to add upstreams and copy client links. Click the QR icon next to the protocols, choose a protocol and scan with a compatible mobile client. QR codes contain credentials; keep them private.
@@ -73,7 +73,7 @@ sudo exitlink status            # version, service and setup state
 sudo exitlink logs -f           # follow the log; Ctrl+C to stop
 sudo exitlink restart           # interrupts all proxy connections
 sudo exitlink reset-password    # reset the administrator password
-sudo exitlink setup-url         # show the private setup link or panel address
+sudo exitlink setup-url         # show the panel address; fresh installs open the setup wizard
 sudo exitlink update            # upgrade to the latest release, or pass vX.Y.Z
 sudo exitlink uninstall         # keeps data; add --purge to delete data and the exitlink user
 ```

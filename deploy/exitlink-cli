@@ -48,7 +48,7 @@ usage() {
                        启动、停止或重启服务（停止和重启会断开所有代理连接）
   logs [-f]            查看最近的日志；-f 持续跟踪，Ctrl+C 退出
   reset-password       重置管理员密码，按提示输入新密码
-  setup-url            显示首次设置的专属链接
+  setup-url            显示面板地址（首次打开自动进入初始化）
   cert [status|retry]  查看公网证书状态，或立即重新检查申请/续期
   update [vX.Y.Z]      升级到最新正式版或指定版本
   uninstall [--purge]  卸载服务和程序；--purge 同时删除全部数据
@@ -85,9 +85,15 @@ service_state() {
     esac
 }
 
-# 未完成初始化时，服务每次启动都会生成新的口令文件，完成初始化后删除。
-setup_pending() {
-    [[ -s $DATA/setup.token ]]
+# 初始化前数据库文件就已存在，以本机面板是否开放向导为准。
+setup_status() {
+    local status
+    status=$(curl --noproxy '*' -s -m 2 --cacert "$DATA/panel.crt" -o /dev/null -w '%{http_code}' "$HEALTH_URL/setup") || status=000
+    case $status in
+        200) echo '未完成，打开面板即可创建管理员' ;;
+        404) echo '已完成' ;;
+        *) echo '暂时无法确认，请检查服务状态' ;;
+    esac
 }
 
 confirm() {
@@ -119,13 +125,7 @@ cmd_status() {
     no_args "$@"
     printf '版本：%s\n' "$(installed_version)"
     printf '服务：%s\n' "$(service_state)"
-    if setup_pending; then
-        echo '初始化：未完成，运行 sudo exitlink setup-url 查看初始化地址'
-    elif [[ -e $DATA/exitlink.db ]]; then
-        echo '初始化：已完成'
-    else
-        echo '初始化：服务还没有成功启动过'
-    fi
+    printf '初始化：%s\n' "$(setup_status)"
     printf '面板：%s\n' "$(panel_url)"
     printf '数据：%s\n\n' "$DATA"
     systemctl --no-pager --lines=0 status "$SERVICE"
@@ -309,24 +309,11 @@ cmd_cert() {
 
 cmd_setup_url() {
     no_args "$@"
-    if ! setup_pending; then
-        if [[ -e $DATA/exitlink.db ]]; then
-            echo "已完成初始化。面板地址：$(panel_url)"
-        else
-            echo '服务还没有成功启动过，请运行 sudo exitlink logs 查看原因。'
-        fi
-        return 0
-    fi
-    local token
-    [[ $(systemctl is-active "$SERVICE" 2>/dev/null) == active ]] || fail '请先启动服务再获取专属链接。'
-    [[ ! -L $DATA/setup.token && -f $DATA/setup.token ]] || fail '初始化链接不可用。'
-    token=$(<"$DATA/setup.token")
-    [[ $token =~ ^[A-Za-z0-9_-]{32}$ ]] || fail '初始化链接不可用，请重试。'
     if [[ ! -f $CURRENT/panel-address ]]; then
         echo '仅本机监听。可使用 SSH 隧道：ssh -N -L 5080:127.0.0.1:5080 用户@服务器'
     fi
-    echo '请核对面板 IP 和证书。专属链接可创建管理员，切勿分享；重启或完成设置后失效。'
-    printf '专属设置链接：%s/setup#token=%s\n' "$(panel_url)" "$token"
+    printf '面板地址：%s\n' "$(panel_url)"
+    echo '尚未创建管理员时，打开面板会直接进入初始化向导。'
 }
 
 install_source() {

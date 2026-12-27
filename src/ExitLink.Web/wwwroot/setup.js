@@ -8,36 +8,33 @@ const protocols = ["vless", "vmess", "socks"];
 const enabled = id => byId(id + "Enabled").checked;
 const port = id => Number(value(id + "Port"));
 const next = byId("next");
-let setupToken = "";
-// 保留后端校验错误的步骤编号。第 1 页仅作专属链接说明，不计入向导进度。
-let step = 1;
+const ACCOUNT = 1, ADDRESS = 2, PROTOCOLS = 3, REALITY = 4, REVIEW = 5;
+let step = ACCOUNT;
 
 function syncFields() {
     for (const id of protocols) byId(id + "Port").required = enabled(id);
     byId("socksNote").hidden = !enabled("socks");
     byId("manual").hidden = byId("privateKey").disabled = !byId("manualKey").checked;
-    steps[3].hidden = !enabled("vless");
-    const total = enabled("vless") ? 5 : 4;
-    byId("position").textContent = step === 1 ? "首次初始化" : `步骤 ${Math.min(step - 1, total)} / ${total}`;
+    steps[REALITY - 1].hidden = !enabled("vless");
+    const total = enabled("vless") ? REVIEW : REVIEW - 1;
+    byId("position").textContent = `步骤 ${Math.min(step, total)} / ${total}`;
 }
 
-function show(number, keepError = false) {
+function show(number) {
     step = number;
-    byId("loading").hidden = true;
     syncFields();
-    if (!keepError) byId("error").hidden = true;
+    byId("error").hidden = true;
     pages.forEach((section, i) => section.hidden = i + 1 !== step);
     steps.forEach((item, i) => {
-        item.classList.toggle("done", i + 2 < step);
-        if (i + 2 === step) item.setAttribute("aria-current", "step");
+        item.classList.toggle("done", i + 1 < step);
+        if (i + 1 === step) item.setAttribute("aria-current", "step");
         else item.removeAttribute("aria-current");
     });
-    if (step === 1) setupToken = "";
-    if (step === 5 && realityRevision === 0 && !value("target") && !value("serverNames")) void detectReality();
-    if (step === 6) review();
-    byId("actions").hidden = step === 1;
-    byId("back").hidden = step <= 2;
-    next.textContent = step === 6 ? "完成初始化" : "下一步";
+    if (step === ADDRESS && hostRevision === 0 && !value("publicHost")) void detectHost();
+    if (step === REALITY && realityRevision === 0 && !value("target") && !value("serverNames")) void detectReality();
+    if (step === REVIEW) review();
+    byId("back").hidden = step === ACCOUNT;
+    next.textContent = step === REVIEW ? "完成初始化" : "下一步";
     pages[step - 1].querySelector("h1").focus();
 }
 
@@ -89,17 +86,17 @@ async function request(handler, fields = {}) {
     const response = await fetch(`/setup?handler=${handler}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", RequestVerificationToken: form.elements.__RequestVerificationToken.value },
-        body: JSON.stringify({ token: setupToken, ...fields })
+        body: JSON.stringify(fields)
     });
     if (response.status === 404) location.replace("/");
     return { ok: response.ok, data: await response.json().catch(() => null) };
 }
 
-async function post(handler, fields = {}) {
+async function finish() {
     byId("error").hidden = true;
     form.inert = true;
     try {
-        const { ok, data } = await request(handler, fields);
+        const { ok, data } = await request("Finish", requestBody());
         form.inert = false;
         if (data && ok) return data;
         if (data?.step && data.step !== step) show(data.step);
@@ -147,13 +144,10 @@ async function detectReality() {
     button.textContent = "自动检测";
     if (revision !== realityRevision) return;
     realityStatus.textContent = realityHint;
-    if (step !== 5) return;
+    if (step !== REALITY) return;
     if (ok && match?.site) {
         selectPreset(match.site.host);
         realityStatus.textContent = `已选择 ${match.site.name}，连接耗时 ${match.milliseconds} ms。可继续手动修改。`;
-    } else if (match?.step) {
-        show(match.step);
-        error(match.error);
     } else {
         realityStatus.textContent = match?.error || "检测失败，请手动填写或重新检测。";
     }
@@ -203,58 +197,43 @@ async function detectHost() {
     }
 }
 byId("detect").onclick = detectHost;
-byId("back").onclick = () => show(step === 6 && !enabled("vless") ? 4 : step - 1);
+byId("back").onclick = () => show(step === REVIEW && !enabled("vless") ? PROTOCOLS : step - 1);
 form.onsubmit = async event => {
     event.preventDefault();
-    if (form.inert || step === 1) return;
+    if (form.inert) return;
     // 允许先编辑端口再勾选协议；仅校验本次要保存的端口。
-    const inputs = step === 4
+    const inputs = step === PROTOCOLS
         ? protocols.filter(enabled).map(id => byId(id + "Port"))
         : pages[step - 1].querySelectorAll("input");
     for (const input of inputs) {
         if (!input.reportValidity()) return;
         if (input.required && !input.disabled && !input.value.trim()) return error("请填写必填项。");
     }
-    if (step === 2 && byId("password").value !== byId("confirmPassword").value) return error("两次输入的密码不一致。");
-    if (step === 4) {
+    if (step === ACCOUNT && byId("password").value !== byId("confirmPassword").value) return error("两次输入的密码不一致。");
+    if (step === PROTOCOLS) {
         const ports = protocols.filter(enabled).map(port);
         if (!ports.length) return error("请至少开启一种入站协议。");
         if (new Set(ports).size !== ports.length) return error("已开启的协议端口不能重复。");
     }
-    if (step === 5) {
+    if (step === REALITY) {
         const target = value("target");
         if (!/^[^/:\s]+:443$/.test(target)) return error("目标地址应为 域名:443。");
         if (value("serverNames").split(",")[0].trim().toLowerCase() !== target.slice(0, -4).toLowerCase())
             return error("Server Names 第一项应与目标域名一致。");
     }
-    if (step === 6) {
+    if (step === REVIEW) {
         next.textContent = "正在保存…";
-        if (await post("Finish", requestBody())) location.replace("/?welcome=1");
-        else if (step === 6) next.textContent = "完成初始化";
+        if (await finish()) location.replace("/?welcome=1");
+        else if (step === REVIEW) next.textContent = "完成初始化";
         return;
     }
-    show(step === 4 && !enabled("vless") ? 6 : step + 1);
+    show(step === PROTOCOLS && !enabled("vless") ? REVIEW : step + 1);
 };
 
-async function verify(token) {
-    const result = await post("Verify", { token });
-    if (result?.ok) {
-        setupToken = token;
-        show(2);
-        if (!value("publicHost")) void detectHost();
-    } else {
-        show(1, true);
-    }
+// 清除旧版设置链接中的片段，不读取或提交其内容。
+function clearLegacyFragment() {
+    if (location.hash) history.replaceState(null, "", location.pathname + location.search);
 }
-
-function start() {
-    const params = new URLSearchParams(location.hash.slice(1));
-    // 链接凭据只通过片段传入，立即从地址栏和历史记录移除。
-    if (params.has("token")) history.replaceState(null, "", location.pathname);
-    return verify(params.get("token") ?? "");
-}
-
-start();
-window.addEventListener("hashchange", () => {
-    if (step === 1 && !form.inert) start();
-});
+clearLegacyFragment();
+window.addEventListener("hashchange", clearLegacyFragment);
+show(ACCOUNT);

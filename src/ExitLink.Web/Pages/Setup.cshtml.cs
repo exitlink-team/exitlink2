@@ -10,22 +10,13 @@ namespace ExitLink.Web.Pages;
 
 // 使用独立的 Razor Page，初始化前无需开放 Blazor 连接。所有 POST 均由 Razor Pages 验证防伪令牌。
 [RequestSizeLimit(32 * 1024)]
-public sealed class SetupModel(SetupState state, AdminPasswordPolicy passwords, ILogger<SetupModel> log,
-    SetupAccess access) : PageModel
+public sealed class SetupModel(SetupState state, AdminPasswordPolicy passwords, ILogger<SetupModel> log) : PageModel
 {
     public int PasswordMinLength => passwords.MinimumLength;
 
-    public IActionResult OnPostVerify([FromBody] SetupRequest? input)
+    public async Task<IActionResult> OnPostDetectAsync([FromServices] IPublicAddressResolver stats, CancellationToken ct)
     {
-        if (state.CanInitialize(input?.Token, access.Allows(HttpContext))) return new JsonResult(new { ok = true });
-        if (string.IsNullOrEmpty(input?.Token)) return new JsonResult(new { ok = false });
-        return InvalidToken();
-    }
-
-    public async Task<IActionResult> OnPostDetectAsync([FromBody] SetupRequest? input,
-        [FromServices] IPublicAddressResolver stats, CancellationToken ct)
-    {
-        if (!state.CanInitialize(input?.Token, access.Allows(HttpContext))) return InvalidToken();
+        if (state.IsInitialized) return NotFound();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(7));
         IReadOnlyList<string> addresses;
@@ -41,9 +32,9 @@ public sealed class SetupModel(SetupState state, AdminPasswordPolicy passwords, 
             : new JsonResult(new { host = addresses[0] });
     }
 
-    public async Task<IActionResult> OnPostDetectRealityAsync([FromBody] SetupRequest? input, CancellationToken ct)
+    public async Task<IActionResult> OnPostDetectRealityAsync(CancellationToken ct)
     {
-        if (!state.CanInitialize(input?.Token, access.Allows(HttpContext))) return InvalidToken();
+        if (state.IsInitialized) return NotFound();
         var match = await RealityTargets.DetectAsync(ct);
         return match is null ? BadRequest(new { error = RealityTargets.Unavailable }) : new JsonResult(match);
     }
@@ -51,10 +42,11 @@ public sealed class SetupModel(SetupState state, AdminPasswordPolicy passwords, 
     public async Task<IActionResult> OnPostFinishAsync([FromBody] SetupRequest? input,
         [FromServices] SetupService setup, CancellationToken ct)
     {
+        if (state.IsInitialized) return NotFound();
         if (!ModelState.IsValid || input is null) return BadRequest(new { error = "提交的字段格式不正确。" });
         try
         {
-            var user = await setup.FinishAsync(input, HttpContext.Connection.LocalPort, access.Allows(HttpContext), ct);
+            var user = await setup.FinishAsync(input, HttpContext.Connection.LocalPort, ct);
             await AuthEndpoints.SignInAsync(HttpContext, user);
             return new JsonResult(new { ok = true });
         }
@@ -69,6 +61,4 @@ public sealed class SetupModel(SetupState state, AdminPasswordPolicy passwords, 
             return new JsonResult(new { error = message }) { StatusCode = 500 };
         }
     }
-
-    private BadRequestObjectResult InvalidToken() => BadRequest(new { error = "当前访问未获授权或链接已失效，请从服务器获取新的专属设置链接。", step = 1 });
 }

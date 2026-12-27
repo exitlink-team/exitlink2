@@ -167,11 +167,8 @@ builder.Services.AddScoped<ILinkBuilder, SocksLinkBuilder>();
 builder.Services.AddSingleton(DefaultBootstrapTemplateFile.FromConfiguration(cfg));
 builder.Services.AddTransient<SeedRunner>();
 builder.Services.AddSingleton<SetupState>();
-IPAddress.TryParse(cfg["Panel:SetupPeer"], out var setupPeer);
-long.TryParse(cfg["Panel:SetupStarted"], out var setupStarted);
-builder.Services.AddSingleton(new SetupAccess(publicPanel, setupPeer, setupStarted));
 var minimumLength = cfg.GetValue("Auth:PasswordMinLength", AdminPasswordPolicy.DefaultMinimumLength);
-builder.Services.AddSingleton(new AdminPasswordPolicy(publicPanel ? Math.Max(12, minimumLength) : minimumLength));
+builder.Services.AddSingleton(new AdminPasswordPolicy(minimumLength));
 builder.Services.AddSingleton<WriteInitialSnapshot>(sp => sp.GetRequiredService<BootstrapConfigWriter>().RegenerateAsync);
 builder.Services.AddScoped<SetupService>();
 
@@ -252,9 +249,9 @@ using (var scope = app.Services.CreateScope())
 
         await db.Database.MigrateAsync();
         var initialized = await scope.ServiceProvider.GetRequiredService<SeedRunner>().RunAsync();
-        if (setup.Prepare(dataDirectory, initialized, app.Logger) is not null)
+        setup.Prepare(dataDirectory, initialized, app.Logger);
+        if (!initialized)
         {
-            // 不把专属链接写入启动日志。
             app.Lifetime.ApplicationStarted.Register(() =>
             {
                 var local = app.Urls.Select(url => Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri : null)
@@ -263,7 +260,7 @@ using (var scope = app.Services.CreateScope())
                 Console.WriteLine(local is null
                     ? "ExitLink 首次初始化：访问 /setup"
                     : $"ExitLink 首次初始化：{local.GetLeftPart(UriPartial.Authority)}/setup");
-                Console.WriteLine("如需专属设置链接，请在服务器上运行 sudo exitlink setup-url。");
+                Console.WriteLine("首次完成向导的用户将成为管理员，请限制面板访问并立即完成设置。");
             });
         }
     }

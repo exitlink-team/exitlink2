@@ -33,16 +33,8 @@
     <form id="wizard" method="post" novalidate>
         @Html.AntiForgeryToken()
         <noscript>请启用 JavaScript 后刷新页面，继续初始化。</noscript>
-        <div class="position" id="position" aria-live="polite">正在打开初始化向导…</div>
-        <div id="loading" class="notice">正在加载设置页面。如果长时间没有响应，请刷新后重试。</div>
-        <section hidden>
-            <h1 tabindex="-1">请使用专属设置链接</h1>
-            <p>当前浏览器与安装时的 SSH 来源不同，或快速设置时间已过。请在服务器上运行：</p>
-            <p><code>sudo exitlink setup-url</code></p>
-            <p>复制完整链接，在浏览器中打开即可创建管理员，无需输入初始化口令。</p>
-            <div class="notice">核对服务器 IP 和 HTTPS 证书指纹。请勿分享链接，重启或完成设置后链接会失效。</div>
-        </section>
-        <section hidden>
+        <div class="position" id="position" aria-live="polite">步骤 1 / 5</div>
+        <section>
             <h1 tabindex="-1">创建管理员账号</h1>
             <p>这是面板唯一的登录账号，请妥善保存密码。</p>
             <label for="username">管理员用户名</label>
@@ -107,7 +99,7 @@
             <small>用于测试客户端连接，流量将直接从本机访问外网。</small>
         </section>
         <div id="error" role="alert" hidden></div>
-        <footer id="actions" hidden>
+        <footer>
             <button type="button" id="back" hidden>上一步</button>
             <button id="next" type="submit">下一步</button>
         </footer>

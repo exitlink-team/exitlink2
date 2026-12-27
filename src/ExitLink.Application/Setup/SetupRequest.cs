@@ -2,7 +2,6 @@ namespace ExitLink.Application.Setup;
 
 public sealed class SetupRequest
 {
-    public string? Token { get; init; }
     public string? Username { get; init; }
     public string? Password { get; init; }
     public string? ConfirmPassword { get; init; }

@@ -68,8 +68,8 @@ public_ip() {
         10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|169.254.*|100.6[4-9].*|100.[7-9]?.*|100.1[01]?.*|100.12[0-7].*) return 1 ;;
     esac
 }
-# SSH_CONNECTION: client IP, client port, server IP, server port. Never trust HTTP forwarding headers.
-read -r ssh_peer _ ssh_host _ <<< "${SSH_CONNECTION:-${SSH_CLIENT:-}}"
+# The server-side SSH address is only a hint for choosing the panel IP.
+read -r _ _ ssh_host _ <<< "${SSH_CONNECTION:-}"
 detect_ip() {
     local addr addresses=()
     read -ra addresses < <(hostname -I 2>/dev/null) || true
@@ -244,10 +244,8 @@ if ! id -u exitlink >/dev/null 2>&1; then
 fi
 [[ $(id -u exitlink) != 0 && $(id -gn exitlink) == exitlink ]] || reject 'Expected a dedicated non-root exitlink user and group.'
 install -d -m 700 -o exitlink -g exitlink "$base/data"
-# Pass the SSH client only to the initial service start. A service restart must not renew the grant.
-if [[ $panel != loopback ]] && public_ip "$ssh_peer"; then
-    install -m 640 -g exitlink /dev/null "$release/setup-peer"
-    printf '%s %s\n' "$ssh_peer" "$(date +%s)" > "$release/setup-peer"
+if [[ $panel != loopback ]]; then
+    echo 'Before first setup, restrict TCP 5080 to trusted administrators. The first person to finish setup controls the panel.'
 fi
 previous=$(readlink "$base/current" || true)
 activate() {
@@ -278,7 +276,6 @@ if ! activate "$release" || ! healthy; then
     fail 'Check journalctl -u exitlink.service. Data was not removed.'
 fi
 cd "$release"
-rm -f -- "$release/setup-peer"
 # Keep the running release and the previous one for rollback. Each release bundles .NET and Xray.
 for dir in "$base"/releases/build.*; do
     [[ -d $dir && $dir != "$release" && $dir != "$previous" ]] || continue
@@ -340,16 +337,5 @@ if [[ $panel != loopback ]]; then
 else
     echo 'Local only: use SSH forwarding or an HTTPS reverse proxy. Use --loopback again on future upgrades to keep it private.'
 fi
-if [[ -s $base/data/setup.token ]]; then
-    echo "ExitLink setup: $url/setup"
-    if [[ $panel != loopback ]] && public_ip "$ssh_peer"; then
-        echo 'Open from the same SSH client IP within 15 minutes. Other clients: use the private link below.'
-    fi
-    if [[ -t 1 && $panel != loopback && $panel != '<SERVER-IP>' ]]; then
-        "$release/exitlink-cli" setup-url
-    else
-        echo "For a private setup link run: $manage setup-url"
-    fi
-else
-    echo "ExitLink: $url"
-fi
+echo "ExitLink: $url"
+echo 'On a fresh installation, open the panel now and complete the administrator setup wizard.'
