@@ -8,6 +8,7 @@
 @using Microsoft.Extensions.Options
 @inject IProxyLogService Logs
 @inject ExitLink.Application.Ops.IOpsService Ops
+@inject ExitLink.Web.Workers.ProxyLogWorker ProbeWorker
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IOptions<XrayOptions> XrayOpts
 @inject IWebHostEnvironment Env
@@ -28,6 +29,8 @@
     </div>
     <div class="plog-head-actions">
         <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="LoadAsync" StartIcon="@Icons.Material.Filled.Refresh">刷新</MudButton>
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="ProbeAllNowAsync" Disabled="_probing"
+                   StartIcon="@Icons.Material.Filled.NetworkCheck">@(_probing ? "探测中…" : "立即探测一轮")</MudButton>
         <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="ExportAsync" StartIcon="@Icons.Material.Filled.FileDownload">导出 CSV</MudButton>
         <MudSwitch T="bool" Value="_auto" ValueChanged="OnAutoChanged" Color="Color.Primary" Label="自动刷新（5s）" Class="plog-auto" />
     </div>
@@ -234,6 +237,7 @@
     private int _pageSize = 50;
     private bool _auto;
     private bool _enabling;
+    private bool _probing;
     private bool _loading = true;
     private long _accessBytes;
     private long _errorBytes;
@@ -305,6 +309,29 @@
         finally
         {
             _enabling = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>不等 10 分钟那一轮，立刻对所有启用节点做一轮 TCP / TLS 探测并入库。</summary>
+    private async Task ProbeAllNowAsync()
+    {
+        if (_probing) return;
+        _probing = true;
+        StateHasChanged();
+        try
+        {
+            await ProbeWorker.ProbeOnceAsync(CancellationToken.None);
+            await LoadAsync();
+            Snackbar.Add("已对所有启用节点探测一轮，结果写进下面的日志了", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"探测失败：{ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _probing = false;
             StateHasChanged();
         }
     }

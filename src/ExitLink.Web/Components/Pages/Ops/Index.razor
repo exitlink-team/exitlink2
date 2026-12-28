@@ -35,15 +35,15 @@
                 </MudText>
                 <MudGrid Spacing="2">
                     <MudItem xs="12" md="4">
-                        <MudTextField @bind-Value="_webhook" Label="告警 webhook 地址" Variant="Variant.Outlined"
+                        <MudTextField @bind-Value="_webhook" @bind-Value:after="SaveGatewayQuietAsync" Label="告警 webhook 地址" Variant="Variant.Outlined"
                                       HelperText="POST JSON；企业微信 / 飞书机器人、自建网关都可以。留空=不推送" />
                     </MudItem>
                     <MudItem xs="12" md="4">
-                        <MudTextField @bind-Value="_tgToken" Label="Telegram Bot Token" Variant="Variant.Outlined"
+                        <MudTextField @bind-Value="_tgToken" @bind-Value:after="SaveGatewayQuietAsync" Label="Telegram Bot Token" Variant="Variant.Outlined"
                                       HelperText="找 BotFather 建机器人拿 token；和 Chat ID 都填了才推" />
                     </MudItem>
                     <MudItem xs="12" md="4">
-                        <MudTextField @bind-Value="_tgChatId" Label="Telegram Chat ID" Variant="Variant.Outlined"
+                        <MudTextField @bind-Value="_tgChatId" @bind-Value:after="SaveGatewayQuietAsync" Label="Telegram Chat ID" Variant="Variant.Outlined"
                                       HelperText="个人 id 是正数，群是负数（-100…）；先把机器人拉进群再发一条" />
                     </MudItem>
                     <MudItem xs="12">
@@ -59,7 +59,7 @@
                     连续失败 @Threshold 次，开了「自动摘除」的节点自动下线，没开的只发告警、状态不动。
                 </MudText>
                 <div class="ops-patrol-switch">
-                    <MudSwitch @bind-Value="_patrolEnabled" Color="Color.Primary" Label="开启上游健康巡检" />
+                    <MudSwitch T="bool" Value="_patrolEnabled" ValueChanged="OnPatrolChanged" Color="Color.Primary" Label="开启上游健康巡检" />
                     <span class="mud-text-caption mud-text-secondary">
                         默认开启：每 @Interval 秒直连一次节点的上游 SOCKS5 做连通性检查。关掉后不再探测、也不会自动摘除，
                         到期 / 超额停用、站内通知照旧；适合临时维护或上游本来就不稳定时先压一压误报。
@@ -67,15 +67,15 @@
                 </div>
                 <MudGrid Spacing="2">
                     <MudItem xs="12" md="4">
-                        <MudNumericField @bind-Value="_alertDays" T="int" Label="到期前多少天提醒" Variant="Variant.Outlined"
+                        <MudNumericField @bind-Value="_alertDays" @bind-Value:after="SaveGatewayQuietAsync" T="int" Label="到期前多少天提醒" Variant="Variant.Outlined"
                                          Min="0" Max="60" HelperText="0=不提醒；只发提醒，不改节点状态" />
                     </MudItem>
                     <MudItem xs="12" md="4">
-                        <MudNumericField @bind-Value="_alertQuotaPct" T="int" Label="用量到多少百分比提醒" Variant="Variant.Outlined"
+                        <MudNumericField @bind-Value="_alertQuotaPct" @bind-Value:after="SaveGatewayQuietAsync" T="int" Label="用量到多少百分比提醒" Variant="Variant.Outlined"
                                          Min="0" Max="100" HelperText="0=不提醒；到 95% 以上会升级成警告级别" />
                     </MudItem>
                     <MudItem xs="12" md="4">
-                        <MudNumericField @bind-Value="_graceDays" T="int" Label="到期后宽限几天自动删除" Variant="Variant.Outlined"
+                        <MudNumericField @bind-Value="_graceDays" @bind-Value:after="SaveGatewayQuietAsync" T="int" Label="到期后宽限几天自动删除" Variant="Variant.Outlined"
                                          Min="0" Max="365" HelperText="0=只停用永不删除；填 3 就是到期停用 3 天后连节点一起删" />
                     </MudItem>
                 </MudGrid>
@@ -87,11 +87,11 @@
                 </MudText>
                 <MudGrid Spacing="2">
                     <MudItem xs="12" md="6">
-                        <MudTextField @bind-Value="_certDomain" Label="HTTPS 入站证书域名" Variant="Variant.Outlined"
+                        <MudTextField @bind-Value="_certDomain" @bind-Value:after="SaveGatewayQuietAsync" Label="HTTPS 入站证书域名" Variant="Variant.Outlined"
                                       HelperText="A 记录指向本机、Cloudflare 里改成「仅 DNS」，再配下面的 Token" />
                     </MudItem>
                     <MudItem xs="12" md="6">
-                        <MudTextField @bind-Value="_cfToken" Label="Cloudflare API Token" Variant="Variant.Outlined"
+                        <MudTextField @bind-Value="_cfToken" @bind-Value:after="SaveGatewayQuietAsync" Label="Cloudflare API Token" Variant="Variant.Outlined"
                                       HelperText="权限只要 Zone → DNS → Edit；填了就每 6 小时自动续期" />
                     </MudItem>
                     <MudItem xs="12">
@@ -107,17 +107,17 @@
                 </MudText>
                 <MudGrid Spacing="2">
                     <MudItem xs="12" md="6">
-                        <MudSwitch @bind-Value="_lanOnly" Color="Color.Warning" Label="面板只对内网开放" />
+                        <MudSwitch T="bool" Value="_lanOnly" ValueChanged="OnLanOnlyChanged" Color="Color.Warning" Label="面板只对内网开放" />
                         <MudText Typo="Typo.caption" Class="mud-text-secondary">
                             开启后只有回环 / 10.x / 172.16-31.x / 192.168.x 来源（或白名单 IP）能打开管理页；订阅 /sub 与自测 /check 照旧公开。远程管理请走 VPN 或 SSH 隧道（ssh -L 5080:127.0.0.1:5080）。
                         </MudText>
                     </MudItem>
                     <MudItem xs="12" md="6">
-                        <MudTextField @bind-Value="_publicHost" Label="对外访问地址（生成链接/订阅用）" Variant="Variant.Outlined"
+                        <MudTextField @bind-Value="_publicHost" @bind-Value:after="SaveGatewayQuietAsync" Label="对外访问地址（生成链接/订阅用）" Variant="Variant.Outlined"
                                       HelperText="留空自动取本机公网 IP；域名也可以填" />
                     </MudItem>
                     <MudItem xs="12">
-                        <MudTextField @bind-Value="_allowList" Label="面板 IP 白名单" Variant="Variant.Outlined" Lines="3"
+                        <MudTextField @bind-Value="_allowList" @bind-Value:after="SaveGatewayQuietAsync" Label="面板 IP 白名单" Variant="Variant.Outlined" Lines="3"
                                       HelperText="逗号分隔，支持 1.2.3.4 和 10.0.0.0/8。留空=不限制" />
                     </MudItem>
                 </MudGrid>
@@ -157,7 +157,7 @@
             <MudExpansionPanel Text="入站协议与节点限速" Icon="@Icons.Material.Filled.Speed" Class="ops-setting-group">
                 <MudGrid Spacing="2">
                     <MudItem xs="12" md="6">
-                        <MudSwitch @bind-Value="_singlePort" Color="Color.Warning" Label="单端口多协议（实验）" />
+                        <MudSwitch T="bool" Value="_singlePort" ValueChanged="OnSinglePortChanged" Color="Color.Warning" Label="单端口多协议（实验）" />
                         <MudText Typo="Typo.caption" Class="mud-text-secondary">
                             开启后 VLESS 走 TLS 443，非 VLESS 流量 fallback 到本机 HTTP 代理端口。会改动 Xray 启动配置，改完重启面板生效，建议先在测试机验证。
                         </MudText>
@@ -615,20 +615,56 @@
         _loading = false;
     }
 
+    private GatewayOpsSettings CurrentGatewaySettings() => new(
+        string.IsNullOrWhiteSpace(_webhook) ? null : _webhook,
+        string.IsNullOrWhiteSpace(_allowList) ? null : _allowList,
+        _singlePort,
+        _publicHost,
+        string.IsNullOrWhiteSpace(_tgToken) ? null : _tgToken,
+        string.IsNullOrWhiteSpace(_tgChatId) ? null : _tgChatId,
+        string.IsNullOrWhiteSpace(_certDomain) ? null : _certDomain,
+        string.IsNullOrWhiteSpace(_cfToken) ? null : _cfToken, _lanOnly,
+        _alertDays, _alertQuotaPct, _graceDays,
+        _proxyLogEnabled, _proxyLogDays, _proxyLogLevel, _proxyProbeMinutes, _patrolEnabled);
+
     private async Task SaveGatewayAsync()
     {
-        await Ops.SaveGatewayOpsAsync(new GatewayOpsSettings(
-            string.IsNullOrWhiteSpace(_webhook) ? null : _webhook,
-            string.IsNullOrWhiteSpace(_allowList) ? null : _allowList,
-            _singlePort,
-            _publicHost,
-            string.IsNullOrWhiteSpace(_tgToken) ? null : _tgToken,
-            string.IsNullOrWhiteSpace(_tgChatId) ? null : _tgChatId,
-            string.IsNullOrWhiteSpace(_certDomain) ? null : _certDomain,
-            string.IsNullOrWhiteSpace(_cfToken) ? null : _cfToken, _lanOnly,
-            _alertDays, _alertQuotaPct, _graceDays,
-            _proxyLogEnabled, _proxyLogDays, _proxyLogLevel, _proxyProbeMinutes, _patrolEnabled), CancellationToken.None);
+        await Ops.SaveGatewayOpsAsync(CurrentGatewaySettings(), CancellationToken.None);
         Snackbar.Add("运维设置已保存" + (_singlePort ? "，单端口配置在重启面板后生效" : string.Empty), Severity.Success);
+    }
+
+    /// <summary>
+    /// 开关和输入框改动后立刻落库：以前只有点底部「保存」才写，切到别的页面就全丢了。
+    /// </summary>
+    private async Task SaveGatewayQuietAsync()
+    {
+        try
+        {
+            await Ops.SaveGatewayOpsQuietAsync(CurrentGatewaySettings(), CancellationToken.None);
+            Snackbar.Add("已保存", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"保存失败：{ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task OnPatrolChanged(bool value)
+    {
+        _patrolEnabled = value;
+        await SaveGatewayQuietAsync();
+    }
+
+    private async Task OnLanOnlyChanged(bool value)
+    {
+        _lanOnly = value;
+        await SaveGatewayQuietAsync();
+    }
+
+    private async Task OnSinglePortChanged(bool value)
+    {
+        _singlePort = value;
+        await SaveGatewayQuietAsync();
     }
 
     /// <summary>

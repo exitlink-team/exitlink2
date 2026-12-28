@@ -222,6 +222,9 @@ internal sealed class ProxyLogWorker(
         }
     }
 
+    /// <summary>手动触发一轮探测，不受「探测间隔」限制（页面上「立即探测」用）。</summary>
+    public Task ProbeOnceAsync(CancellationToken ct) => ProbeAllAsync(ct);
+
     private async Task ProbeAllAsync(CancellationToken ct)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);

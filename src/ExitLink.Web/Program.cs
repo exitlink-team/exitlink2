@@ -192,7 +192,8 @@ builder.Services.AddHttpClient("alert-webhook", client => client.Timeout = TimeS
 builder.Services.AddSingleton<IWebhookNotifier, WebhookNotifier>();
 builder.Services.AddHostedService<TrafficDailyWorker>();
 builder.Services.AddHostedService<GuardianWorker>();
-builder.Services.AddHostedService<ProxyLogWorker>();
+builder.Services.AddSingleton<ProxyLogWorker>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ProxyLogWorker>());
 builder.Services.AddScoped<ProxyCertificateService>();
 builder.Services.AddHostedService<ProxyCertificateWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<XrayTrafficSnapshotProvider>());

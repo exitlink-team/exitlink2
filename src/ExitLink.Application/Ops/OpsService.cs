@@ -139,6 +139,9 @@ public interface IOpsService
     Task<IReadOnlyList<AuditEntry>> ListAuditAsync(int take, string? keyword, CancellationToken ct);
     Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct);
 
+    /// <summary>自动保存用：写库但不写审计，避免每改一个输入框就多一条审计。</summary>
+    Task SaveGatewayOpsQuietAsync(GatewayOpsSettings settings, CancellationToken ct);
+
     /// <summary>
     /// 单独改代理日志的开关 / 级别 / 保留天数 / 探测间隔。
     /// 日志配置写在 Xray 启动配置里，开了或改了级别必须重建配置并重启 Xray 才会写 access 文件。
@@ -481,14 +484,19 @@ public sealed class OpsService(
             g.PatrolEnabled);
     }
 
-    public async Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct)
+    public Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct)
+        => WriteGatewayOpsAsync(settings, audit: true, ct);
+
+    public Task SaveGatewayOpsQuietAsync(GatewayOpsSettings settings, CancellationToken ct)
+        => WriteGatewayOpsAsync(settings, audit: false, ct);
+
+    private async Task WriteGatewayOpsAsync(GatewayOpsSettings settings, bool audit, CancellationToken ct)
     {
         var g = await db.GatewayConfigs.FirstAsync(ct);
         g.AlertWebhookUrl = Normalize(settings.AlertWebhookUrl, 512);
         g.AdminIpAllowList = Normalize(settings.AdminIpAllowList, 1024);
         g.SinglePortEnabled = settings.SinglePortEnabled;
-        if (!string.IsNullOrWhiteSpace(settings.PublicHost))
-            g.PublicHost = Normalize(settings.PublicHost, 255);
+        g.PublicHost = Normalize(settings.PublicHost, 255);
         g.TelegramBotToken = Normalize(settings.TelegramBotToken, 256);
         g.TelegramChatId = Normalize(settings.TelegramChatId, 64);
         g.ProxyCertDomain = Normalize(settings.ProxyCertDomain, 255);
@@ -504,6 +512,7 @@ public sealed class OpsService(
         g.PatrolEnabled = settings.PatrolEnabled;
         g.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
+        if (!audit) return;
         await RecordAuditAsync(Actor, "gateway.save", "gateway", null, "运维设置",
             $"上游巡检 {(g.PatrolEnabled ? "开" : "关")}；告警通道 {(string.IsNullOrWhiteSpace(settings.AlertWebhookUrl) ? "关" : "开")}；提前 {g.AlertExpiryDays} 天提醒；配额 {g.AlertQuotaPercent}% 提醒；到期宽限 {g.ExpireGraceDays} 天；代理日志 {(g.ProxyLogEnabled ? $"开（{g.ProxyLogLevel}，留 {g.ProxyLogRetentionDays} 天，探测 {g.ProxyProbeMinutes} 分钟）" : "关")}", ct);
     }
