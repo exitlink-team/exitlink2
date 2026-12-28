@@ -10,6 +10,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<Protocol> Protocols => Set<Protocol>();
     public DbSet<IpEntryProtocol> IpEntryProtocols => Set<IpEntryProtocol>();
     public DbSet<GatewayConfig> GatewayConfigs => Set<GatewayConfig>();
+    public DbSet<SubscriptionToken> Subscriptions => Set<SubscriptionToken>();
+    public DbSet<EntryTrafficDaily> EntryTrafficDailies => Set<EntryTrafficDaily>();
 
     /// <summary>禁止使用旧版或其他应用的数据库。连接打开后、启用 WAL 和迁移前检查。</summary>
     public async Task EnsureCompatibleDatabaseAsync(CancellationToken ct = default)
@@ -83,5 +85,23 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
         });
 
         b.Entity<GatewayConfig>().ToTable("GatewayConfig");
+
+        b.Entity<SubscriptionToken>(e =>
+        {
+            e.ToTable("SubscriptionToken");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Token).IsUnique();
+            e.HasIndex(x => x.IpEntryId);
+            e.Property(x => x.Token).IsRequired().HasMaxLength(64);
+            e.Property(x => x.Name).HasMaxLength(64);
+        });
+
+        b.Entity<EntryTrafficDaily>(e =>
+        {
+            e.ToTable("EntryTrafficDaily");
+            e.HasKey(x => new { x.IpEntryId, x.Date });
+            e.Ignore(x => x.TotalBytes);
+            e.HasIndex(x => x.Date);
+        });
     }
 }

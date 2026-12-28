@@ -1,0 +1,462 @@
+using System.Security.Cryptography;
+using System.Text;
+using ExitLink.Application.Data;
+using ExitLink.Application.IpPool;
+using ExitLink.Domain.Entities;
+using ExitLink.Domain.Enums;
+using Microsoft.EntityFrameworkCore;
+
+namespace ExitLink.Application.Ops;
+
+public record SubscriptionInfo(
+    long Id,
+    string Token,
+    string Name,
+    long? IpEntryId,
+    string? EntryAlias,
+    bool Enabled,
+    int Hits,
+    DateTime? LastUsedAt,
+    DateTime CreatedAt);
+
+/// <summary>一个节点的用量 / 到期 / 健康状态，运维中心和节点列表共用。</summary>
+public record EntryOpsInfo(
+    long Id,
+    string Alias,
+    EntryStatus Status,
+    DateTime? ExpiresAt,
+    long? QuotaBytes,
+    long UsedBytes,
+    bool AutoRemoveOnFailure,
+    int HealthFailures,
+    DateTime? LastHealthAt,
+    string? HealthError,
+    string? AutoDisabledReason);
+
+public record EntryOpsBatch(
+    IReadOnlyCollection<long> Ids,
+    bool SetExpiry,
+    DateTime? ExpiresAt,
+    bool SetQuota,
+    long? QuotaBytes,
+    bool SetAutoRemove,
+    bool AutoRemove,
+    EntryStatus? Status);
+
+public record CsvImportResult(int Updated, IReadOnlyList<string> Errors);
+
+public interface IOpsService
+{
+    Task<IReadOnlyList<SubscriptionInfo>> ListSubscriptionsAsync(CancellationToken ct);
+    Task<SubscriptionInfo> CreateSubscriptionAsync(string name, long? ipEntryId, CancellationToken ct);
+    Task<SubscriptionInfo?> ResetTokenAsync(long id, CancellationToken ct);
+    Task<bool> DeleteSubscriptionAsync(long id, CancellationToken ct);
+    Task<bool> SetSubscriptionEnabledAsync(long id, bool enabled, CancellationToken ct);
+
+    /// <summary>按 token 取订阅内容；返回 null 表示 token 不存在或已停用。</summary>
+    Task<SubscriptionPayload?> BuildPayloadAsync(string token, SubscriptionFormat format, CancellationToken ct);
+
+    Task<IReadOnlyList<EntryOpsInfo>> GetEntryOpsAsync(CancellationToken ct);
+
+    /// <summary>清零这些节点的累计用量（配额重新开始算），不动历史每日明细以外的东西。</summary>
+    Task ResetUsageAsync(IReadOnlyCollection<long> ids, CancellationToken ct);
+
+    Task<GatewayOpsSettings> GetGatewayOpsAsync(CancellationToken ct);
+    Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct);
+    Task BatchUpdateAsync(EntryOpsBatch batch, CancellationToken ct);
+    Task<string> ExportCsvAsync(CancellationToken ct);
+    Task<CsvImportResult> ImportCsvAsync(string csv, CancellationToken ct);
+}
+
+public record GatewayOpsSettings(string? AlertWebhookUrl, string? AdminIpAllowList, bool SinglePortEnabled, string? PublicHost);
+
+public enum SubscriptionFormat
+{
+    /// <summary>base64 包起来的链接列表，v2rayN / 小火煎 / 圈X 都认。</summary>
+    Base64,
+    /// <summary>纯文本链接列表，方便浏览器 / curl 直接看。</summary>
+    Plain,
+    /// <summary>只要 HTTP / HTTPS 的小火煎写法。</summary>
+    Rocket,
+    /// <summary>Clash / mihomo YAML。</summary>
+    Clash
+}
+
+public record SubscriptionPayload(string Content, string ContentType, string FileName, int Nodes, long UplinkBytes, long DownlinkBytes, long? QuotaBytes, DateTime? ExpiresAt);
+
+public sealed class OpsService(AppDbContext db, IIpEntryService entries) : IOpsService
+{
+    public async Task<IReadOnlyList<SubscriptionInfo>> ListSubscriptionsAsync(CancellationToken ct)
+    {
+        var rows = await db.Subscriptions.AsNoTracking().OrderByDescending(s => s.Id).ToListAsync(ct);
+        var ids = rows.Where(r => r.IpEntryId is not null).Select(r => r.IpEntryId!.Value).Distinct().ToArray();
+        var aliases = ids.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.IpEntries.AsNoTracking().Where(e => ids.Contains(e.Id))
+                .Select(e => new { e.Id, e.Address, e.Remark, e.OutboundMode })
+                .ToDictionaryAsync(e => e.Id, e => LinkAliasName(e.Remark, e.Address, e.OutboundMode), ct);
+
+        return rows.Select(r => new SubscriptionInfo(
+            r.Id, r.Token, r.Name, r.IpEntryId,
+            r.IpEntryId is { } id ? aliases.GetValueOrDefault(id) : null,
+            r.Enabled, r.Hits, r.LastUsedAt, r.CreatedAt)).ToList();
+    }
+
+    public async Task<SubscriptionInfo> CreateSubscriptionAsync(string name, long? ipEntryId, CancellationToken ct)
+    {
+        var token = new SubscriptionToken
+        {
+            Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant(),
+            Name = string.IsNullOrWhiteSpace(name) ? "默认订阅" : name.Trim()[..Math.Min(name.Trim().Length, 64)],
+            IpEntryId = ipEntryId
+        };
+        db.Subscriptions.Add(token);
+        await db.SaveChangesAsync(ct);
+        string? alias = null;
+        if (ipEntryId is { } id)
+        {
+            var entry = await db.IpEntries.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id, ct);
+            alias = entry is null ? null : LinkAliasName(entry.Remark, entry.Address, entry.OutboundMode);
+        }
+        return new SubscriptionInfo(token.Id, token.Token, token.Name, token.IpEntryId, alias,
+            token.Enabled, token.Hits, token.LastUsedAt, token.CreatedAt);
+    }
+
+    public async Task<SubscriptionInfo?> ResetTokenAsync(long id, CancellationToken ct)
+    {
+        var token = await db.Subscriptions.FirstOrDefaultAsync(s => s.Id == id, ct);
+        if (token is null) return null;
+        token.Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        token.Hits = 0;
+        token.LastUsedAt = null;
+        await db.SaveChangesAsync(ct);
+        return new SubscriptionInfo(token.Id, token.Token, token.Name, token.IpEntryId, null,
+            token.Enabled, token.Hits, token.LastUsedAt, token.CreatedAt);
+    }
+
+    public async Task<bool> DeleteSubscriptionAsync(long id, CancellationToken ct)
+    {
+        var token = await db.Subscriptions.FirstOrDefaultAsync(s => s.Id == id, ct);
+        if (token is null) return false;
+        db.Subscriptions.Remove(token);
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    public async Task<bool> SetSubscriptionEnabledAsync(long id, bool enabled, CancellationToken ct)
+    {
+        var updated = await db.Subscriptions.Where(s => s.Id == id)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Enabled, enabled), ct);
+        return updated > 0;
+    }
+
+    public async Task<SubscriptionPayload?> BuildPayloadAsync(string token, SubscriptionFormat format, CancellationToken ct)
+    {
+        var sub = await db.Subscriptions.FirstOrDefaultAsync(s => s.Token == token && s.Enabled, ct);
+        if (sub is null) return null;
+
+        var query = db.IpEntries.AsNoTracking()
+            .Where(e => e.Status == EntryStatus.Enabled)
+            .Include(e => e.Protocols).ThenInclude(p => p.Protocol)
+            .AsSplitQuery();
+        if (sub.IpEntryId is { } only) query = query.Where(e => e.Id == only);
+        var nodes = await query.OrderBy(e => e.Id).ToListAsync(ct);
+
+        sub.Hits++;
+        sub.LastUsedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+
+        var ids = nodes.Select(n => n.Id).ToArray();
+        var usage = await DailyTotalsAsync(ids, ct);
+        var up = ids.Sum(id => usage.GetValueOrDefault(id).Up);
+        var down = ids.Sum(id => usage.GetValueOrDefault(id).Down);
+        var quota = nodes.Count == 1 ? nodes[0].QuotaBytes : null;
+        var expires = nodes.Min(n => n.ExpiresAt);
+
+        if (format == SubscriptionFormat.Clash)
+        {
+            var gateway = await db.GatewayConfigs.AsNoTracking().FirstAsync(ct);
+            return new SubscriptionPayload(RenderClash(nodes, gateway), "text/yaml; charset=utf-8", "exitlink.yaml",
+                nodes.Count, up, down, quota, expires);
+        }
+
+        if (nodes.Count == 0)
+            return new SubscriptionPayload(string.Empty, "text/plain; charset=utf-8", "exitlink.txt", 0, up, down, quota, expires);
+
+        var share = await entries.BuildLinkShareInfosAsync(ids, ct);
+        var lines = new List<string>();
+        foreach (var info in share)
+        {
+            var source = format == SubscriptionFormat.Rocket ? info.RocketLinks : info.Links;
+            lines.AddRange(source.Where(kv => format != SubscriptionFormat.Rocket || IsHttpLike(kv.Key)).Select(kv => kv.Value));
+        }
+
+        var body = string.Join('\n', lines.Where(l => !string.IsNullOrWhiteSpace(l)));
+        if (format == SubscriptionFormat.Plain)
+            return new SubscriptionPayload(body, "text/plain; charset=utf-8", "exitlink.txt", nodes.Count, up, down, quota, expires);
+
+        var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(body));
+        return new SubscriptionPayload(encoded, "text/plain; charset=utf-8", "exitlink.txt", nodes.Count, up, down, quota, expires);
+    }
+
+    private static bool IsHttpLike(string protocolName)
+        => protocolName.Contains("HTTP", StringComparison.OrdinalIgnoreCase);
+
+    public async Task<IReadOnlyList<EntryOpsInfo>> GetEntryOpsAsync(CancellationToken ct)
+    {
+        var nodes = await db.IpEntries.AsNoTracking().OrderBy(e => e.Id).ToListAsync(ct);
+        var usage = await DailyTotalsAsync(nodes.Select(n => n.Id).ToArray(), ct);
+        return nodes.Select(e =>
+        {
+            var used = usage.GetValueOrDefault(e.Id);
+            return new EntryOpsInfo(e.Id, LinkAliasName(e.Remark, e.Address, e.OutboundMode), e.Status,
+                e.ExpiresAt, e.QuotaBytes, used.Up + used.Down, e.AutoRemoveOnFailure,
+                e.HealthFailures, e.LastHealthAt, e.HealthError, e.AutoDisabledReason);
+        }).ToList();
+    }
+
+    private async Task<Dictionary<long, (long Up, long Down)>> DailyTotalsAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
+    {
+        if (ids.Count == 0) return new();
+        var rows = await db.EntryTrafficDailies.AsNoTracking()
+            .Where(d => ids.Contains(d.IpEntryId))
+            .GroupBy(d => d.IpEntryId)
+            .Select(g => new { Id = g.Key, Up = g.Sum(x => x.UplinkBytes), Down = g.Sum(x => x.DownlinkBytes) })
+            .ToListAsync(ct);
+        return rows.ToDictionary(r => r.Id, r => (r.Up, r.Down));
+    }
+
+    public async Task BatchUpdateAsync(EntryOpsBatch batch, CancellationToken ct)
+    {
+        if (batch.Ids.Count == 0) return;
+        var ids = batch.Ids.Distinct().ToArray();
+        var query = db.IpEntries.Where(e => ids.Contains(e.Id));
+        if (batch.SetExpiry)
+            await query.ExecuteUpdateAsync(s => s.SetProperty(e => e.ExpiresAt, batch.ExpiresAt), ct);
+        if (batch.SetQuota)
+            await query.ExecuteUpdateAsync(s => s.SetProperty(e => e.QuotaBytes, batch.QuotaBytes), ct);
+        if (batch.SetAutoRemove)
+            await query.ExecuteUpdateAsync(s => s.SetProperty(e => e.AutoRemoveOnFailure, batch.AutoRemove), ct);
+        if (batch.Status is { } status)
+            await query.ExecuteUpdateAsync(s => s
+                .SetProperty(e => e.Status, status)
+                .SetProperty(e => e.AppliedState, ApplyState.NotApplied)
+                .SetProperty(e => e.AppliedAt, (DateTime?)null)
+                .SetProperty(e => e.AutoDisabledReason, (string?)null), ct);
+        await query.ExecuteUpdateAsync(s => s.SetProperty(e => e.UpdatedAt, DateTime.UtcNow), ct);
+    }
+
+    public async Task ResetUsageAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
+    {
+        if (ids.Count == 0) return;
+        var list = ids.Distinct().ToArray();
+        await db.EntryTrafficDailies.Where(d => list.Contains(d.IpEntryId)).ExecuteDeleteAsync(ct);
+    }
+
+    public async Task<GatewayOpsSettings> GetGatewayOpsAsync(CancellationToken ct)
+    {
+        var g = await db.GatewayConfigs.AsNoTracking().FirstAsync(ct);
+        return new GatewayOpsSettings(g.AlertWebhookUrl, g.AdminIpAllowList, g.SinglePortEnabled, g.PublicHost);
+    }
+
+    public async Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct)
+    {
+        var g = await db.GatewayConfigs.FirstAsync(ct);
+        g.AlertWebhookUrl = Normalize(settings.AlertWebhookUrl, 512);
+        g.AdminIpAllowList = Normalize(settings.AdminIpAllowList, 1024);
+        g.SinglePortEnabled = settings.SinglePortEnabled;
+        if (!string.IsNullOrWhiteSpace(settings.PublicHost))
+            g.PublicHost = Normalize(settings.PublicHost, 255);
+        g.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    private static string? Normalize(string? value, int max)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        return trimmed.Length <= max ? trimmed : trimmed[..max];
+    }
+
+    private const string CsvHeader = "id,address,port,remark,status,expires_at,quota_gb,used_gb,auto_remove,health_failures,last_error";
+
+    public async Task<string> ExportCsvAsync(CancellationToken ct)
+    {
+        var ops = await GetEntryOpsAsync(ct);
+        var rows = await db.IpEntries.AsNoTracking().Select(e => new { e.Id, e.Address, e.Port, e.Remark }).ToListAsync(ct);
+        var map = rows.ToDictionary(r => r.Id);
+        var sb = new StringBuilder();
+        sb.AppendLine(CsvHeader);
+        foreach (var item in ops)
+        {
+            var row = map.GetValueOrDefault(item.Id);
+            sb.Append(item.Id).Append(',')
+              .Append(Csv(row?.Address)).Append(',')
+              .Append(row?.Port ?? 0).Append(',')
+              .Append(Csv(row?.Remark)).Append(',')
+              .Append(item.Status == EntryStatus.Enabled ? "enabled" : "disabled").Append(',')
+              .Append(item.ExpiresAt?.ToString("yyyy-MM-dd") ?? string.Empty).Append(',')
+              .Append(item.QuotaBytes is { } q ? (q / 1024d / 1024 / 1024).ToString("0.##") : string.Empty).Append(',')
+              .Append((item.UsedBytes / 1024d / 1024 / 1024).ToString("0.##")).Append(',')
+              .Append(item.AutoRemoveOnFailure ? "1" : "0").Append(',')
+              .Append(item.HealthFailures).Append(',')
+              .Append(Csv(item.HealthError));
+            sb.AppendLine();
+        }
+        return sb.ToString();
+    }
+
+    public async Task<CsvImportResult> ImportCsvAsync(string csv, CancellationToken ct)
+    {
+        var errors = new List<string>();
+        var updated = 0;
+        if (string.IsNullOrWhiteSpace(csv)) return new CsvImportResult(0, ["CSV 内容为空"]);
+        var lines = csv.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var start = lines[0].StartsWith("id,", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+
+        for (var i = start; i < lines.Length; i++)
+        {
+            var cells = SplitCsv(lines[i]);
+            if (cells.Count < 5) { errors.Add($"第 {i + 1} 行：列数不足"); continue; }
+            if (!long.TryParse(cells[0].Trim(), out var id)) { errors.Add($"第 {i + 1} 行：id 不合法"); continue; }
+            var entry = await db.IpEntries.FirstOrDefaultAsync(e => e.Id == id, ct);
+            if (entry is null) { errors.Add($"第 {i + 1} 行：节点 {id} 不存在"); continue; }
+
+            var remark = cells[3].Trim();
+            entry.Remark = string.IsNullOrWhiteSpace(remark) ? null : remark[..Math.Min(remark.Length, 255)];
+            var status = cells[4].Trim().ToLowerInvariant();
+            if (status is "enabled" or "启用" or "1")
+            {
+                if (entry.Status != EntryStatus.Enabled)
+                {
+                    entry.Status = EntryStatus.Enabled;
+                    entry.AutoDisabledReason = null;
+                }
+            }
+            else if (status is "disabled" or "停用" or "0")
+            {
+                entry.Status = EntryStatus.Disabled;
+            }
+
+            entry.ExpiresAt = ParseDate(cells[5]);
+            entry.QuotaBytes = ParseQuota(cells[6]);
+            if (cells.Count > 8)
+            {
+                entry.AutoRemoveOnFailure = cells[8].Trim() is "1" or "true" or "是" or "on";
+            }
+            entry.UpdatedAt = DateTime.UtcNow;
+            updated++;
+        }
+        await db.SaveChangesAsync(ct);
+        return new CsvImportResult(updated, errors);
+    }
+
+    private static DateTime? ParseDate(string? raw)
+    {
+        var value = raw?.Trim();
+        if (string.IsNullOrEmpty(value)) return null;
+        return DateTime.TryParse(value, out var dt) ? DateTime.SpecifyKind(dt.Date, DateTimeKind.Utc) : null;
+    }
+
+    private static long? ParseQuota(string? raw)
+    {
+        var value = raw?.Trim();
+        if (string.IsNullOrEmpty(value)) return null;
+        if (!double.TryParse(value, out var gb) || gb <= 0) return null;
+        return (long)(gb * 1024 * 1024 * 1024);
+    }
+
+    private static string Csv(string? value)
+        => value is null ? string.Empty
+            : value.Contains(',') || value.Contains('"') ? $"\"{value.Replace("\"", "\"\"")}\"" : value;
+
+    private static List<string> SplitCsv(string line)
+    {
+        var cells = new List<string>();
+        var sb = new StringBuilder();
+        var quoted = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (quoted)
+            {
+                if (c == '"' && i + 1 < line.Length && line[i + 1] == '"') { sb.Append('"'); i++; }
+                else if (c == '"') quoted = false;
+                else sb.Append(c);
+            }
+            else if (c == '"') quoted = true;
+            else if (c == ',') { cells.Add(sb.ToString()); sb.Clear(); }
+            else sb.Append(c);
+        }
+        cells.Add(sb.ToString());
+        return cells;
+    }
+
+    internal static string LinkAliasName(string? remark, string address, OutboundMode mode)
+        => mode == OutboundMode.LocalDirect ? "本机直出"
+            : string.IsNullOrWhiteSpace(remark) ? address : remark.Trim();
+
+    /// <summary>Clash / mihomo 配置：每种协议一条 proxies， 全部塞进一个 select 组。</summary>
+    private static string RenderClash(IReadOnlyList<IpEntry> nodes, GatewayConfig gateway)
+    {
+        var host = string.IsNullOrWhiteSpace(gateway.PublicHost) ? "127.0.0.1" : gateway.PublicHost.Trim();
+        var names = new List<string>();
+        var sb = new StringBuilder();
+        sb.AppendLine("# ExitLink 订阅（由面板生成，改配置请改面板）");
+        sb.AppendLine("mixed-port: 7890");
+        sb.AppendLine("allow-lan: false");
+        sb.AppendLine("mode: rule");
+        sb.AppendLine("log-level: info");
+        sb.AppendLine("proxies:");
+
+        foreach (var entry in nodes)
+        {
+            var alias = LinkAliasName(entry.Remark, entry.Address, entry.OutboundMode);
+            var (user, pass) = Common.XrayInboundUsers.Account(entry);
+            var uuid = Domain.ValueObjects.StandardUuid.Parse(entry.Uuid).ToStandard();
+            foreach (var ep in entry.Protocols.Where(p => p.Protocol is { Enabled: true }).OrderBy(p => p.Protocol!.Code))
+            {
+                var proto = ep.Protocol!;
+                var name = $"{alias}-{proto.DisplayName}";
+                names.Add(name);
+                switch (proto.Code)
+                {
+                    case ProtocolCode.Http:
+                    case ProtocolCode.Https:
+                        sb.AppendLine($"  - {{ name: \"{name}\", type: http, server: {host}, port: {proto.InboundPort}, username: \"{user}\", password: \"{pass}\", tls: {(proto.Code == ProtocolCode.Https ? "true" : "false")}, skip-cert-verify: {(proto.Code == ProtocolCode.Https ? "true" : "false")} }}");
+                        break;
+                    case ProtocolCode.Socks:
+                        sb.AppendLine($"  - {{ name: \"{name}\", type: socks5, server: {host}, port: {proto.InboundPort}, username: \"{user}\", password: \"{pass}\", udp: true }}");
+                        break;
+                    case ProtocolCode.Vless:
+                        sb.AppendLine($"  - {{ name: \"{name}\", type: vless, server: {host}, port: {proto.InboundPort}, uuid: {uuid}, network: tcp, tls: true, udp: true, flow: {Flow(gateway)}, servername: {First(gateway.RealityServerNames)}, client-fingerprint: chrome, reality-opts: {{ public-key: {gateway.RealityPublicKey}, short-id: \"{First(gateway.RealityShortIds)}\" }} }}");
+                        break;
+                    case ProtocolCode.Vmess:
+                        sb.AppendLine($"  - {{ name: \"{name}\", type: vmess, server: {host}, port: {proto.InboundPort}, uuid: {uuid}, alterId: 0, cipher: auto, udp: true }}");
+                        break;
+                }
+            }
+        }
+
+        if (names.Count == 0) sb.AppendLine("  []");
+        sb.AppendLine("proxy-groups:");
+        sb.AppendLine("  - name: PROXY");
+        sb.AppendLine("    type: select");
+        sb.AppendLine("    proxies:");
+        foreach (var n in names) sb.AppendLine($"      - \"{n}\"");
+        sb.AppendLine("      - DIRECT");
+        sb.AppendLine("rules:");
+        sb.AppendLine("  - MATCH,PROXY");
+        return sb.ToString();
+    }
+
+    private static string Flow(GatewayConfig gateway)
+        => string.IsNullOrWhiteSpace(gateway.RealityFlow) ? "xtls-rprx-vision" : gateway.RealityFlow.Trim();
+
+    private static string First(string csv)
+    {
+        if (string.IsNullOrWhiteSpace(csv)) return string.Empty;
+        var idx = csv.IndexOf(',');
+        return (idx >= 0 ? csv[..idx] : csv).Trim();
+    }
+}

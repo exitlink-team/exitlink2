@@ -1,0 +1,130 @@
+@page "/check"
+@layout EmptyLayout
+@using ExitLink.Application.Data
+@using ExitLink.Domain.Enums
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject ExitLink.Web.Services.SelfCheckService SelfCheck
+
+<PageTitle>客户端自测 - ExitLink</PageTitle>
+
+<div style="max-width:760px;margin:48px auto;padding:0 16px;font-family:system-ui,-apple-system,'Segoe UI',sans-serif">
+    <h2 style="margin-bottom:4px">客户端自测</h2>
+    <p style="color:#64748b;margin-top:0">
+        把面板给的订阅地址（或地址最后那段 token）粘进来，服务器会用自己的入站代理跑一次外网请求。
+        这条链路通了，说明账号密码、端口、出站都没问题；连不上再对照错误提示排查。
+    </p>
+
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:20px 0">
+        <input @bind="_input" placeholder="例如 https://面板IP:5080/sub/abc123… 或直接填 abc123…"
+               style="flex:1;min-width:280px;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px" />
+        <button @onclick="RunAsync" disabled="@_running"
+                style="padding:10px 20px;border:0;border-radius:8px;background:#2563eb;color:#fff;cursor:pointer">
+            @(_running ? "测试中…" : "开始测试")
+        </button>
+    </div>
+
+    @if (_error is not null)
+    {
+        <div style="padding:12px 14px;border-radius:8px;background:#fef2f2;color:#b91c1c;margin-bottom:12px">@_error</div>
+    }
+
+    @if (_results.Count > 0)
+    {
+        <table style="width:100%;border-collapse:collapse;font-size:14px">
+            <thead>
+                <tr style="text-align:left;color:#64748b">
+                    <th style="padding:8px 6px">协议</th>
+                    <th style="padding:8px 6px">结果</th>
+                    <th style="padding:8px 6px">耗时</th>
+                    <th style="padding:8px 6px">说明</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var r in _results)
+                {
+                    <tr style="border-top:1px solid #e2e8f0">
+                        <td style="padding:8px 6px">@r.Protocol</td>
+                        <td style="padding:8px 6px;color:@(r.Ok ? "#15803d" : "#b91c1c")">@(r.Ok ? "通" : "不通")</td>
+                        <td style="padding:8px 6px">@r.Ms ms</td>
+                        <td style="padding:8px 6px;color:#475569">@r.Error</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <p style="color:#94a3b8;font-size:13px;margin-top:10px">
+            测试对象：@_alias 。VLESS / VMess 需要真实客户端协议栈，这里只验证端口在监听，请用客户端再连一次。
+        </p>
+    }
+</div>
+
+@code {
+    private sealed record Row(string Protocol, bool Ok, long Ms, string Error);
+
+    private string _input = string.Empty;
+    private bool _running;
+    private string? _error;
+    private string _alias = string.Empty;
+    private List<Row> _results = new();
+
+    private async Task RunAsync()
+    {
+        _error = null;
+        _results = new();
+        var token = ExtractToken(_input);
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            _error = "请输入订阅地址或 token";
+            return;
+        }
+
+        _running = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var sub = await db.Subscriptions.AsNoTracking().FirstOrDefaultAsync(s => s.Token == token && s.Enabled);
+            if (sub is null)
+            {
+                _error = "订阅不存在或已停用，请让管理员在面板「运维中心 → 订阅链接」里确认";
+                return;
+            }
+
+            var entry = sub.IpEntryId is { } only
+                ? await db.IpEntries.AsNoTracking().FirstOrDefaultAsync(e => e.Id == only)
+                : await db.IpEntries.AsNoTracking().Where(e => e.Status == EntryStatus.Enabled)
+                    .OrderBy(e => e.Id).FirstOrDefaultAsync();
+            if (entry is null)
+            {
+                _error = "这个订阅当前没有可用的节点（节点都被停用了）";
+                return;
+            }
+
+            var (alias, results) = await SelfCheck.CheckEntryAsync(entry, CancellationToken.None);
+            _alias = alias;
+            _results = results.Select(r => new Row(r.ProtocolName, r.Ok, r.ElapsedMs, r.Error ?? "链路正常")).ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = "测试失败：" + ex.Message;
+        }
+        finally
+        {
+            _running = false;
+        }
+    }
+
+    private static string ExtractToken(string? raw)
+    {
+        var value = raw?.Trim() ?? string.Empty;
+        if (value.Length == 0) return string.Empty;
+        var marker = value.IndexOf("/sub/", StringComparison.OrdinalIgnoreCase);
+        if (marker >= 0)
+        {
+            var rest = value[(marker + 5)..];
+            var cut = rest.IndexOfAny(['/', '?', '#']);
+            return cut >= 0 ? rest[..cut] : rest;
+        }
+        var slash = value.LastIndexOf('/');
+        return slash >= 0 ? value[(slash + 1)..] : value;
+    }
+}

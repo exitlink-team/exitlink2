@@ -1,0 +1,197 @@
+using ExitLink.Application.Data;
+using ExitLink.Application.IpPool;
+using ExitLink.Domain.Enums;
+using ExitLink.Infrastructure.Xray;
+using ExitLink.Web.Services;
+using Microsoft.EntityFrameworkCore;
+
+namespace ExitLink.Web.Workers;
+
+/// <summary>
+/// 巡检器（v1.2 运维中心的核心）：
+/// 1. 上游健康巡检：面板直连客户的 SOCKS5 落地，做 SOCKS5 握手认证；连续失败达到阈值时——
+///    开了「自动摘除」开关的节点自动停用，没开的只推送告警；
+/// 2. 到期 / 超额：到时间的、用量超配额的自动停用；
+/// 3. 面板证书：到期前 7 天推送提醒。
+/// 所有告警都发到「运维设置」里的 webhook，同一件事 30 分钟内只推一次。
+/// </summary>
+internal sealed class GuardianWorker(
+    IServiceScopeFactory scopes,
+    IDbContextFactory<AppDbContext> dbf,
+    IWebhookNotifier notifier,
+    IConfiguration cfg,
+    IServiceProvider services,
+    ILogger<GuardianWorker> log) : BackgroundService
+{
+    private static readonly TimeSpan HealthAlertWindow = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan QuotaAlertWindow = TimeSpan.FromHours(12);
+    private readonly Dictionary<string, DateTime> _sent = new(StringComparer.Ordinal);
+
+    private int IntervalSeconds => Math.Clamp(cfg.GetValue("Ops:HealthCheckIntervalSeconds", 180), 30, 3600);
+    private int FailureThreshold => Math.Clamp(cfg.GetValue("Ops:FailureThreshold", 3), 1, 20);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        log.LogInformation("GuardianWorker 启动：巡检间隔 {Interval}s，摘除阈值 {Threshold} 次", IntervalSeconds, FailureThreshold);
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(45), stoppingToken);
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await RunOnceAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    log.LogWarning(ex, "巡检一轮失败，等下一轮");
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(IntervalSeconds), stoppingToken);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    internal async Task RunOnceAsync(CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var gateway = await db.GatewayConfigs.AsNoTracking().FirstOrDefaultAsync(ct);
+        var webhook = gateway?.AlertWebhookUrl;
+
+        var entries = await db.IpEntries
+            .Where(e => e.Status == EntryStatus.Enabled || e.AutoDisabledReason != null)
+            .ToListAsync(ct);
+
+        var usage = await db.EntryTrafficDailies.AsNoTracking()
+            .GroupBy(d => d.IpEntryId)
+            .Select(g => new { Id = g.Key, Total = g.Sum(x => x.UplinkBytes + x.DownlinkBytes) })
+            .ToDictionaryAsync(x => x.Id, x => x.Total, ct);
+
+        var now = DateTime.UtcNow;
+        var changed = false;
+
+        foreach (var entry in entries)
+        {
+            var used = usage.GetValueOrDefault(entry.Id);
+
+            // ---- 到期 / 超额 ----
+            if (entry.Status == EntryStatus.Enabled)
+            {
+                if (entry.ExpiresAt is { } expires && expires <= now)
+                {
+                    await DisableAsync(entry, $"到期（{expires:yyyy-MM-dd}）", ct);
+                    await AlertAsync(webhook, new AlertEvent("entry-expired", "节点到期已摘除",
+                        $"节点 {Alias(entry)} 已于 {expires:yyyy-MM-dd} 到期，已自动停用。", AlertLevel.Warning, entry.Id),
+                        QuotaAlertWindow, db, ct);
+                    changed = true;
+                    continue;
+                }
+
+                if (entry.QuotaBytes is { } quota && used >= quota)
+                {
+                    await DisableAsync(entry, $"流量超额（{Giga(used)} / {Giga(quota)}）", ct);
+                    await AlertAsync(webhook, new AlertEvent("entry-quota", "节点流量超额已摘除",
+                        $"节点 {Alias(entry)} 用量 {Giga(used)} 已超过配额 {Giga(quota)}，已自动停用。", AlertLevel.Warning, entry.Id),
+                        QuotaAlertWindow, db, ct);
+                    changed = true;
+                    continue;
+                }
+            }
+
+            // ---- 上游健康巡检（本机直出没有上游，跳过）----
+            if (entry.OutboundMode != OutboundMode.LocalDirect && entry.Status == EntryStatus.Enabled)
+            {
+                var (ok, error) = await UpstreamProbe.Socks5Async(entry.Address, entry.Port, entry.SocksUser, entry.SocksPass, ct);
+                entry.LastHealthAt = now;
+                changed = true;
+
+                if (ok)
+                {
+                    var wasFailing = entry.HealthFailures >= FailureThreshold;
+                    entry.HealthFailures = 0;
+                    entry.HealthError = null;
+                    if (wasFailing)
+                        await AlertAsync(webhook, new AlertEvent("entry-recovered", "节点上游已恢复",
+                            $"节点 {Alias(entry)} 上游 {entry.Address}:{entry.Port} 重新可用了。", AlertLevel.Info, entry.Id),
+                            HealthAlertWindow, db, ct);
+                }
+                else
+                {
+                    entry.HealthFailures++;
+                    entry.HealthError = Shorten(error);
+                    if (entry.HealthFailures >= FailureThreshold)
+                    {
+                        var removed = false;
+                        if (entry.AutoRemoveOnFailure)
+                        {
+                            await DisableAsync(entry, $"上游连续失败 {entry.HealthFailures} 次：{entry.HealthError}", ct);
+                            removed = true;
+                        }
+
+                        await AlertAsync(webhook, new AlertEvent(removed ? "entry-removed" : "entry-unhealthy",
+                            removed ? "上游异常，节点已自动摘除" : "上游异常（节点未摘除）",
+                            $"节点 {Alias(entry)} → {entry.Address}:{entry.Port} 连续 {entry.HealthFailures} 次失败：{entry.HealthError}。" +
+                            (removed ? "该节点开了自动摘除，已从入口下线。" : "该节点没开自动摘除，只在告警，状态未改动。"),
+                            removed ? AlertLevel.Critical : AlertLevel.Warning, entry.Id),
+                            HealthAlertWindow, db, ct);
+                        changed = true;
+                    }
+                }
+            }
+
+            // 手动重新启用过的节点，顺手把自动停用原因清掉
+            if (entry.Status == EntryStatus.Enabled && entry.AutoDisabledReason is not null)
+                entry.AutoDisabledReason = null;
+        }
+
+        if (changed) await db.SaveChangesAsync(ct);
+
+        // ---- 面板证书到期提醒 ----
+        if (services.GetService(typeof(ExitLink.Web.Services.PanelTls)) is ExitLink.Web.Services.PanelTls tls &&
+            tls.Expires is { } certExpiry)
+        {
+            var days = (certExpiry - now).TotalDays;
+            if (days <= 7)
+            {
+                await AlertAsync(webhook, new AlertEvent("panel-cert", "面板证书快到期了",
+                    $"面板证书 {certExpiry:yyyy-MM-dd HH:mm} 到期（还剩 {days:0.#} 天），请检查 80 端口是否放通以自动续期。",
+                    days <= 2 ? AlertLevel.Critical : AlertLevel.Warning), QuotaAlertWindow, db, ct);
+            }
+        }
+    }
+
+    private async Task DisableAsync(Domain.Entities.IpEntry entry, string reason, CancellationToken ct)
+    {
+        using var scope = scopes.CreateScope();
+        var entries = scope.ServiceProvider.GetRequiredService<IIpEntryService>();
+        await entries.ChangeStatusAsync(entry.Id, EntryStatus.Disabled, ct);
+        entry.Status = EntryStatus.Disabled;
+        entry.AutoDisabledReason = Shorten(reason);
+        log.LogWarning("节点 {Id}({Alias}) 已自动停用：{Reason}", entry.Id, Alias(entry), reason);
+    }
+
+    private async Task AlertAsync(string? webhook, AlertEvent alert, TimeSpan window, AppDbContext db, CancellationToken ct)
+    {
+        var key = $"{alert.Kind}:{alert.IpEntryId}";
+        var now = DateTime.UtcNow;
+        if (_sent.TryGetValue(key, out var last) && now - last < window) return;
+        _sent[key] = now;
+        await notifier.SendAsync(webhook, alert, ct);
+        log.LogInformation("告警：{Title} {Message}", alert.Title, alert.Message);
+    }
+
+    private static string Alias(Domain.Entities.IpEntry entry)
+        => string.IsNullOrWhiteSpace(entry.Remark) ? $"{entry.Address}:{entry.Port}" : entry.Remark!;
+
+    private static string Giga(long bytes) => $"{bytes / 1024d / 1024 / 1024:0.##} GB";
+
+    private static string Shorten(string? value)
+        => value is null ? string.Empty : value.Length <= 256 ? value : value[..256];
+}

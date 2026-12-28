@@ -26,7 +26,18 @@
                           Margin="Margin.Dense" Class="mb-3" />
 
             <MudTextField T="string" Label="密码" name="password" autocomplete="current-password" MaxLength="256" InputType="InputType.Password" Required="true"
-                          Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-4" />
+                          Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
+
+            @if (NeedsCode)
+            {
+                <MudTextField T="string" Label="两步验证动态码" name="code" autocomplete="one-time-code" MaxLength="6"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3"
+                              HelperText="打开手机上的验证器，填 6 位数字" />
+            }
+            else
+            {
+                <div class="mb-4"></div>
+            }
 
             <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" FullWidth="true">
                 登 录
@@ -38,11 +49,17 @@
 @code {
     private string? Error { get; set; }
     private string? ReturnUrl { get; set; }
+    private string? Wait { get; set; }
+
+    private bool NeedsCode => Error is "code" or "code-invalid";
 
     private string ErrorMessage => Error switch
     {
         "invalid" => "用户名或密码错误。",
         "missing" => "请填写用户名和密码。",
+        "code" => "这个账号开了两步验证，请输入验证器里的 6 位动态码。",
+        "code-invalid" => "动态码不对或已过期，请用最新的一条。",
+        "locked" => $"失败次数太多，已锁定 {Wait} 分钟，请稍后再试。",
         _ => "登录失败，请重试。"
     };
 
@@ -52,5 +69,6 @@
         var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
         if (q.TryGetValue("error", out var err)) Error = err.ToString();
         if (q.TryGetValue("returnUrl", out var ru)) ReturnUrl = ru.ToString();
+        if (q.TryGetValue("wait", out var wait)) Wait = wait.ToString();
     }
 }

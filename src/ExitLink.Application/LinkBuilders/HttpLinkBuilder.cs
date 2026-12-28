@@ -14,12 +14,17 @@ public abstract class HttpLinkBuilderBase : ILinkBuilder
 
     protected abstract string SchemeName { get; }
 
+    public const int SinglePort = 443;
+
     public string Build(IpEntry entry, IpEntryProtocol entryProtocol, GatewayConfig gateway, string serverHost, string? countryCode = null)
     {
         var remark = LinkAliasFormatter.Format(entry, countryCode);
         var protocol = entryProtocol.Protocol ?? throw new InvalidOperationException("Protocol is required to build link");
         var (user, pass) = XrayInboundUsers.Account(entry);
-        return $"{SchemeName}://{Uri.EscapeDataString(user)}:{Uri.EscapeDataString(pass)}@{Host(serverHost)}:{protocol.InboundPort}#{Uri.EscapeDataString(remark)}";
+        // 单端口模式下 HTTP / HTTPS 都从 443 的 TLS 进来（VLESS 入站 fallback 到明文 HTTP 代理）。
+        var scheme = gateway.SinglePortEnabled ? "https" : SchemeName;
+        var port = gateway.SinglePortEnabled ? SinglePort : protocol.InboundPort;
+        return $"{scheme}://{Uri.EscapeDataString(user)}:{Uri.EscapeDataString(pass)}@{Host(serverHost)}:{port}#{Uri.EscapeDataString(remark)}";
     }
 
     /// <summary>
@@ -31,7 +36,9 @@ public abstract class HttpLinkBuilderBase : ILinkBuilder
         var remark = LinkAliasFormatter.Format(entry, countryCode);
         var protocol = entryProtocol.Protocol ?? throw new InvalidOperationException("Protocol is required to build link");
         var (user, pass) = XrayInboundUsers.Account(entry);
-        return ShadowrocketLink.Build(protocol.Code, user, pass, Host(serverHost), protocol.InboundPort, remark);
+        var code = gateway.SinglePortEnabled ? ProtocolCode.Https : protocol.Code;
+        var port = gateway.SinglePortEnabled ? SinglePort : protocol.InboundPort;
+        return ShadowrocketLink.Build(code, user, pass, Host(serverHost), port, remark);
     }
 
     // IPv6 入口要加方括号才能拼成合法 URL。

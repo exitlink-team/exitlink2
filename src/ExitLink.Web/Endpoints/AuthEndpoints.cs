@@ -57,7 +57,9 @@ public static class AuthEndpoints
         [FromForm] string? username,
         [FromForm] string? password,
         [FromForm(Name = "returnUrl")] string? returnUrl,
+        [FromForm] string? code,
         IAuthService authService,
+        ExitLink.Web.Services.LoginThrottle throttle,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(password))
@@ -65,12 +67,38 @@ public static class AuthEndpoints
             return Results.Redirect(BuildLoginRedirect(returnUrl, "missing"));
         }
 
+        // 登录锁定：同一用户名 + 来源 IP 连续失败 5 次，锁 10 分钟，挡掉在线撞库。
+        var throttleKey = ExitLink.Web.Services.LoginThrottle.Key(username, http.Connection.RemoteIpAddress?.ToString());
+        if (throttle.LockedFor(throttleKey, DateTime.UtcNow) is { } remaining)
+        {
+            return Results.Redirect(BuildLoginRedirect(returnUrl, "locked", Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes))));
+        }
+
         var result = await authService.AuthenticateAsync(username, password, ct);
         if (result is null)
         {
+            throttle.RegisterFailure(throttleKey, DateTime.UtcNow);
             return Results.Redirect(BuildLoginRedirect(returnUrl, "invalid"));
         }
 
+        // 两步验证（TOTP）：开了就必须填对 6 位动态码，密码对了也不算登录成功。
+        if (result.TotpEnabled)
+        {
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                http.Response.Cookies.Append("exitlink.2fa", "1", new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Lax, MaxAge = TimeSpan.FromMinutes(5) });
+                return Results.Redirect(BuildLoginRedirect(returnUrl, "code"));
+            }
+            if (!ExitLink.Application.Users.Totp.Verify(result.TotpSecret ?? string.Empty, code, DateTimeOffset.UtcNow))
+            {
+                throttle.RegisterFailure(throttleKey, DateTime.UtcNow);
+                http.Response.Cookies.Append("exitlink.2fa", "1", new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Lax, MaxAge = TimeSpan.FromMinutes(5) });
+                return Results.Redirect(BuildLoginRedirect(returnUrl, "code-invalid"));
+            }
+        }
+
+        throttle.Reset(throttleKey);
+        http.Response.Cookies.Delete("exitlink.2fa");
         await SignInAsync(http, result);
         var target = IsSafeLocalUrl(returnUrl) ? returnUrl! : "/";
         return Results.Redirect(target);
@@ -116,9 +144,9 @@ public static class AuthEndpoints
         return Results.Redirect("/login");
     }
 
-    private static string BuildLoginRedirect(string? returnUrl, string error)
+    private static string BuildLoginRedirect(string? returnUrl, string error, int? waitMinutes = null)
     {
-        var query = $"?error={error}";
+        var query = $"?error={error}" + (waitMinutes is { } m ? $"&wait={m}" : string.Empty);
         if (!string.IsNullOrWhiteSpace(returnUrl) && IsSafeLocalUrl(returnUrl))
         {
             query += $"&returnUrl={Uri.EscapeDataString(returnUrl)}";

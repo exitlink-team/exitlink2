@@ -22,6 +22,15 @@ public sealed class VlessLinkBuilder(IOptions<ClientLinkOptions>? options = null
         var protocol = entryProtocol.Protocol ?? throw new InvalidOperationException("Protocol is required to build link");
         var stdUuid = StandardUuid.Parse(entry.Uuid).ToStandard();
         var remark = LinkAliasFormatter.Format(entry, countryCode);
+
+        // 单端口模式下 VLESS 不再是 REALITY，而是同 443 上的 TLS（非 VLESS 流量 fallback 到 HTTP 代理）。
+        if (gateway.SinglePortEnabled)
+        {
+            var sni = string.IsNullOrWhiteSpace(gateway.PublicHost) ? serverHost : gateway.PublicHost.Trim();
+            var tlsPort = protocol.InboundPort > 0 ? protocol.InboundPort : 443;
+            return $"vless://{stdUuid}@{serverHost}:{tlsPort}?encryption=none&security=tls&sni={sni}&fp=chrome" +
+                   $"&type=tcp&headerType=none&flow={Uri.EscapeDataString(NormalizeRealityFlow(gateway.RealityFlow))}#{Uri.EscapeDataString(remark)}";
+        }
         var template = protocol.LinkTemplate == LegacyDefaultTemplate ? DefaultTemplate : protocol.LinkTemplate;
 
         var firstSid = FirstOrEmpty(gateway.RealityShortIds);

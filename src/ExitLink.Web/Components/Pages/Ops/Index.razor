@@ -1,0 +1,375 @@
+@page "/ops"
+@attribute [Authorize]
+@using QRCoder
+@using ExitLink.Application.Data
+@using ExitLink.Application.Ops
+@using ExitLink.Application.Users
+@using ExitLink.Domain.Entities
+@using ExitLink.Domain.Enums
+@using Microsoft.EntityFrameworkCore
+@inject IOpsService Ops
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject IConfiguration Config
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>运维中心 - ExitLink</PageTitle>
+
+<MudText Typo="Typo.h5" Class="mb-3">运维中心</MudText>
+
+<MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-4">
+    <MudTabPanel Text="巡检与告警" Icon="@Icons.Material.Filled.MonitorHeart">
+        <MudText Typo="Typo.body2" Class="mb-3">
+            巡检器每 @Interval 秒直连一次节点的上游 SOCKS5 落地，「端口通 + 账号密码对」才算健康。
+            连续失败 @Threshold 次：开了「自动摘除」的节点自动下线，没开的只发告警、状态不动。
+        </MudText>
+        <MudGrid>
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_webhook" Label="告警 webhook 地址" Variant="Variant.Outlined"
+                              HelperText="POST JSON；企业微信 / 飞书机器人、自建网关都可以。留空=不推送" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_allowList" Label="面板 IP 白名单" Variant="Variant.Outlined" Lines="3"
+                              HelperText="逗号分隔，支持 1.2.3.4 和 10.0.0.0/8。留空=不限制（填错会把自己锁在门外，请先测一条）" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_publicHost" Label="对外访问地址（生成链接/订阅用）" Variant="Variant.Outlined"
+                              HelperText="留空自动取本机公网 IP；域名也可以填" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudSwitch @bind-Value="_singlePort" Color="Color.Warning" Label="单端口多协议（实验）" />
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                    开启后 VLESS 走 TLS 443，非 VLESS 流量 fallback 到本机 HTTP 代理端口。会改动 Xray 启动配置，改完重启面板生效，建议先在测试机验证。
+                </MudText>
+            </MudItem>
+        </MudGrid>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveGatewayAsync" Class="mt-2">保存运维设置</MudButton>
+    </MudTabPanel>
+
+    <MudTabPanel Text="节点运维" Icon="@Icons.Material.Filled.Tune">
+        <div class="d-flex flex-wrap gap-2 align-center mb-3">
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(status: EntryStatus.Enabled)">批量启用</MudButton>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(status: EntryStatus.Disabled)">批量停用</MudButton>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setAutoRemove: true, autoRemove: true)">打开自动摘除</MudButton>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setAutoRemove: true, autoRemove: false)">关闭自动摘除</MudButton>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="ResetUsageAsync" Color="Color.Warning">清零用量</MudButton>
+            <MudDatePicker @bind-Date="_expiry" Label="到期日" Variant="Variant.Outlined" Margin="Margin.Dense" DateFormat="yyyy-MM-dd" />
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setExpiry: true)">套用到期日</MudButton>
+            <MudNumericField @bind-Value="_quotaGb" T="double?" Label="配额(GB，留空=不限)" Variant="Variant.Outlined" Margin="Margin.Dense" Min="0" />
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setQuota: true)">套用配额</MudButton>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="/ops/export.csv">导出 CSV</MudButton>
+            <form method="post" action="/ops/import.csv" enctype="multipart/form-data" class="d-flex gap-2 align-center">
+                <input type="file" name="file" accept=".csv,text/csv" class="mud-input-slot" />
+                <button type="submit" class="mud-button-root mud-button mud-button-outlined mud-button-outlined-size-small mud-typography-body2">导入 CSV</button>
+            </form>
+        </div>
+
+        <MudTable Items="@_entries" MultiSelection="true" @bind-SelectedItems="_selected" Dense="true" Hover="true"
+                  Breakpoint="Breakpoint.Md" Loading="_loading">
+            <HeaderContent>
+                <MudTh>ID</MudTh>
+                <MudTh>节点</MudTh>
+                <MudTh>状态</MudTh>
+                <MudTh>累计用量</MudTh>
+                <MudTh>配额</MudTh>
+                <MudTh>到期</MudTh>
+                <MudTh>上游失败</MudTh>
+                <MudTh>自动摘除</MudTh>
+                <MudTh>最近错误 / 停用原因</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd>@context.Id</MudTd>
+                <MudTd>@context.Alias</MudTd>
+                <MudTd>@(context.Status == EntryStatus.Enabled ? "启用" : "停用")</MudTd>
+                <MudTd>@Gb(context.UsedBytes)</MudTd>
+                <MudTd>@(context.QuotaBytes is { } q ? Gb(q) : "不限")</MudTd>
+                <MudTd>@(context.ExpiresAt?.ToString("yyyy-MM-dd") ?? "长期")</MudTd>
+                <MudTd>@context.HealthFailures</MudTd>
+                <MudTd>@(context.AutoRemoveOnFailure ? "开" : "关")</MudTd>
+                <MudTd Class="mud-text-secondary">@Trim(context.AutoDisabledReason ?? context.HealthError)</MudTd>
+            </RowTemplate>
+        </MudTable>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">
+            CSV 列：id,address,port,remark,status,expires_at,quota_gb,used_gb,auto_remove,health_failures,last_error（导入只认前 9 列，按 id 更新）
+        </MudText>
+    </MudTabPanel>
+
+    <MudTabPanel Text="订阅链接" Icon="@Icons.Material.Filled.RssFeed">
+        <MudGrid Class="mb-2">
+            <MudItem xs="12" md="4">
+                <MudTextField @bind-Value="_subName" Label="订阅名称（客户名）" Variant="Variant.Outlined" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudSelect T="long?" @bind-Value="_subEntryId" Label="包含节点" Variant="Variant.Outlined">
+                    <MudSelectItem Value="@((long?)null)">全部启用节点</MudSelectItem>
+                    @foreach (var e in _entries)
+                    {
+                        <MudSelectItem Value="@((long?)e.Id)">@($"{e.Id} - {e.Alias}")</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="4" Class="d-flex align-center">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateSubAsync">生成订阅</MudButton>
+            </MudItem>
+        </MudGrid>
+
+        <MudTable Items="@_subs" Dense="true" Hover="true" Breakpoint="Breakpoint.Md">
+            <HeaderContent>
+                <MudTh>名称</MudTh>
+                <MudTh>范围</MudTh>
+                <MudTh>订阅地址</MudTh>
+                <MudTh>拉取次数</MudTh>
+                <MudTh>操作</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd>@context.Name</MudTd>
+                <MudTd>@(context.IpEntryId is null ? "全部启用节点" : $"节点 {context.IpEntryId}")</MudTd>
+                <MudTd Class="mud-text-secondary">@SubUrl(context.Token)</MudTd>
+                <MudTd>@context.Hits</MudTd>
+                <MudTd>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => CopyAsync(SubUrl(context.Token))">复制地址</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => ResetSubAsync(context.Id)">重置</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="() => DeleteSubAsync(context.Id)">删除</MudButton>
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+
+        <MudText Typo="Typo.body2" Class="mt-3">订阅地址说明</MudText>
+        <MudSimpleTable Dense="true" Bordered="true">
+            <thead><tr><th>地址</th><th>给谁用</th></tr></thead>
+            <tbody>
+                <tr><td>/sub/{token}</td><td>通用：base64 链接列表，v2rayN、小火煎、圈X 都认</td></tr>
+                <tr><td>/sub/{token}/rocket</td><td>小火煎：只输出 HTTP / HTTPS 的小火煎写法</td></tr>
+                <tr><td>/sub/{token}/clash</td><td>Clash / mihomo：直接出 YAML 配置</td></tr>
+                <tr><td>/sub/{token}/plain</td><td>排查用：明文链接，浏览器 / curl 直接看</td></tr>
+            </tbody>
+        </MudSimpleTable>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">token 泄露等于链接泄露，客户换人时点「重置」即可作废旧地址。</MudText>
+    </MudTabPanel>
+
+    <MudTabPanel Text="面板安全" Icon="@Icons.Material.Filled.Security">
+        <MudText Typo="Typo.subtitle1" Class="mb-2">两步验证（TOTP）</MudText>
+        @if (_totpEnabled)
+        {
+            <MudAlert Severity="Severity.Success" Class="mb-2">已开启：登录时需要输入验证器的 6 位动态码。</MudAlert>
+            <MudTextField @bind-Value="_totpCode" Label="输入当前 6 位动态码以关闭" Variant="Variant.Outlined" Class="mb-2" />
+            <MudButton Variant="Variant.Outlined" Color="Color.Error" OnClick="DisableTotpAsync">关闭两步验证</MudButton>
+        }
+        else if (_totpSecret is null)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-2">未开启。面板放在公网时必须开：账号密码泄露一次，整套代理就被人白用。</MudAlert>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="StartTotpAsync">开始绑定</MudButton>
+        }
+        else
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-2">用 Google Authenticator / 微软验证器 / 1Password 扫下面的二维码，然后输入 6 位动态码确认。</MudAlert>
+            <div class="d-flex flex-wrap gap-4 align-center mb-3">
+                @if (_totpQr is not null)
+                {
+                    <img src="@_totpQr" alt="两步验证二维码" width="180" height="180" />
+                }
+                <div>
+                    <MudText Typo="Typo.caption">不能扫码就手动输入密钥：</MudText>
+                    <MudText Typo="Typo.body1" Style="word-break:break-all">@_totpSecret</MudText>
+                </div>
+            </div>
+            <MudTextField @bind-Value="_totpCode" Label="6 位动态码" Variant="Variant.Outlined" Class="mb-2" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ConfirmTotpAsync">确认启用</MudButton>
+        }
+
+        <MudDivider Class="my-4" />
+        <MudText Typo="Typo.subtitle1" Class="mb-2">登录防护</MudText>
+        <MudText Typo="Typo.body2">同一用户名 + 来源 IP 连续失败 5 次，锁定 10 分钟；登录失败不会暴露是账号还是密码错。</MudText>
+        <MudText Typo="Typo.body2" Class="mt-2">面板 IP 白名单在「巡检与告警」里配置，生效范围是本面板所有页面（订阅 / sub 与自测页不限制）。</MudText>
+    </MudTabPanel>
+</MudTabs>
+
+@code {
+    private IReadOnlyList<EntryOpsInfo> _entries = Array.Empty<EntryOpsInfo>();
+    private IReadOnlyList<SubscriptionInfo> _subs = Array.Empty<SubscriptionInfo>();
+    private HashSet<EntryOpsInfo> _selected = new();
+    private bool _loading = true;
+
+    private string? _webhook;
+    private string? _allowList;
+    private string? _publicHost;
+    private bool _singlePort;
+
+    private DateTime? _expiry;
+    private double? _quotaGb;
+
+    private string _subName = string.Empty;
+    private long? _subEntryId;
+
+    private string? _totpSecret;
+    private string? _totpQr;
+    private string _totpCode = string.Empty;
+    private bool _totpEnabled;
+    private string _userName = "admin";
+
+    private int Interval => Config.GetValue("Ops:HealthCheckIntervalSeconds", 180);
+    private int Threshold => Config.GetValue("Ops:FailureThreshold", 3);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ReloadAsync();
+        var gateway = await Ops.GetGatewayOpsAsync(CancellationToken.None);
+        _webhook = gateway.AlertWebhookUrl;
+        _allowList = gateway.AdminIpAllowList;
+        _publicHost = gateway.PublicHost;
+        _singlePort = gateway.SinglePortEnabled;
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync();
+        if (user is not null)
+        {
+            _totpEnabled = user.TotpEnabled;
+            _userName = user.Username;
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _entries = await Ops.GetEntryOpsAsync(CancellationToken.None);
+        _subs = await Ops.ListSubscriptionsAsync(CancellationToken.None);
+        _loading = false;
+    }
+
+    private async Task SaveGatewayAsync()
+    {
+        await Ops.SaveGatewayOpsAsync(new GatewayOpsSettings(
+            string.IsNullOrWhiteSpace(_webhook) ? null : _webhook,
+            string.IsNullOrWhiteSpace(_allowList) ? null : _allowList,
+            _singlePort,
+            _publicHost), CancellationToken.None);
+        Snackbar.Add("运维设置已保存" + (_singlePort ? "，单端口配置在重启面板后生效" : string.Empty), Severity.Success);
+    }
+
+    private async Task BatchAsync(bool setExpiry = false, bool setQuota = false, bool setAutoRemove = false,
+        bool autoRemove = false, EntryStatus? status = null)
+    {
+        if (_selected.Count == 0)
+        {
+            Snackbar.Add("先在表格里勾选节点", Severity.Warning);
+            return;
+        }
+
+        var ids = _selected.Select(e => e.Id).ToArray();
+        var quotaBytes = _quotaGb is { } gb and > 0 ? (long?)(gb * 1024 * 1024 * 1024) : null;
+        await Ops.BatchUpdateAsync(new EntryOpsBatch(ids,
+            setExpiry, _expiry is null ? null : DateTime.SpecifyKind(_expiry.Value.Date, DateTimeKind.Utc),
+            setQuota, quotaBytes,
+            setAutoRemove, autoRemove,
+            status), CancellationToken.None);
+        Snackbar.Add($"已更新 {ids.Length} 个节点", Severity.Success);
+        _selected.Clear();
+        await ReloadAsync();
+    }
+
+    private async Task ResetUsageAsync()
+    {
+        if (_selected.Count == 0)
+        {
+            Snackbar.Add("先勾选要清零用量的节点", Severity.Warning);
+            return;
+        }
+        await Ops.ResetUsageAsync(_selected.Select(e => e.Id).ToArray(), CancellationToken.None);
+        Snackbar.Add("用量已清零", Severity.Success);
+        await ReloadAsync();
+    }
+
+    private async Task CreateSubAsync()
+    {
+        var sub = await Ops.CreateSubscriptionAsync(_subName, _subEntryId, CancellationToken.None);
+        _subName = string.Empty;
+        _subEntryId = null;
+        await CopyAsync(SubUrl(sub.Token));
+        await ReloadAsync();
+    }
+
+    private async Task ResetSubAsync(long id)
+    {
+        var sub = await Ops.ResetTokenAsync(id, CancellationToken.None);
+        if (sub is not null) await CopyAsync(SubUrl(sub.Token));
+        await ReloadAsync();
+    }
+
+    private async Task DeleteSubAsync(long id)
+    {
+        await Ops.DeleteSubscriptionAsync(id, CancellationToken.None);
+        Snackbar.Add("订阅已删除，旧地址立刻失效", Severity.Success);
+        await ReloadAsync();
+    }
+
+    private string SubUrl(string token)
+        => new Uri(new Uri(Nav.BaseUri), $"sub/{token}").ToString();
+
+    private async Task CopyAsync(string text)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            Snackbar.Add("已复制：" + text, Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add(text, Severity.Info, cfg => cfg.RequireInteraction = true);
+        }
+    }
+
+    private async Task StartTotpAsync()
+    {
+        _totpSecret = Totp.CreateSecret();
+        var uri = Totp.BuildOtpAuthUri("ExitLink", _userName, _totpSecret);
+        using var data = QRCoder.QRCodeGenerator.GenerateQrCode(uri, QRCoder.QRCodeGenerator.ECCLevel.M);
+        using var generator = new PngByteQRCode(data);
+        _totpQr = "data:image/png;base64," + Convert.ToBase64String(generator.GetGraphic(5));
+        await Task.CompletedTask;
+    }
+
+    private async Task ConfirmTotpAsync()
+    {
+        if (_totpSecret is null) return;
+        if (!Totp.Verify(_totpSecret, _totpCode, DateTimeOffset.UtcNow))
+        {
+            Snackbar.Add("动态码不对，检查手机时间是否准确", Severity.Error);
+            return;
+        }
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var user = await db.Users.FirstAsync();
+        user.TotpSecret = _totpSecret;
+        user.TotpEnabled = true;
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        _totpEnabled = true;
+        _totpSecret = null;
+        _totpQr = null;
+        _totpCode = string.Empty;
+        Snackbar.Add("两步验证已开启", Severity.Success);
+    }
+
+    private async Task DisableTotpAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var user = await db.Users.FirstAsync();
+        if (!Totp.Verify(user.TotpSecret ?? string.Empty, _totpCode, DateTimeOffset.UtcNow))
+        {
+            Snackbar.Add("动态码不对", Severity.Error);
+            return;
+        }
+        user.TotpEnabled = false;
+        user.TotpSecret = null;
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        _totpEnabled = false;
+        _totpCode = string.Empty;
+        Snackbar.Add("两步验证已关闭", Severity.Warning);
+    }
+
+    private static string Gb(long bytes) => $"{bytes / 1024d / 1024 / 1024:0.##} GB";
+
+    private static string Trim(string? value)
+        => string.IsNullOrWhiteSpace(value) ? string.Empty : value.Length <= 60 ? value : value[..60] + "…";
+}

@@ -99,6 +99,7 @@ public sealed class BootstrapConfigWriter(
         EnsureInboundSniffing(inbounds);
         InjectRealitySettings(inbounds, gateway);
         InjectProxyTlsCertificates(inbounds, enabledProtocols, gateway, Path.GetDirectoryName(runtimePath)!);
+        ApplySinglePort(inbounds, enabledProtocols, gateway, Path.GetDirectoryName(runtimePath)!);
         ResetInboundUsers(inbounds);
         if (includeRuntimeState)
             PopulateInboundUsers(inbounds, activeEntries, gateway);
@@ -271,6 +272,53 @@ public sealed class BootstrapConfigWriter(
                 }
             };
             tls["certificates"] = certificates;
+        }
+    }
+
+    // 单端口多协议（实验）：VLESS 从 REALITY 换成 TLS(443)，非 VLESS 流量 fallback 到本机 HTTP 代理；
+    // 代价是原来 REALITY 的 VLESS 链接要换成 TLS 写法（链接生成已同步），默认关闭。
+    private static void ApplySinglePort(
+        JsonArray inbounds, IReadOnlyList<Protocol> enabledProtocols, GatewayConfig gateway, string dataDirectory)
+    {
+        if (!gateway.SinglePortEnabled) return;
+        var https = enabledProtocols.FirstOrDefault(p => p.Code == ProtocolCode.Https);
+        if (https is null)
+        {
+            // 没有 HTTPS 入站就拿不到证书，单端口没法终止 TLS，保持原样。
+            return;
+        }
+
+        var http = enabledProtocols.FirstOrDefault(p => p.Code == ProtocolCode.Http);
+        var vless = inbounds.OfType<JsonObject>().FirstOrDefault(n =>
+            string.Equals(n["protocol"]?.GetValue<string?>(), "vless", StringComparison.OrdinalIgnoreCase));
+        if (vless is null) return;
+
+        var stream = vless["streamSettings"] as JsonObject ?? new JsonObject();
+        vless["streamSettings"] = stream;
+        stream.Remove("realitySettings");
+        stream["security"] = "tls";
+        var (certFile, keyFile) = ProxyTlsCertificate.Resolve(https, dataDirectory, gateway.PublicHost);
+        stream["tlsSettings"] = new JsonObject
+        {
+            ["alpn"] = new JsonArray("http/1.1"),
+            ["certificates"] = new JsonArray
+            {
+                new JsonObject { ["certificateFile"] = certFile, ["keyFile"] = keyFile, ["usage"] = "encipherment" }
+            }
+        };
+
+        // fallback 目标必须是明文 HTTP 代理（TLS 已经被 VLESS 入站解掉）；没有 HTTP 入站就不挂 fallback。
+        if (http is null) return;
+        var settings = vless["settings"] as JsonObject ?? new JsonObject();
+        vless["settings"] = settings;
+        settings["fallbacks"] = new JsonArray { new JsonObject { ["dest"] = $"127.0.0.1:{http.InboundPort}" } };
+
+        // 内部代理只监听回环，外网只能从 443 进来。
+        foreach (var protocol in enabledProtocols.Where(p => p.Code is ProtocolCode.Http or ProtocolCode.Https))
+        {
+            var inbound = inbounds.OfType<JsonObject>().FirstOrDefault(n =>
+                string.Equals(n["tag"]?.GetValue<string?>(), protocol.InboundTag, StringComparison.Ordinal));
+            if (inbound is not null) inbound["listen"] = "127.0.0.1";
         }
     }
 

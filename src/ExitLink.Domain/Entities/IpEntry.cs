@@ -19,6 +19,29 @@ public class IpEntry
     public int FailureCount { get; set; }
     public string? LastError { get; set; }
     public string? Remark { get; set; }
+
+    // === 运维扩展（v1.2） ===
+
+    /// <summary>到期时间（UTC）。到期后巡检器自动停用节点，空表示长期有效。</summary>
+    public DateTime? ExpiresAt { get; set; }
+
+    /// <summary>流量配额（字节，上行+下行）。累计用量超过后自动停用，空表示不限。</summary>
+    public long? QuotaBytes { get; set; }
+
+    /// <summary>被系统自动停用时的原因（到期 / 超额 / 上游失败），手动改动状态时清空。</summary>
+    public string? AutoDisabledReason { get; set; }
+
+    /// <summary>最近一次上游连通性巡检时间（UTC）。</summary>
+    public DateTime? LastHealthAt { get; set; }
+
+    /// <summary>上游连续失败次数，成功一次即清零。</summary>
+    public int HealthFailures { get; set; }
+
+    /// <summary>最近一次巡检失败原因。</summary>
+    public string? HealthError { get; set; }
+
+    /// <summary>开启后：上游连续失败达到阈值时自动停用该节点（摘除）；关闭时只告警不动状态。</summary>
+    public bool AutoRemoveOnFailure { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public ICollection<IpEntryProtocol> Protocols { get; set; } = new List<IpEntryProtocol>();

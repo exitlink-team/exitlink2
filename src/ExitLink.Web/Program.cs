@@ -14,6 +14,7 @@ using ExitLink.Application.Crypto;
 using ExitLink.Application.Data;
 using ExitLink.Application.IpPool;
 using ExitLink.Application.LinkBuilders;
+using ExitLink.Application.Ops;
 using ExitLink.Application.Settings;
 using ExitLink.Application.Setup;
 using ExitLink.Application.Users;
@@ -153,6 +154,9 @@ builder.Services.AddSingleton<RuntimeDashboardStatsService>();
 builder.Services.AddSingleton<XrayGrpcController>();
 builder.Services.AddSingleton<IXrayController>(sp => sp.GetRequiredService<XrayGrpcController>());
 builder.Services.AddScoped<IIpEntryService, IpEntryService>();
+builder.Services.AddScoped<IOpsService, OpsService>();
+builder.Services.AddScoped<SelfCheckService>();
+builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IGatewayConfigService, GatewayConfigService>();
 
@@ -180,6 +184,10 @@ builder.Services.AddHttpClient("panel-releases", client => client.Timeout = Time
 builder.Services.AddSingleton<PanelUpdates>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PanelUpdates>());
 builder.Services.AddHostedService<ReconcileWorker>();
+builder.Services.AddHttpClient("alert-webhook", client => client.Timeout = TimeSpan.FromSeconds(10));
+builder.Services.AddSingleton<IWebhookNotifier, WebhookNotifier>();
+builder.Services.AddHostedService<TrafficDailyWorker>();
+builder.Services.AddHostedService<GuardianWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<XrayTrafficSnapshotProvider>());
 
 // ---------- AuthN / AuthZ ----------
@@ -307,6 +315,7 @@ app.Use(async (http, next) =>
 });
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
 app.UseRateLimiter();
+app.UseWhen(ctx => AdminIpGuard.ShouldGuard(ctx), branch => branch.Use(AdminIpGuard.InvokeAsync));
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();
@@ -316,6 +325,8 @@ app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
 app.MapAuthEndpoints();
+app.MapSubEndpoints();
+app.MapOpsEndpoints();
 app.MapGatewayEndpoints();
 app.MapIpEntryEndpoints();
 

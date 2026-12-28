@@ -41,7 +41,8 @@ public sealed class GlobalProtocolTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var db = await OpenDatabaseAsync(ct);
-        Assert.Single(await db.Database.GetAppliedMigrationsAsync(ct));
+        // v1.2 起会有多个迁移（InitialCreate + OpsCenter），只要求初始迁移在链上且没有待应用的。
+        Assert.Contains(await db.Database.GetAppliedMigrationsAsync(ct), m => m.EndsWith("_InitialCreate"));
         Assert.Empty(await db.Database.GetPendingMigrationsAsync(ct));
         Assert.False(db.Database.HasPendingModelChanges());
         var id = await Entries(db).CreateAsync(new("", 0, "", "", null, OutboundMode.LocalDirect), ct);

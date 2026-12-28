@@ -38,6 +38,17 @@ public class GatewayConfig
 
     public string BootstrapTemplate { get; set; } = "{}";
 
+    // === 运维扩展（v1.2） ===
+
+    /// <summary>告警推送地址（webhook，POST JSON）。空表示不推送，只在面板里看。</summary>
+    public string? AlertWebhookUrl { get; set; }
+
+    /// <summary>面板管理入口 IP 白名单，逗号分隔（支持 CIDR）。空表示不限制。</summary>
+    public string? AdminIpAllowList { get; set; }
+
+    /// <summary>单端口多协议（实验）：VLESS 走 TLS 443，非 VLESS 流量 fallback 到本机 HTTP 代理端口。</summary>
+    public bool SinglePortEnabled { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
