@@ -18,6 +18,9 @@
 #   bash exitlink-deploy.sh --port 5080         # 面板端口（默认 5080，仅 Docker 方案可改）
 #   bash exitlink-deploy.sh --package ./exitlink-linux-x64.tar.gz   # 用本地包（GitHub 下不动时）
 #   bash exitlink-deploy.sh --rebuild-image     # 强制重建 Docker 运行环境镜像
+#   bash exitlink-deploy.sh --self-signed       # 原生安装时不用公网证书（浏览器提示不安全，免开 80 端口）
+#   bash exitlink-deploy.sh --loopback          # 原生安装时只监听本机（走 SSH 转发访问）
+#   bash exitlink-deploy.sh --public=1.2.3.4    # 原生安装时指定公网 IP 签证书
 #
 # 升级就是重跑同一条命令：程序目录会被新版本覆盖，appsettings.json 与数据目录保留。
 set -euo pipefail
@@ -38,6 +41,7 @@ DRY_RUN=0
 CHECK_ONLY=0
 REBUILD_IMAGE=0
 NO_FIREWALL=0
+INSTALL_FLAGS=()
 
 CLEANUP_DIRS=()
 cleanup() {
@@ -71,7 +75,7 @@ run_sh() {
 }
 
 usage() {
-    sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"
     exit 0
 }
 
@@ -83,6 +87,10 @@ while [[ $# -gt 0 ]]; do
         --dry-run) DRY_RUN=1 ;;
         --rebuild-image) REBUILD_IMAGE=1 ;;
         --no-firewall) NO_FIREWALL=1 ;;
+        --self-signed) INSTALL_FLAGS+=(--self-signed) ;;
+        --loopback) INSTALL_FLAGS+=(--loopback) ;;
+        --public) INSTALL_FLAGS+=(--public) ;;
+        --public=*) INSTALL_FLAGS+=(--public=${1#*=}) ;;
         --version) [[ $# -ge 2 ]] || die '--version 后面要跟版本号，例如 --version v1.6.1'; TARGET_VERSION=$2; shift ;;
         --version=*) TARGET_VERSION=${1#*=} ;;
         --port) [[ $# -ge 2 ]] || die '--port 后面要跟端口号'; PORT=$2; shift ;;
@@ -207,15 +215,13 @@ if [[ $MODE == native ]]; then
     ok "已下载 install.sh（$(wc -c < "$installer") 字节）"
 
     say '执行安装（会自动装缺的依赖、建服务、发证书；升级时自动保留数据）'
+    install_args=("${INSTALL_FLAGS[@]}" "$REPO")
+    [[ -n $TARGET_VERSION ]] && install_args+=("$TARGET_VERSION")
     if [[ $DRY_RUN -eq 1 ]]; then
-        printf '    $ bash %s %s%s\n' "$installer" "$REPO" "${TARGET_VERSION:+ $TARGET_VERSION}"
+        printf '    $ bash %s %s\n' "$installer" "${install_args[*]}"
     else
         # install.sh 自己会处理锁、备份、健康检查与回滚
-        if [[ -n $TARGET_VERSION ]]; then
-            bash "$installer" "$REPO" "$TARGET_VERSION"
-        else
-            bash "$installer" "$REPO"
-        fi
+        bash "$installer" "${install_args[@]}"
     fi
 
     say '完成'
@@ -227,6 +233,9 @@ if [[ $MODE == native ]]; then
 fi
 
 # ---------------- Docker 方案 ----------------
+if [[ ${#INSTALL_FLAGS[@]} -gt 0 ]]; then
+    warn "Docker 方案的面板固定是 http://IP:$PORT，--self-signed / --loopback 这类原生安装参数在这里用不上，已忽略。"
+fi
 docker_ready() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
 
 write_docker_unit() {
