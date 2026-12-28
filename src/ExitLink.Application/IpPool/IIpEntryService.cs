@@ -30,7 +30,11 @@ public record IpEntryListItem(
     IReadOnlyList<ProtocolCode> Protocols,
     OutboundMode OutboundMode,
     string OutboundEndpoint = "",
-    string? CountryCode = null);
+    string? CountryCode = null,
+    DateTime? LastProbeAt = null,
+    bool? LastProbeOk = null,
+    int? LastProbeLatencyMs = null,
+    string? LastProbeError = null);
 
 public record IpEntryCreateInput(
     string Address,

@@ -2462,3 +2462,128 @@ body {
   color: var(--sk-muted);
   background: #fff;
 }
+
+/* ---- 节点检测（v1.7）：可用 / 延迟列 + 行内检测按钮 ---- */
+.ip-pool-selection-toolbar.mud-paper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ip-pool-probe-all {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.ip-pool-probe-all-hint {
+  color: #94a3b8;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.ip-pool-probe-all-btn.mud-button-root {
+  border-radius: 999px;
+  padding: 0 14px;
+  border-color: #c7d2fe;
+  text-transform: none;
+  font-weight: 600;
+}
+
+.ip-pool-probe-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ip-pool-probe-chip.is-ok {
+  background: #e8f7ee;
+  color: #1a7f43;
+}
+
+.ip-pool-probe-chip.is-bad {
+  background: #fdecec;
+  color: #c53030;
+}
+
+.ip-pool-probe-chip.is-probing {
+  background: #eef1ff;
+  color: #4b56d2;
+}
+
+.ip-pool-probe-chip.is-idle {
+  background: #eef1f5;
+  color: #7b8494;
+  font-weight: 500;
+}
+
+.ip-pool-probe-spinner {
+  width: 11px;
+  height: 11px;
+  border: 2px solid #cfcbf4;
+  border-top-color: #4b56d2;
+  border-radius: 50%;
+  animation: ip-pool-probe-spin 0.8s linear infinite;
+}
+
+@keyframes ip-pool-probe-spin {
+  to { transform: rotate(360deg); }
+}
+
+.ip-pool-probe-ms {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: 0.8125rem;
+}
+
+.ip-pool-probe-ms.is-fast { color: #12805c; }
+.ip-pool-probe-ms.is-mid { color: #b7791f; }
+.ip-pool-probe-ms.is-slow { color: #d9480f; }
+.ip-pool-probe-ms.is-bad { color: #c53030; }
+.ip-pool-probe-ms.is-idle { color: #94a3b8; font-weight: 500; }
+
+.ip-pool-probe-btn.mud-button-root {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  margin-right: 4px;
+  border-radius: 999px;
+  border-color: #cfc7ec;
+  background: #f7f5ff;
+  text-transform: none;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.ip-pool-probe-btn.mud-button-root .mud-button-label {
+  font-size: 0.75rem;
+}
+
+.ip-pool-probe-btn.mud-button-root .mud-icon-root {
+  font-size: 15px;
+  width: 15px;
+  height: 15px;
+}
+
+.ip-pool-probe-btn.is-probing.mud-button-root .mud-icon-root {
+  animation: ip-pool-probe-spin 0.9s linear infinite;
+}
+
+a.ip-pool-probe-ms {
+  text-decoration: none;
+  border-bottom: 1px dashed currentColor;
+}
+
+a.ip-pool-probe-ms:hover {
+  border-bottom-style: solid;
+}

@@ -228,8 +228,13 @@
 
     private int _pageCount => Math.Max(1, (int)Math.Ceiling((_page?.Total ?? 0) / (double)_pageSize));
 
+    /// <summary>从别处跳过来时带 ?entryId=，进来就按这个节点筛好。</summary>
+    [Microsoft.AspNetCore.Components.SupplyParameterFromQuery(Name = "entryId")]
+    public long? EntryIdFromQuery { get; set; }
+
     protected override async Task OnInitializedAsync()
     {
+        if (EntryIdFromQuery is { } preset) _entryId = preset;
         _entries = await Logs.GetEntryOptionsAsync(CancellationToken.None);
         _timer = new Timer(_ => _ = InvokeAsync(async () =>
         {

@@ -19,6 +19,7 @@ internal sealed class GuardianWorker(
     IServiceScopeFactory scopes,
     IDbContextFactory<AppDbContext> dbf,
     IWebhookNotifier notifier,
+    NodeProbeService prober,
     IConfiguration cfg,
     IServiceProvider services,
     ILogger<GuardianWorker> log) : BackgroundService
@@ -141,8 +142,16 @@ internal sealed class GuardianWorker(
             // ---- 上游健康巡检（本机直出没有上游，跳过；巡检开关关掉时整段跳过）----
             if (patrolEnabled && entry.OutboundMode != OutboundMode.LocalDirect && entry.Status == EntryStatus.Enabled)
             {
-                var (ok, error) = await UpstreamProbe.Socks5Async(entry.Address, entry.Port, entry.SocksUser, entry.SocksPass, ct);
+                // 巡检走的是同一条检测逻辑（握手 + 认证 + CONNECT 出网），
+                // 所以列表页的「可用 / 延迟」和巡检结论永远一致。
+                var probe = await prober.ProbeAsync(entry, ct);
+                var ok = probe.Ok;
+                var error = probe.Error;
                 entry.LastHealthAt = now;
+                entry.LastProbeAt = now;
+                entry.LastProbeOk = ok;
+                entry.LastProbeLatencyMs = ok ? probe.LatencyMs : null;
+                entry.LastProbeError = ok ? null : error;
                 changed = true;
 
                 if (ok)

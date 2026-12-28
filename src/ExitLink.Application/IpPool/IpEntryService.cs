@@ -645,5 +645,9 @@ public sealed class IpEntryService(
         e.Protocols.Where(p => p.Protocol is { Enabled: true }).Select(p => p.Protocol!.Code).ToList(),
         e.OutboundMode,
         OutboundEndpoint: BuildOutboundEndpoint(e),
-        CountryCode: CountryFor(e, directCountry));
+        CountryCode: CountryFor(e, directCountry),
+        LastProbeAt: e.LastProbeAt,
+        LastProbeOk: e.LastProbeOk,
+        LastProbeLatencyMs: e.LastProbeLatencyMs,
+        LastProbeError: e.LastProbeError);
 }

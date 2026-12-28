@@ -242,6 +242,18 @@ namespace ExitLink.Application.Migrations
                     b.Property<DateTime?>("LastHealthAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("LastProbeAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastProbeError")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("LastProbeLatencyMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool?>("LastProbeOk")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("OutboundMode")
                         .HasColumnType("INTEGER");
 

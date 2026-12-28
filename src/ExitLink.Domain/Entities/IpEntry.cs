@@ -51,6 +51,20 @@ public class IpEntry
 
     /// <summary>开启后：上游连续失败达到阈值时自动停用该节点（摘除）；关闭时只告警不动状态。</summary>
     public bool AutoRemoveOnFailure { get; set; }
+
+    // === 节点检测（v1.7） ===
+
+    /// <summary>最近一次「检测」时间（UTC）。手动点检测、全部检测、后台巡检都会刷新。</summary>
+    public DateTime? LastProbeAt { get; set; }
+
+    /// <summary>最近一次检测结果：true 可用、false 不可用、null 从未检测。</summary>
+    public bool? LastProbeOk { get; set; }
+
+    /// <summary>最近一次检测的端到端耗时（毫秒，TCP 建连 + 握手/认证 + 出网目标连通）。</summary>
+    public int? LastProbeLatencyMs { get; set; }
+
+    /// <summary>最近一次检测失败原因（成功时清空）。</summary>
+    public string? LastProbeError { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public ICollection<IpEntryProtocol> Protocols { get; set; } = new List<IpEntryProtocol>();

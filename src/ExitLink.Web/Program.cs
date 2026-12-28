@@ -132,6 +132,7 @@ builder.Services.AddSingleton<EntryChangeChannel>();
 builder.Services.AddSingleton<IPasswordHasher<SystemUser>, PasswordHasher<SystemUser>>();
 builder.Services.AddSingleton<IPasswordHasherService, PasswordHasherService>();
 builder.Services.AddSingleton<IOnlineSnapshotService, OnlineSnapshotService>();
+builder.Services.AddSingleton<NodeProbeService>();
 builder.Services.AddSingleton<TrafficHistory>();
 builder.Services.AddSingleton<MonitoringService>();
 builder.Services.AddSingleton<XrayTrafficSnapshotProvider>();

@@ -3,6 +3,7 @@
 @implements IAsyncDisposable
 @inject IIpEntryService Service
 @inject IOnlineSnapshotService OnlineSnapshots
+@inject NodeProbeService Probes
 @inject NavigationManager Nav
 @inject IDialogService Dialog
 @inject ISnackbar Snackbar
@@ -85,6 +86,14 @@
                 删除选中<span class="ip-pool-selected-count" data-ip-pool-selected-count="true"></span>
             </MudButton>
         </div>
+        <div class="ip-pool-probe-all">
+            <MudText Typo="Typo.caption" Class="ip-pool-probe-all-hint">巡检每 10 分钟自动跑一次</MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                       StartIcon="@Icons.Material.Filled.NetworkCheck" Class="ip-pool-probe-all-btn"
+                       Disabled="@_probingAll" OnClick="OnProbeAll">
+                @(_probingAll ? _probeAllText : "全部检测")
+            </MudButton>
+        </div>
     </MudPaper>
 
     <MudTable T="IpEntryListItem" ServerData="LoadPageAsync" @ref="_table" Class="app-table ip-pool-table" Dense="true" Hover="true"
@@ -96,13 +105,15 @@
                 <input class="ip-pool-selection-checkbox" type="checkbox" aria-label="选择当前页" data-ip-pool-select-all="true" />
             </MudTh>
             <MudTh Style="width:72px">ID</MudTh>
-            <MudTh Style="width:240px">出口节点</MudTh>
-            <MudTh Style="width:112px">国家</MudTh>
-            <MudTh Style="width:244px">协议</MudTh>
-            <MudTh Style="width:92px">状态</MudTh>
-            <MudTh Style="width:120px">在线</MudTh>
-            <MudTh Style="width:132px">创建日期</MudTh>
-            <MudTh Style="width:174px">操作</MudTh>
+            <MudTh Style="width:214px">出口节点</MudTh>
+            <MudTh Style="width:104px">国家</MudTh>
+            <MudTh Style="width:302px">协议</MudTh>
+            <MudTh Style="width:88px">状态</MudTh>
+            <MudTh Style="width:84px">在线</MudTh>
+            <MudTh Style="width:104px">可用</MudTh>
+            <MudTh Style="width:92px">延迟</MudTh>
+            <MudTh Style="width:128px">创建日期</MudTh>
+            <MudTh Style="width:236px">操作</MudTh>
         </HeaderContent>
         <RowTemplate>
             <MudTd DataLabel="选择">
@@ -159,11 +170,58 @@
                     </MudChip>
                 </MudTooltip>
             </MudTd>
+            <MudTd DataLabel="可用">
+                <MudTooltip Text="@ProbeTip(context)">
+                    @if (_probing.Contains(context.Id))
+                    {
+                        <span class="ip-pool-probe-chip is-probing"><span class="ip-pool-probe-spinner"></span>检测中</span>
+                    }
+                    else if (context.LastProbeOk is null)
+                    {
+                        <span class="ip-pool-probe-chip is-idle">— 未检测</span>
+                    }
+                    else if (context.LastProbeOk == true)
+                    {
+                        <span class="ip-pool-probe-chip is-ok">✓ 可用</span>
+                    }
+                    else
+                    {
+                        <span class="ip-pool-probe-chip is-bad">✕ 不可用</span>
+                    }
+                </MudTooltip>
+            </MudTd>
+            <MudTd DataLabel="延迟">
+                @if (_probing.Contains(context.Id))
+                {
+                    <span class="ip-pool-probe-ms is-idle">检测中…</span>
+                }
+                else if (context.LastProbeOk == false)
+                {
+                    <span class="ip-pool-probe-ms is-bad">超时</span>
+                }
+                else if (context.LastProbeLatencyMs is { } latency)
+                {
+                    <MudTooltip Text="点这里看这个节点的代理日志">
+                        <a class="ip-pool-probe-ms @LatencyClass(latency)" href="@($"ops/proxy-logs?entryId={context.Id}")">@latency ms</a>
+                    </MudTooltip>
+                }
+                else
+                {
+                    <span class="ip-pool-probe-ms is-idle">—</span>
+                }
+            </MudTd>
             <MudTd DataLabel="创建日期">
                 <span class="ip-pool-date-cell">@context.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</span>
             </MudTd>
             <MudTd DataLabel="操作">
                 <div class="ip-pool-row-actions">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                               Class="@($"ip-pool-probe-btn{(_probing.Contains(context.Id) ? " is-probing" : string.Empty)}")"
+                               StartIcon="@(_probing.Contains(context.Id) ? Icons.Material.Filled.Sync : Icons.Material.Filled.NetworkCheck)"
+                               Disabled="@_probing.Contains(context.Id)"
+                               OnClick="() => OnProbe(context.Id)">
+                        @(_probing.Contains(context.Id) ? "检测中" : "检测")
+                    </MudButton>
                     <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" title="编辑"
                                    Disabled="@(!CanModify(context))"
                                    OnClick="() => OnEdit(context.Id)" />
@@ -210,6 +268,11 @@
     private int? _minOnlineIpCount;
     private bool _filtersRestored;
     private int _rowsPerPage = 20;
+    private readonly HashSet<long> _probing = new();
+    private bool _probingAll;
+    private int _probeAllDone;
+    private int _probeAllTotal;
+    private string _probeAllText => _probeAllTotal == 0 ? "检测中…" : $"检测中 {_probeAllDone}/{_probeAllTotal}";
     private PeriodicTimer? _refreshTimer;
     private CancellationTokenSource? _refreshCts;
 
@@ -240,6 +303,83 @@
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    private async Task OnProbe(long id)
+    {
+        if (!_probing.Add(id)) return;
+        StateHasChanged();
+        try
+        {
+            var result = await Probes.ProbeAsync(id, CancellationToken.None);
+            if (result is null)
+                Snackbar.Add("这个节点已经不存在了，刷新一下列表", Severity.Warning);
+            else if (!result.Ok)
+                Snackbar.Add($"节点 {id} 不可用：{result.Error ?? "连不上"}", Severity.Warning);
+            else
+                Snackbar.Add($"节点 {id} 可用，端到端 {result.LatencyMs} ms", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"检测出错：{ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _probing.Remove(id);
+            StateHasChanged();
+        }
+
+        await ReloadTableAsync();
+    }
+
+    private async Task OnProbeAll()
+    {
+        if (_probingAll) return;
+        _probingAll = true;
+        _probeAllDone = 0;
+        _probeAllTotal = 0;
+        StateHasChanged();
+        try
+        {
+            var progress = new Progress<(int Done, int Total)>(p => InvokeAsync(() =>
+            {
+                _probeAllDone = p.Done;
+                _probeAllTotal = p.Total;
+                StateHasChanged();
+            }));
+
+            var (ok, fail) = await Probes.ProbeAllAsync(progress, CancellationToken.None);
+            Snackbar.Add(fail == 0 ? $"全部可用：{ok} 个节点" : $"检测完成：{ok} 个可用、{fail} 个不可用",
+                fail == 0 ? Severity.Success : Severity.Warning);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"批量检测出错：{ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _probingAll = false;
+            StateHasChanged();
+        }
+
+        await ReloadTableAsync();
+    }
+
+    private async Task ReloadTableAsync()
+    {
+        if (_table is not null) await _table.ReloadServerData();
+    }
+
+    private static string LatencyClass(int ms)
+        => ms < 100 ? "is-fast" : ms <= 300 ? "is-mid" : "is-slow";
+
+    private static string ProbeTip(IpEntryListItem e)
+    {
+        if (e.LastProbeAt is not { } at) return "还没检测过，点「检测」跑一次";
+        var when = at.ToLocalTime().ToString("MM-dd HH:mm:ss");
+        return e.LastProbeOk == true
+            ? $"上次检测 {when}｜端到端 {e.LastProbeLatencyMs ?? 0} ms"
+            : $"上次检测 {when}｜{e.LastProbeError ?? "不可用"}";
     }
 
     public ValueTask DisposeAsync()
