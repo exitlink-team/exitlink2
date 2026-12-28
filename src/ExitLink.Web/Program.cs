@@ -266,6 +266,30 @@ using (var scope = app.Services.CreateScope())
 
         await db.Database.MigrateAsync();
         var initialized = await scope.ServiceProvider.GetRequiredService<SeedRunner>().RunAsync();
+
+        // v1.5 之前建的库：ALTER TABLE 补出来的列全是 CLR 默认值（开关 false、保留 0 天、级别空），
+        // 看起来像「代理日志怎么都不出」，这里补一次默认值。
+        if (initialized)
+        {
+            var gateway = await db.GatewayConfigs.FirstOrDefaultAsync();
+            if (gateway is not null)
+            {
+                var legacy = gateway.ProxyLogRetentionDays < 1 && string.IsNullOrWhiteSpace(gateway.ProxyLogLevel);
+                var changed = false;
+                if (gateway.ProxyLogRetentionDays < 1) { gateway.ProxyLogRetentionDays = 7; changed = true; }
+                if (string.IsNullOrWhiteSpace(gateway.ProxyLogLevel)) { gateway.ProxyLogLevel = "info"; changed = true; }
+                if (gateway.ProxyProbeMinutes <= 0) { gateway.ProxyProbeMinutes = 10; changed = true; }
+                // 三个都是默认值说明从来没配过，直接按默认开启采集，省得用户以为日志坏了。
+                if (legacy && !gateway.ProxyLogEnabled) { gateway.ProxyLogEnabled = true; changed = true; }
+                if (changed)
+                {
+                    await db.SaveChangesAsync();
+                    app.Logger.LogInformation("代理日志配置已补默认值：{Enabled} / {Level} / 保留 {Days} 天",
+                        gateway.ProxyLogEnabled, gateway.ProxyLogLevel, gateway.ProxyLogRetentionDays);
+                }
+            }
+        }
+
         setup.Prepare(dataDirectory, initialized, app.Logger);
         if (!initialized)
         {

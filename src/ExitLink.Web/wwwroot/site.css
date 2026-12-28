@@ -1948,6 +1948,20 @@ body {
   margin-bottom: 12px;
 }
 
+/* 采集关闭时的那条提示：左边说明、右边一键开启按钮，窄屏自动换行 */
+.plog-enable-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.plog-enable-row .mud-button-root {
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
 .plog-status .mud-chip {
   border-radius: 999px;
 }

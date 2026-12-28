@@ -7,6 +7,7 @@
 @using Microsoft.EntityFrameworkCore
 @using Microsoft.Extensions.Options
 @inject IProxyLogService Logs
+@inject ExitLink.Application.Ops.IOpsService Ops
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IOptions<XrayOptions> XrayOpts
 @inject IWebHostEnvironment Env
@@ -28,7 +29,7 @@
     <div class="plog-head-actions">
         <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="LoadAsync" StartIcon="@Icons.Material.Filled.Refresh">刷新</MudButton>
         <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="ExportAsync" StartIcon="@Icons.Material.Filled.FileDownload">导出 CSV</MudButton>
-        <MudSwitch T="bool" @bind-Value="_auto" Color="Color.Primary" Label="自动刷新（5s）" Class="plog-auto" />
+        <MudSwitch T="bool" Value="_auto" ValueChanged="OnAutoChanged" Color="Color.Primary" Label="自动刷新（5s）" Class="plog-auto" />
     </div>
 </div>
 
@@ -43,6 +44,19 @@
     <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">access @SizeText(_accessBytes)@( _accessWrite is { } aw ? $" · {aw.Add(PanelOffset):HH:mm:ss}" : "")</MudChip>
     <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">error @SizeText(_errorBytes)@( _errorWrite is { } ew ? $" · {ew.Add(PanelOffset):HH:mm:ss}" : "")</MudChip>
 </div>
+
+@if (_status is { Enabled: false })
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3 plog-alert">
+        <div class="plog-enable-row">
+            <span>采集现在是关闭的：Xray 不会写 access 日志，所以这里永远是空的。点右边开关即可开启（会重启一次 Xray，连接短暂中断）。</span>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_enabling"
+                       OnClick="EnableCollectionAsync" StartIcon="@Icons.Material.Filled.PlayArrow">
+                @(_enabling ? "正在开启…" : "立即开启采集")
+            </MudButton>
+        </div>
+    </MudAlert>
+}
 
 @if (_status is { Enabled: true } && _accessBytes == 0)
 {
@@ -219,6 +233,7 @@
     private int _pageNo = 1;
     private int _pageSize = 50;
     private bool _auto;
+    private bool _enabling;
     private bool _loading = true;
     private long _accessBytes;
     private long _errorBytes;
@@ -241,6 +256,57 @@
             if (_auto && !_loading) await LoadAsync();
         }), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         await LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            // 「自动刷新」是浏览器侧的偏好，记在 localStorage 里，去别的页面再回来不会自己关掉。
+            var saved = await JS.InvokeAsync<string?>("localStorage.getItem", "exitlink.plog.auto");
+            if (saved == "1" && !_auto)
+            {
+                _auto = true;
+                StateHasChanged();
+            }
+        }
+        catch
+        {
+            // 浏览器禁用 localStorage 就当没记住，不影响查询
+        }
+    }
+
+    private async Task OnAutoChanged(bool value)
+    {
+        _auto = value;
+        try { await JS.InvokeVoidAsync("localStorage.setItem", "exitlink.plog.auto", value ? "1" : "0"); }
+        catch { }
+    }
+
+    /// <summary>采集关着的时候一键打开：写配置 + 重启 Xray，让 access 日志立刻开始写。</summary>
+    private async Task EnableCollectionAsync()
+    {
+        if (_enabling) return;
+        _enabling = true;
+        StateHasChanged();
+        try
+        {
+            var days = _status?.RetentionDays is > 0 ? _status.RetentionDays : 7;
+            var level = string.IsNullOrWhiteSpace(_status?.LogLevel) ? "info" : _status!.LogLevel;
+            await Ops.SetProxyLogAsync(true, level, days, _status?.ProbeMinutes ?? 10, CancellationToken.None);
+            await LoadAsync();
+            Snackbar.Add("采集已开启，Xray 已按新配置重启；下一次有请求就会出现日志", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"开启失败：{ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _enabling = false;
+            StateHasChanged();
+        }
     }
 
     private async Task LoadAsync()

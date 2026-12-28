@@ -129,21 +129,22 @@
                 </MudText>
                 <MudGrid Spacing="2">
                     <MudItem xs="12" md="3">
-                        <MudSwitch @bind-Value="_proxyLogEnabled" Color="Color.Primary" Label="开启采集" />
+                        <MudSwitch T="bool" Value="_proxyLogEnabled" ValueChanged="OnProxyLogEnabledChanged"
+                                   Color="Color.Primary" Label="开启采集" />
                     </MudItem>
                     <MudItem xs="12" md="3">
-                        <MudNumericField @bind-Value="_proxyLogDays" T="int" Label="日志保留天数" Variant="Variant.Outlined"
+                        <MudNumericField @bind-Value="_proxyLogDays" @bind-Value:after="SaveProxyLogQuietAsync" T="int" Label="日志保留天数" Variant="Variant.Outlined"
                                          Min="1" Max="30" HelperText="默认 7 天，过期自动删除" />
                     </MudItem>
                     <MudItem xs="12" md="3">
-                        <MudSelect @bind-Value="_proxyLogLevel" T="string" Label="Xray 日志级别" Variant="Variant.Outlined"
-                                   HelperText="debug 更细但量大，改完需重启 Xray">
+                        <MudSelect @bind-Value="_proxyLogLevel" @bind-Value:after="SaveProxyLogQuietAsync" T="string" Label="Xray 日志级别" Variant="Variant.Outlined"
+                                   HelperText="改开关或级别会自动重启一次 Xray">
                             <MudSelectItem T="string" Value="@("info")">info（推荐）</MudSelectItem>
                             <MudSelectItem T="string" Value="@("debug")">debug（排查期临时开）</MudSelectItem>
                         </MudSelect>
                     </MudItem>
                     <MudItem xs="12" md="3">
-                        <MudNumericField @bind-Value="_proxyProbeMinutes" T="int" Label="主动探测间隔（分钟）" Variant="Variant.Outlined"
+                        <MudNumericField @bind-Value="_proxyProbeMinutes" @bind-Value:after="SaveProxyLogQuietAsync" T="int" Label="主动探测间隔（分钟）" Variant="Variant.Outlined"
                                          Min="0" Max="240" HelperText="0=不探测；每轮做 TCP / TLS 握手计时" />
                     </MudItem>
                     <MudItem xs="12">
@@ -628,6 +629,39 @@
             _alertDays, _alertQuotaPct, _graceDays,
             _proxyLogEnabled, _proxyLogDays, _proxyLogLevel, _proxyProbeMinutes, _patrolEnabled), CancellationToken.None);
         Snackbar.Add("运维设置已保存" + (_singlePort ? "，单端口配置在重启面板后生效" : string.Empty), Severity.Success);
+    }
+
+    /// <summary>
+    /// 代理日志开关：点了就立刻落库（不再依赖底部保存按钮），
+    /// 开关或级别变化会让服务端重建 Xray 配置并重启一次，access 日志马上开始写。
+    /// </summary>
+    private async Task OnProxyLogEnabledChanged(bool value)
+    {
+        _proxyLogEnabled = value;
+        try
+        {
+            await Ops.SetProxyLogAsync(value, _proxyLogLevel, _proxyLogDays, _proxyProbeMinutes, CancellationToken.None);
+            Snackbar.Add(value ? "代理日志已开启，Xray 已按新配置重启" : "代理日志已关闭", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _proxyLogEnabled = !value;
+            Snackbar.Add($"代理日志设置失败：{ex.Message}", Severity.Error);
+        }
+    }
+
+    /// <summary>保留天数 / 级别 / 探测间隔的即时保存（不重启 Xray 的就静默存）。</summary>
+    private async Task SaveProxyLogQuietAsync()
+    {
+        try
+        {
+            await Ops.SetProxyLogAsync(_proxyLogEnabled, _proxyLogLevel, _proxyLogDays, _proxyProbeMinutes, CancellationToken.None);
+            Snackbar.Add("代理日志设置已保存", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"代理日志设置失败：{ex.Message}", Severity.Error);
+        }
     }
 
     private async Task BatchAsync(bool setExpiry = false, bool setQuota = false, bool setAutoRemove = false,

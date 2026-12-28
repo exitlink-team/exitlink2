@@ -138,6 +138,12 @@ public interface IOpsService
     /// <summary>按时间倒序取审计记录；keyword 会在动作、对象名、详情里模糊匹配。</summary>
     Task<IReadOnlyList<AuditEntry>> ListAuditAsync(int take, string? keyword, CancellationToken ct);
     Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct);
+
+    /// <summary>
+    /// 单独改代理日志的开关 / 级别 / 保留天数 / 探测间隔。
+    /// 日志配置写在 Xray 启动配置里，开了或改了级别必须重建配置并重启 Xray 才会写 access 文件。
+    /// </summary>
+    Task SetProxyLogAsync(bool enabled, string level, int retentionDays, int probeMinutes, CancellationToken ct);
     Task BatchUpdateAsync(EntryOpsBatch batch, CancellationToken ct);
     Task<string> ExportCsvAsync(CancellationToken ct);
     Task<CsvImportResult> ImportCsvAsync(string csv, CancellationToken ct);
@@ -500,6 +506,32 @@ public sealed class OpsService(
         await db.SaveChangesAsync(ct);
         await RecordAuditAsync(Actor, "gateway.save", "gateway", null, "运维设置",
             $"上游巡检 {(g.PatrolEnabled ? "开" : "关")}；告警通道 {(string.IsNullOrWhiteSpace(settings.AlertWebhookUrl) ? "关" : "开")}；提前 {g.AlertExpiryDays} 天提醒；配额 {g.AlertQuotaPercent}% 提醒；到期宽限 {g.ExpireGraceDays} 天；代理日志 {(g.ProxyLogEnabled ? $"开（{g.ProxyLogLevel}，留 {g.ProxyLogRetentionDays} 天，探测 {g.ProxyProbeMinutes} 分钟）" : "关")}", ct);
+    }
+
+    public async Task SetProxyLogAsync(bool enabled, string level, int retentionDays, int probeMinutes, CancellationToken ct)
+    {
+        var g = await db.GatewayConfigs.FirstAsync(ct);
+        var normalizedLevel = string.Equals(level, "debug", StringComparison.OrdinalIgnoreCase) ? "debug" : "info";
+        var days = Math.Clamp(retentionDays, 1, 30);
+        var probe = Math.Clamp(probeMinutes, 0, 240);
+
+        // 只有开关或级别变了才值得断一次 Xray；改保留天数/探测间隔不碰进程。
+        var restartNeeded = g.ProxyLogEnabled != enabled || !string.Equals(g.ProxyLogLevel, normalizedLevel, StringComparison.OrdinalIgnoreCase);
+
+        g.ProxyLogEnabled = enabled;
+        g.ProxyLogLevel = normalizedLevel;
+        g.ProxyLogRetentionDays = days;
+        g.ProxyProbeMinutes = probe;
+        g.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        await RecordAuditAsync(Actor, "gateway.proxy-log", "gateway", null, "代理日志",
+            enabled ? $"开（{normalizedLevel}，留 {days} 天，探测 {probe} 分钟）" : $"关（留 {days} 天）", ct);
+
+        if (restartNeeded)
+        {
+            // 重建启动配置：开启后 Xray 才会写 xray-access.log / xray-error.log。
+            await configManager.ApplyAsync(db, ct);
+        }
     }
 
     public async Task<ResetPasswordResult> ResetPasswordsAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
