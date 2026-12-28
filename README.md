@@ -6,7 +6,29 @@ ExitLink 是一个单管理员的 Xray 面板。添加 SOCKS5 上游或选择本
 
 ## 安装
 
-适用于使用 glibc 和 systemd 的 Linux x86_64 / ARM64，例如 Debian 12、Ubuntu 22.04 及更新版本。发布包已包含 .NET 运行时和 Xray，不需要另外安装 .NET。安装脚本会先检查运行环境：缺少 curl、CA 证书、OpenSSL、libstdc++ 等组件时，用 apt、dnf/yum 或 zypper 自动安装；glibc 过旧的系统（如 CentOS 7）会在切换版本前报错退出，不影响正在运行的版本。请从可信来源获取并检查 `install.sh`、发布包和校验文件。
+### 一键部署脚本（会自己判断系统怎么装）
+
+不想逐条敲命令，直接跑部署脚本。它会先摸清这台机器的情况，再选一条路装下去：
+
+| 机器情况 | 脚本走的路 | 结果 |
+|---|---|---|
+| Debian 12 / Ubuntu 22.04+ / AlmaLinux 9 等，glibc ≥ 2.34 且有 systemd | 原生 systemd 安装（调用 `install.sh`） | 程序 `/opt/exitlink`，数据 `/opt/exitlink/data`，面板 `https://IP:5080` |
+| CentOS 7 / 8、Rocky 8、AlmaLinux 8、Ubuntu 20.04 等，glibc < 2.34 | Docker 方案：不升级系统，用一个 Debian 12 运行环境跑程序 | 程序 `/root/exitlink-app`，数据 `/opt/exitlink/data`，面板 `http://IP:5080` |
+
+```bash
+# 下载并运行（root）
+curl -fsSL https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-deploy.sh -o /root/exitlink-deploy.sh
+sudo bash /root/exitlink-deploy.sh --check    # 只看它会走哪条路，不动手
+sudo bash /root/exitlink-deploy.sh            # 真正安装 / 升级
+```
+
+常用参数：`--version v1.6.1` 指定版本，`--docker` / `--native` 强制路线，`--port 5080` 改 Docker 方案的面板端口，`--package ./exitlink-linux-x64.tar.gz` 用本地包（GitHub 下不动时），`--dry-run` 只打印步骤，`--rebuild-image` 重建 Docker 运行环境。
+
+升级就是重跑同一条命令：程序目录被新版本覆盖，`appsettings.json` 与数据目录自动保留。Docker 方案里脚本还会把老部署放在程序目录下的 `data/exitlink.db` 搬到 `/opt/exitlink/data`，避免升级连带清库。
+
+### 原生安装（手动）
+
+适用于原生安装的 Linux x86_64 / ARM64，例如 Debian 12、Ubuntu 22.04 及更新版本。发布包已包含 .NET 运行时和 Xray，不需要另外安装 .NET。安装脚本会先检查运行环境：缺少 curl、CA 证书、OpenSSL、libstdc++ 等组件时，用 apt、dnf/yum 或 zypper 自动安装；glibc 过旧的系统（如 CentOS 7）会在切换版本前报错退出，不影响正在运行的版本。请从可信来源获取并检查 `install.sh`、发布包和校验文件。
 
 ```bash
 # 从 GitHub Release 安装，替换 OWNER/REPO。末尾可加版本号（如 v1.0.0），省略则安装最新正式版
