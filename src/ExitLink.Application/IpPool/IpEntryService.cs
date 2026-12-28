@@ -168,6 +168,9 @@ public sealed class IpEntryService(
 
     public async Task<long> CreateAsync(IpEntryCreateInput input, CancellationToken ct)
     {
+        // 面板不再对外提供「本机直出（freedom）」：节点必须落到自己的上游 SOCKS5。
+        if (input.OutboundMode == OutboundMode.LocalDirect)
+            throw new InvalidOperationException("已不支持新建「本机直出」节点，请填写上游 SOCKS5 地址、端口和账号");
         var protocolIds = await db.Protocols.Select(p => p.Id).ToListAsync(ct);
         var entry = NewEntry(input, protocolIds);
         await SocksUserNames.EnsureAvailableAsync(db, entry.Id, XrayInboundUsers.SocksAccount(entry).User, ct);

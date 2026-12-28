@@ -20,7 +20,6 @@ public sealed class SetupRequest
     public string? PrivateKey { get; init; }
     public string? Target { get; init; }
     public string? ServerNames { get; init; }
-    public bool CreateDirect { get; init; }
 }
 
 public sealed class SetupValidationException(int step, string message) : Exception(message)

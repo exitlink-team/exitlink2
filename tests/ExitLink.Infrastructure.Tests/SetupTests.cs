@@ -72,13 +72,14 @@ public sealed class SetupTests
         {
             Assert.False(ready.IsCompleted);
             Assert.NotNull(context.Database.CurrentTransaction);
-            Assert.Equal(5, await context.IpEntryProtocols.CountAsync(token));
+            // 向导不再建节点，快照阶段不该有任何节点协议关联。
+            Assert.Equal(0, await context.IpEntryProtocols.CountAsync(token));
             return "test";
         });
         var request = new SetupRequest
         {
             Username = " root ", Password = Password, ConfirmPassword = Password,
-            PublicHost = "2001:db8::1", VlessEnabled = true, VlessPort = 8443, CreateDirect = true,
+            PublicHost = "2001:db8::1", VlessEnabled = true, VlessPort = 8443,
             Target = "www.example.org:443", ServerNames = "www.example.org, example.org"
         };
         var admin = await service.FinishAsync(request, 5080, ct);
@@ -95,9 +96,8 @@ public sealed class SetupTests
         Assert.Matches("^[0-9a-f]{16}$", gateway.RealityShortIds);
         Assert.DoesNotContain(gateway.RealityPrivateKey, gateway.BootstrapTemplate);
         Assert.Equal(8443, (await db.Protocols.SingleAsync(p => p.Enabled, ct)).InboundPort);
-        var entry = await db.IpEntries.SingleAsync(ct);
-        Assert.Equal(OutboundMode.LocalDirect, entry.OutboundMode);
-        Assert.NotEmpty(entry.InboundPassword);
+        // 向导不再顺手建「本机直出」节点，避免客户照着自己搭一套。
+        Assert.Empty(await db.IpEntries.ToListAsync(ct));
         await Assert.ThrowsAsync<SetupValidationException>(() => service.FinishAsync(request, 5080, ct));
         Assert.Equal(1, await db.Users.CountAsync(ct));
     }
@@ -111,7 +111,7 @@ public sealed class SetupTests
         var request = new SetupRequest
         {
             Username = "admin", Password = Password, ConfirmPassword = Password,
-            PublicHost = "proxy.example.org", SocksEnabled = true, SocksPort = 6001, CreateDirect = true
+            PublicHost = "proxy.example.org", SocksEnabled = true, SocksPort = 6001
         };
         var broken = Service(db, state, (_, _) => throw new IOException("test"));
         await Assert.ThrowsAsync<IOException>(() => broken.FinishAsync(request, 5080, ct));

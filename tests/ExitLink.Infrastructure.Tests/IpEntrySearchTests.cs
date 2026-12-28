@@ -171,7 +171,18 @@ public sealed class IpEntrySearchTests
         var service = database.CreateService();
         var upstream = await service.CreateAsync(new("8.8.8.8", 1080, "demo", "sample", "内部备注"), ct);
         var domain = await service.CreateAsync(new("edge.example.org", 1080, "demo2", "sample", null), ct);
-        var local = await service.CreateAsync(new("", 0, "", "", null, OutboundMode.LocalDirect), ct);
+        // 存量「本机直出」节点：CreateAsync 已拒绝新建，这里直接落库复现老数据。
+        var localEntry = new IpEntry
+        {
+            Uuid = Guid.NewGuid().ToString("N"),
+            OutboundMode = OutboundMode.LocalDirect,
+            InboundPassword = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
+            Protocols = (await db.Protocols.Select(p => p.Id).ToListAsync(ct))
+                .Select(pid => new IpEntryProtocol { ProtocolId = pid }).ToList()
+        };
+        db.IpEntries.Add(localEntry);
+        await db.SaveChangesAsync(ct);
+        var local = localEntry.Id;
 
         static void Check(IpEntryLinkShareInfo share, string name)
         {

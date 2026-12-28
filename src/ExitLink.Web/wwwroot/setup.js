@@ -62,8 +62,7 @@ function review() {
 function requestBody() {
     const body = {
         username: value("username"), password: byId("password").value,
-        confirmPassword: byId("confirmPassword").value, publicHost: value("publicHost"),
-        createDirect: byId("createDirect").checked
+        confirmPassword: byId("confirmPassword").value, publicHost: value("publicHost")
     };
     for (const id of protocols) {
         body[id + "Enabled"] = enabled(id);

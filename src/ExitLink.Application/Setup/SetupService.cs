@@ -56,13 +56,6 @@ public sealed class SetupService(
         db.GatewayConfigs.Add(gateway);
         db.Protocols.AddRange(protocols);
         await db.SaveChangesAsync(ct);
-        if (input.CreateDirect)
-        {
-            var direct = new IpEntryCreateInput("", 0, "", "", "本机直出", OutboundMode.LocalDirect);
-            db.IpEntries.Add(IpEntryService.NewEntry(direct, protocols.Select(p => p.Id).ToArray()));
-            await db.SaveChangesAsync(ct);
-        }
-
         // 写出快照失败则事务回滚，向导保持开放以便重试。快照发布后不再因客户端断开取消提交。
         await writeSnapshot(db, ct);
         await transaction.CommitAsync(CancellationToken.None);

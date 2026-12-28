@@ -45,11 +45,21 @@ public sealed class GlobalProtocolTests
         Assert.Contains(await db.Database.GetAppliedMigrationsAsync(ct), m => m.EndsWith("_InitialCreate"));
         Assert.Empty(await db.Database.GetPendingMigrationsAsync(ct));
         Assert.False(db.Database.HasPendingModelChanges());
-        var id = await Entries(db).CreateAsync(new("", 0, "", "", null, OutboundMode.LocalDirect), ct);
+        var id = await Entries(db).CreateAsync(new("203.0.113.9", 1080, "up1", "uppass", null), ct);
         var uuid = await db.IpEntries.Where(e => e.Id == id).Select(e => e.Uuid).SingleAsync(ct);
         db.IpEntries.Add(new IpEntry { Uuid = uuid });
         var error = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync(ct));
         Assert.Equal(2067, Assert.IsType<SqliteException>(error.InnerException).SqliteExtendedErrorCode);
+    }
+
+    [Fact]
+    public async Task Create_RejectsLocalDirectNode()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = await OpenDatabaseAsync(ct);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Entries(db).CreateAsync(new("", 0, "", "", null, OutboundMode.LocalDirect), ct));
+        Assert.Contains("本机直出", ex.Message);
     }
 
     [Fact]
@@ -61,7 +71,18 @@ public sealed class GlobalProtocolTests
         var dto = await settings.GetAsync(ct);
         await settings.UpdateAsync(dto with { PublicHost = "proxy.example.org", VmessEnabled = false, SocksEnabled = false }, ct);
         var service = Entries(db);
-        var id = await service.CreateAsync(new("", 0, "", "", null, OutboundMode.LocalDirect), ct);
+        // 老版本留下的「本机直出」节点仍然要能正常工作，所以这里不再走 CreateAsync（它已经拒绝本机直出），直接落库模拟存量数据。
+        var legacy = new IpEntry
+        {
+            Uuid = Guid.NewGuid().ToString("N"),
+            OutboundMode = OutboundMode.LocalDirect,
+            InboundPassword = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
+            Protocols = (await db.Protocols.Select(p => p.Id).ToListAsync(ct))
+                .Select(pid => new IpEntryProtocol { ProtocolId = pid }).ToList()
+        };
+        db.IpEntries.Add(legacy);
+        await db.SaveChangesAsync(ct);
+        var id = legacy.Id;
         Assert.Equal(5, await db.IpEntryProtocols.CountAsync(ct));
         Assert.StartsWith("vless://", Assert.Single(await service.BuildLinksAsync(id, ct)));
         var entry = await db.IpEntries.AsNoTracking().SingleAsync(ct);
