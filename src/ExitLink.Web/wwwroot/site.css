@@ -2676,14 +2676,55 @@ a.ip-pool-probe-ms:hover {
   background: var(--sk-surface);
   padding: 14px 16px;
 }
-.plog-det-head { display: flex; gap: 10px; align-items: baseline; font-size: 0.86rem; margin-bottom: 10px; }
+.plog-det-head { display: flex; gap: 10px; align-items: baseline; font-size: 0.86rem; margin-bottom: 10px; flex-wrap: wrap; }
+.plog-det-align { margin-left: auto; font-size: 0.72rem; color: var(--sk-muted); }
 .plog-det-head span { font-size: 0.74rem; color: var(--sk-muted); }
-.plog-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.plog-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
 .plog-stage {
+  position: relative;
   border: 1px solid var(--sk-border-soft);
-  border-radius: 10px;
-  padding: 10px 11px;
+  border-radius: 12px;
+  padding: 11px 13px 12px;
+  background: var(--sk-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+/* 段与段之间的箭头：卡片间隙里画一个，跟效果图一致 */
+.plog-stage:not(:last-child)::after {
+  content: "›";
+  position: absolute;
+  right: -14px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  line-height: 16px;
+  text-align: center;
+  font-size: 0.9rem;
+  color: #7c6cf0;
+  background: #f4f2ff;
+  border: 1px solid #e2ddfb;
+  border-radius: 50%;
+  z-index: 1;
+}
+.plog-kv { display: flex; gap: 8px; font-size: 0.78rem; line-height: 1.65; }
+.plog-kv-k { flex: 0 0 68px; color: var(--sk-muted); white-space: nowrap; }
+.plog-kv-v { flex: 1 1 auto; color: var(--sk-text); word-break: break-word; }
+.plog-stage-raw {
+  margin-top: 7px;
+  padding: 6px 8px;
+  border: 1px dashed var(--sk-border);
+  border-radius: 8px;
   background: var(--sk-surface-soft);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.68rem;
+  line-height: 1.55;
+  color: var(--sk-muted);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 108px;
+  overflow: auto;
 }
 .plog-stage-title { font-weight: 600; font-size: 0.82rem; }
 .plog-stage-role { font-size: 0.72rem; color: var(--sk-muted); margin: 2px 0 6px; }

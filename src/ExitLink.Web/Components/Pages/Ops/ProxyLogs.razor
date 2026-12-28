@@ -175,7 +175,7 @@
                         </td>
                         <td>@(row.TargetHost is null ? "-" : $"{row.TargetHost}:{row.TargetPort}")</td>
                         <td class="plog-ms">@Ms(row)</td>
-                        <td class="plog-concl" title="@row.Message">@row.Message</td>
+                        <td class="plog-concl" title="@row.Message">@Chain(row)</td>
                         <td class="plog-chev">@(_openId == row.Id ? "▾" : "▸")</td>
                     </tr>
                     @if (_openId == row.Id)
@@ -192,51 +192,35 @@
                                         <div class="plog-det-head">
                                             <b>连接详情</b>
                                             <span>@DetailHeadline(row)</span>
+                                            <span class="plog-det-align">@AlignText()</span>
                                         </div>
                                         <div class="plog-stages">
-                                            @foreach (var stage in StageCards(row))
+                                            @foreach (var st in Stages(row))
                                             {
                                                 <div class="plog-stage">
-                                                    <div class="plog-stage-title">@stage.Title</div>
-                                                    <div class="plog-stage-role">@stage.Role</div>
-                                                    @if (stage.Rows.Count == 0 && stage.Fallback is not null)
+                                                    <div class="plog-stage-title">@st.Title</div>
+                                                    <div class="plog-stage-role">@st.Sub</div>
+                                                    @foreach (var kv in st.Kv)
                                                     {
-                                                        <div class="plog-ev">
-                                                            <span class="plog-ev-t">@row.CreatedAt.Add(PanelOffset).ToString("HH:mm:ss.fff")</span>
-                                                            <span class="plog-ev-m">@stage.Fallback</span>
-                                                            @if (!string.IsNullOrWhiteSpace(stage.FallbackDetail))
-                                                            {
-                                                                <div class="plog-ev-d">@stage.FallbackDetail</div>
-                                                            }
+                                                        <div class="plog-kv">
+                                                            <span class="plog-kv-k">@kv.K</span>
+                                                            <span class="plog-kv-v">@kv.V</span>
                                                         </div>
                                                     }
-                                                    else if (stage.Rows.Count == 0)
+                                                    @if (st.Raw is not null)
                                                     {
-                                                        <div class="plog-stage-empty">这段没有可观测事件</div>
+                                                        <div class="plog-stage-raw">@st.Raw</div>
                                                     }
-                                                    else
+                                                    @if (st.Note is not null)
                                                     {
-                                                        @foreach (var ev in stage.Rows.Take(6))
-                                                        {
-                                                            <div class="plog-ev">
-                                                                <span class="plog-ev-t">@ev.CreatedAt.Add(PanelOffset).ToString("HH:mm:ss.fff")</span>
-                                                                <span class="plog-ev-m">@ev.Message</span>
-                                                                @if (!string.IsNullOrWhiteSpace(ev.Detail))
-                                                                {
-                                                                    <div class="plog-ev-d">@ev.Detail</div>
-                                                                }
-                                                            </div>
-                                                        }
-                                                    }
-                                                    @if (stage.Note is not null)
-                                                    {
-                                                        <div class="plog-stage-note">@stage.Note</div>
+                                                        <div class="plog-stage-note">@st.Note</div>
                                                     }
                                                 </div>
                                             }
                                         </div>
                                         <div class="plog-det-foot">
-                                            关联口径：同一客户端端口，或同一目标 ±60 秒。加密隧道（VLESS / REALITY）只能看到元数据与字节数，看不到包体。
+                                            关联口径：同一客户端端口，或同一目标 ±60 秒；四段按时间戳对齐。加密隧道（VLESS / REALITY）只能看到元数据，
+                                            报文内容与字节数在隧道内，日志里没有。
                                         </div>
                                     </div>
                                 }
@@ -296,7 +280,7 @@ else
     <div class="plog-ai">
         <div class="plog-ai-head">
             <MudIcon Icon="@Icons.Material.Filled.AutoAwesome" Size="Size.Small" />
-            <b>AI 诊断</b>
+            <b>诊断</b>
             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Close" OnClick="() => _aiOpen = false" Class="plog-ai-close" />
         </div>
         <div class="plog-ai-ctx">
@@ -319,11 +303,11 @@ else
             }
             else
             {
-                <MudText Typo="Typo.body2" Class="mud-text-secondary">点一行展开连接后，让它分析这条线路这段日志；也可以在下面点名，例如「只看 ID3 在 16:20–16:25」。</MudText>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary">点一行展开连接后，让它分析这条连接这几段日志；也可以在下面点名，例如「只看 ID3 在 16:20–16:25 的包」。</MudText>
             }
         </div>
         <div class="plog-ai-foot">
-            <MudTextField T="string" @bind-Value="_aiQuestion" Placeholder="问它点什么（可留空直接分析）" Variant="Variant.Outlined"
+            <MudTextField T="string" @bind-Value="_aiQuestion" Placeholder="可以让 AI 只看 ID3 在 16:20–16:25 的包……" Variant="Variant.Outlined"
                           Margin="Margin.Dense" Class="plog-ai-input" OnKeyDown="OnAiKeyDown" />
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_aiBusy" OnClick="AskAiAsync">发送</MudButton>
             <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="CopyDigestAsync">复制诊断包</MudButton>
@@ -578,6 +562,40 @@ else
         }
     }
 
+    /// <summary>结论列：把一条日志压成链路式一句话（建连 → 走 out_x → 结果），原文放在 title 里。</summary>
+    private static string Chain(ProxyLogRow row)
+    {
+        var outTag = row.OutboundTag ?? (row.EntryId is { } id ? $"out_{id}_vless" : null);
+        var via = outTag is null ? null : $"走 {outTag}";
+        var tail = row.Category switch
+        {
+            "tcp.accepted" => "建连",
+            "tcp.rejected" => "入站被拒",
+            "auth.failed" => "认证失败",
+            "route.detour" => "路由命中",
+            "dial.ok" => "出站已连通",
+            "dial.timeout" => "拨号超时",
+            "dial.refused" => "拨号被拒",
+            "dial.failed" => "拨号失败",
+            "dns.failed" => "DNS 解析失败",
+            "tls.failed" => "TLS 握手失败",
+            "conn.reset" => "上游重置（RST）",
+            "conn.eof" => "请求半截断开（EOF）",
+            "net.unreachable" => "网络不可达",
+            "probe.ok" => "探测正常",
+            "probe.tcp.failed" => "探测：TCP 不通",
+            "probe.tls.failed" => "探测：TLS 异常",
+            _ => row.Message
+        };
+        if (row.Category.StartsWith("probe", StringComparison.Ordinal))
+            return row.ConnectMs is { } pms ? $"探测 → TCP {pms} ms{(row.TlsMs is { } t ? $" / TLS {t} ms" : "")}" : tail;
+        if (row.Category == "dial.ok")
+            return "拨号 → 出站已连通";
+        if (row.Category is "tcp.accepted" or "route.detour")
+            return via is null ? tail : $"{tail} → {via}";
+        return via is null ? tail : $"建连 → {via} → {tail}";
+    }
+
     private static string Proto(ProxyLogRow row)
         => row.Message.Contains("（UDP", StringComparison.Ordinal) || row.Category.StartsWith("probe", StringComparison.Ordinal)
             ? "TCP" : row.Message.Contains("UDP", StringComparison.Ordinal) ? "UDP" : "TCP";
@@ -605,42 +623,86 @@ else
         return $" · {ClientType(row)} {client} → {target} · 共 {_related.Count} 条相关事件";
     }
 
-    private sealed record StageCard(string Title, string Role, IReadOnlyList<ProxyLogRow> Rows, string? Note, string? Fallback = null, string? FallbackDetail = null);
+    private sealed record StageView(int No, string Title, string Sub, IReadOnlyList<(string K, string V)> Kv, string? Raw, string? Note);
 
-    /// <summary>把相关事件分到四段：① 客户端→服务器 ② 服务器→客户端 ③ 服务器→入口 ④ 入口→服务器。</summary>
-    private IReadOnlyList<StageCard> StageCards(ProxyLogRow row)
+    /// <summary>四段按时间对齐后的可读视图：每段给字段表 + 原始报文，拿不到的明确写「加密不可见」。</summary>
+    private IReadOnlyList<StageView> Stages(ProxyLogRow row)
     {
         var rows = _related;
-        var s1 = rows.Where(x => x.Category == "tcp.accepted").ToList();
-        var s3 = rows.Where(x => x.Category is "route.detour" or "dial.ok").ToList();
-        var failures = rows.Where(x => x.Level is "error" or "warn"
-            && x.Category is not ("tcp.accepted" or "route.detour" or "dial.ok")).ToList();
-        var s4 = failures.Where(x => !x.Message.Contains("入站", StringComparison.Ordinal)
-            && !x.Message.Contains("证书", StringComparison.Ordinal)).ToList();
-        var s2 = failures.Where(x => x.Message.Contains("入站", StringComparison.Ordinal)).ToList();
-        var probes = rows.Where(x => x.Category.StartsWith("probe", StringComparison.Ordinal)).ToList();
-        if (s2.Count == 0) s2 = probes;
+        var accepted = rows.FirstOrDefault(x => x.Category == "tcp.accepted");
+        var detour = rows.FirstOrDefault(x => x.Category == "route.detour");
+        var dialOk = rows.FirstOrDefault(x => x.Category == "dial.ok");
+        var failure = rows.LastOrDefault(x => x.Level is "error" or "warn"
+            && x.Category is not ("tcp.accepted" or "route.detour" or "dial.ok"));
+        var probe = rows.LastOrDefault(x => x.Category.StartsWith("probe", StringComparison.Ordinal));
 
-        var client = row.ClientIp is null ? null : $"{row.ClientIp}:{row.ClientPort}";
-        var target = row.TargetHost is null ? null : $"{row.TargetHost}:{row.TargetPort}";
-        var inTag = row.InboundTag ?? "未记录 tag";
-        var outTag = row.OutboundTag ?? "未记录 tag";
+        var proto = Proto(row);
+        var client = row.ClientIp is null ? "—" : $"{row.ClientIp}:{row.ClientPort}";
+        var target = row.TargetHost is null ? "—" : $"{row.TargetHost}:{row.TargetPort}";
+        var inTag = row.InboundTag ?? accepted?.InboundTag ?? "未记录 tag";
+        var outTag = row.OutboundTag ?? detour?.OutboundTag ?? dialOk?.OutboundTag
+            ?? (row.EntryId is { } id ? $"out_{id}_x" : "未记录 tag");
+        var tls = FirstTls(row, accepted, probe) ?? "—（VLESS 隧道内，TLS 明细日志不可见）";
+        var local = LocalEndpoint(dialOk);
+        var result = failure is null ? "成功 / 正常关闭" : XrayLogParser.DescribeCategory(failure.Category);
+        var closeResult = failure is null ? "连接正常关闭" : XrayLogParser.DescribeCategory(failure.Category);
+        var ms = row.ConnectMs is { } c ? $"{c} ms" : "—";
+        var raw1 = accepted?.Detail ?? (row.Category == "tcp.accepted" ? row.Detail : null);
+        var raw3 = dialOk?.Detail ?? detour?.Detail;
 
         return
         [
-            new StageCard("① 客户端 → 服务器", $"入站 {inTag}", s1,
-                s1.Count == 0 ? null : "只有建连这一条：明文请求行需要 HTTP 入站才看得到",
-                s1.Count > 0 ? null : client is null ? null : $"{client} → 本机（{inTag}）已建连，access 行没被采集到",
-                s1.Count > 0 ? null : row.Detail),
-            new StageCard("② 服务器 → 客户端", "回程", s2,
-                "加密隧道，只能看到结果状态；探测行代表面板自测"),
-            new StageCard("③ 服务器 → 入口节点", $"出站 {outTag}", s3,
-                s3.Count == 0 ? "把日志级别切到 debug 才能看到每次拨号的本地/远端 endpoint" : null,
-                s3.Count > 0 || target is null ? null : $"本机 → {target}（{outTag}）",
-                s3.Count > 0 ? null : "这条连接的出站拨号日志缺失，可能是拨号瞬间失败或日志级别为 info"),
-            new StageCard("④ 入口节点 → 服务器", "回程", s4,
-                "失败会在这里出现：reset / timeout / TLS / EOF")
+            new StageView(1, "① 客户端 → 服务器", $"入站 {inTag}", [
+                ("客户端", client),
+                ("归属", $"{GeoText(row.ClientIp)} · {ClientType(row)}"),
+                ("协议", proto + (proto == "UDP" ? "（UDP 无 SNI）" : "")),
+                ("目标", target),
+                ("TLS / 握手", tls),
+                ("access", accepted is null ? "未采集到（切 debug 后重试）" : "1 条建连记录")
+            ], raw1, null),
+            new StageView(2, "② 服务器 → 客户端", "回给客户端", [
+                ("发出", proto == "UDP" ? "—（UDP 无回程日志）" : "—（隧道内，字节数不可见）"),
+                ("结果", closeResult),
+                ("关闭码", failure is null ? "—" : "见原始日志"),
+                ("总耗时", row.ConnectMs is { } cc ? $"{cc} ms" : "—")
+            ], failure?.Detail, "回程走加密隧道：只能看结果状态与耗时，看不到包体"),
+            new StageView(3, "③ 服务器 → 入口节点", $"出站 {outTag} · {target}", [
+                ("路由", detour is null ? (row.EntryId is null ? "—（未归属入站）" : $"命中 {outTag}") : $"命中 {detour.OutboundTag ?? outTag}"),
+                ("拨号", dialOk is null ? "未见拨号行（info 级别不记，切 debug 才有）" : "TCP 已建"),
+                ("本地 endpoint", local ?? "—"),
+                ("TLS", tls)
+            ], raw3, dialOk is null ? "把日志级别切到 debug 才能看到每次拨号的本地 / 远端 endpoint" : null),
+            new StageView(4, "④ 入口节点 → 服务器", "回程", [
+                ("结果", result),
+                ("回包", "—（隧道内不可见）"),
+                ("延迟", row.ConnectMs is { } c4 && failure is not null ? $"{c4} ms" : (probe?.ConnectMs is { } pms ? $"{pms} ms" : "—")),
+                ("提示", failure is null
+                    ? (proto == "UDP" ? "STUN 探测包不回包属正常" : "这一段没有异常")
+                    : "失败出现在入口到目标这一跳：reset / timeout / TLS / EOF")
+            ], null, "失败会在这里出现：reset / timeout / TLS / EOF")
         ];
+    }
+
+    private static string? FirstTls(ProxyLogRow row, ProxyLogRow? accepted, ProxyLogRow? probe)
+        => !string.IsNullOrWhiteSpace(row.TlsInfo) ? row.TlsInfo
+            : !string.IsNullOrWhiteSpace(accepted?.TlsInfo) ? accepted!.TlsInfo
+            : !string.IsNullOrWhiteSpace(probe?.TlsInfo) ? probe!.TlsInfo
+            : null;
+
+    private static string? LocalEndpoint(ProxyLogRow? dialOk)
+    {
+        if (dialOk?.Detail is null) return null;
+        var m = System.Text.RegularExpressions.Regex.Match(dialOk.Detail, @"local endpoint (?<l>[^,\s]+)");
+        return m.Success ? m.Groups["l"].Value : null;
+    }
+
+    /// <summary>四段对齐时间的说明（顶栏右侧）。</summary>
+    private string AlignText()
+    {
+        if (_related.Count == 0) return "这段只看到 1 条事件";
+        var first = _related.Min(x => x.CreatedAt).Add(PanelOffset);
+        var last = _related.Max(x => x.CreatedAt).Add(PanelOffset);
+        return $"同一连接的 4 段事件已按时间对齐 · {first:HH:mm:ss.fff} · {last:HH:mm:ss.fff}";
     }
 
     private async Task OpenAiAsync()
