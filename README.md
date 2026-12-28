@@ -1,6 +1,6 @@
 # ExitLink
 
-[English](README.en.md) · [架构与发布](docs/architecture.md)
+[English](README.en.md) · [架构与发布](docs/architecture.md) · [交给 AI 代部署](docs/ai-deploy-prompt.md)
 
 ExitLink 是一个单管理员的 Xray 面板。添加 SOCKS5 上游或选择本机直出，即可复制 VLESS-REALITY、VMess 和 SOCKS5 客户端链接。面板管理 Xray 进程，不需要 Docker、外部数据库或单独的 Xray 服务。
 
@@ -24,6 +24,18 @@ sudo bash /root/exitlink-deploy.sh            # 真正安装 / 升级
 
 常用参数：`--version v1.6.1` 指定版本，`--docker` / `--native` 强制路线，`--port 5080` 改 Docker 方案的面板端口，`--package ./exitlink-linux-x64.tar.gz` 用本地包（GitHub 下不动时），`--dry-run` 只打印步骤，`--rebuild-image` 重建 Docker 运行环境。
 
+**固定下载链接（永远指向最新正式版，链接里不出现版本号，发新版也不用改）：**
+
+| 用途 | 链接 |
+|---|---|
+| 一键部署 / 升级（推荐，就用它） | `https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-deploy.sh` |
+| 原生安装脚本 | `https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/install.sh` |
+| 原生一键升级脚本 | `https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-update.sh` |
+| 程序包（本地安装 / 离线） | `https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-linux-x64.tar.gz` |
+| 程序包校验值 | `https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-linux-x64.tar.gz.sha256` |
+
+`latest` 由 GitHub 自动指向最新一个正式 Release（预发布和草稿不算），所以上面这些地址长期有效，客户不用关心现在是 v1.9.2 还是 v1.9.2.1。想固定到某个版本，才把 `latest/download` 换成 `download/v1.9.2.1`。
+
 升级就是重跑同一条命令：程序目录被新版本覆盖，`appsettings.json` 与数据目录自动保留。Docker 方案里脚本还会把老部署放在程序目录下的 `data/exitlink.db` 搬到 `/opt/exitlink/data`，避免升级连带清库。
 
 ### 原生安装（手动）
@@ -31,10 +43,10 @@ sudo bash /root/exitlink-deploy.sh            # 真正安装 / 升级
 适用于原生安装的 Linux x86_64 / ARM64，例如 Debian 12、Ubuntu 22.04 及更新版本。发布包已包含 .NET 运行时和 Xray，不需要另外安装 .NET。安装脚本会先检查运行环境：缺少 curl、CA 证书、OpenSSL、libstdc++ 等组件时，用 apt、dnf/yum 或 zypper 自动安装；glibc 过旧的系统（如 CentOS 7）会在切换版本前报错退出，不影响正在运行的版本。请从可信来源获取并检查 `install.sh`、发布包和校验文件。
 
 ```bash
-# 从 GitHub Release 安装，替换 OWNER/REPO。末尾可加版本号（如 v1.0.0），省略则安装最新正式版
+# 从 GitHub Release 安装最新正式版（地址里不用带版本号）
 # 没有 curl 时，可以用 wget -O install.sh 加同一个地址下载
-curl -fsSLO https://github.com/OWNER/REPO/releases/latest/download/install.sh
-sudo bash install.sh OWNER/REPO
+curl -fsSLO https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/install.sh
+sudo bash install.sh lkxkk7680-eng/exitlink2
 
 # 尚未发布到远端时，使用本地包和同名 .sha256 文件
 sudo bash install.sh --local ./artifacts
