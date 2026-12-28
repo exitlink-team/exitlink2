@@ -267,10 +267,22 @@ ensure_docker() {
     fi
 }
 
+image_entrypoint() {
+    docker inspect -f '{{join .Config.Entrypoint " "}}' "$IMAGE" 2>/dev/null || true
+}
+
 ensure_image() {
     if [[ $REBUILD_IMAGE -eq 0 ]] && docker image inspect "$IMAGE" >/dev/null 2>&1; then
-        ok "运行环境镜像 $IMAGE 已存在（要重建加 --rebuild-image）"
-        return 0
+        local _entry
+        _entry=$(image_entrypoint)
+        if [[ $_entry == *exitlink-server* ]]; then
+            ok "运行环境镜像 $IMAGE 已存在（要重建加 --rebuild-image）"
+            return 0
+        fi
+        # 机器上有一份同名镜像，但不是本脚本构建的（例如别人用 docker run/commit 做过），
+        # 它的启动命令可能是 bash —— 没终端时立刻退出，表现为 Restarting (0)、日志空白。
+        warn "镜像 $IMAGE 已存在但启动命令不对（entrypoint=\"${_entry:-空}\"，应为 ./exitlink-server），自动重建。"
+        REBUILD_IMAGE=1
     fi
 
     say "构建运行环境镜像 $IMAGE（Debian 12 + 程序需要的运行库）"
@@ -414,8 +426,17 @@ health_check() {
         if [[ $i -eq 3 ]]; then
             state=$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null || echo 'missing')
             if [[ $state == restarting ]]; then
-                warn '容器在反复重启，先看日志：'
-                docker logs --tail 40 "$CONTAINER" 2>&1 | sed 's/^/      /' || true
+                local _code _entry _logs
+                _code=$(docker inspect -f '{{.State.ExitCode}}' "$CONTAINER" 2>/dev/null || echo '?')
+                _entry=$(docker inspect -f '{{join .Config.Entrypoint " "}}' "$CONTAINER" 2>/dev/null || echo '?')
+                _logs=$(docker logs --tail 40 "$CONTAINER" 2>&1 || true)
+                warn "容器在反复重启（退出码 $_code，启动命令 \"${_entry:-空}\"），日志："
+                if [[ -n $_logs ]]; then
+                    printf '%s\n' "$_logs" | sed 's/^/      /'
+                else
+                    warn '日志空白 + 退出码 0：容器启动的是 bash 这类没终端的命令，程序根本没跑起来。'
+                    warn '这是镜像不对（不是本脚本构建的），自动重建即可：bash exitlink-deploy.sh --rebuild-image'
+                fi
                 return 1
             fi
         fi
@@ -471,6 +492,9 @@ say '按 Docker 方式修正配置（监听 0.0.0.0、数据落到数据目录�
 fix_config
 
 say '启动容器'
+if [[ $DRY_RUN -eq 0 && ! -x $APP_DIR/exitlink-server ]]; then
+    die "程序目录里没有可执行的 exitlink-server（包不完整？ls $APP_DIR 看一眼）"
+fi
 if [[ $DRY_RUN -eq 1 ]]; then
     printf '    $ docker run -d --name %s --network host --restart unless-stopped \\\n        --security-opt label=disable -e TZ=Asia/Shanghai \\\n        -v %s:/opt/exitlink/current -v %s:/opt/exitlink/data \\\n        -w /opt/exitlink/current %s\n' \
         "$CONTAINER" "$APP_DIR" "$DATA_DIR" "$IMAGE"
