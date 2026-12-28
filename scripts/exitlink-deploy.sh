@@ -195,6 +195,47 @@ ensure_curl() {
 
 ensure_curl
 
+# 这台机器对外的公网 IP（客户浏览器要访问的那个），用于最后打印面板地址。
+is_public_v4() {
+    [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    case $1 in
+        10.*|127.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|169.254.*) return 1 ;;
+    esac
+    return 0
+}
+
+detect_public_ip() {
+    local v='' flag
+    # 1) 显式 --public=IP 最准
+    for flag in "${INSTALL_FLAGS[@]:-}"; do
+        [[ $flag == --public=* ]] && { printf '%s' "${flag#--public=}"; return 0; }
+    done
+    # 2) 当前 SSH 连进来的那个地址（多网卡机器最靠这个）
+    local ssh_host=''
+    read -r _ _ ssh_host _ <<< "${SSH_CONNECTION:-}" || true
+    if is_public_v4 "$ssh_host"; then printf '%s' "$ssh_host"; return 0; fi
+    # 3) 云厂商元数据拿弹性 IP
+    for v in \
+        "$(curl -fsS --max-time 3 http://100.100.100.200/latest/meta-data/eipv4 2>/dev/null || true)" \
+        "$(curl -fsS --max-time 3 http://metadata.tencentyun.com/latest/meta-data/public-ipv4 2>/dev/null || true)" \
+        "$(curl -fsS --max-time 3 http://169.254.169.254/latest/meta-data/public-ipv4 2>/dev/null || true)"; do
+        v=$(printf '%s' "$v" | tr -d '[:space:]')
+        if is_public_v4 "$v"; then printf '%s' "$v"; return 0; fi
+    done
+    # 4) 本机网卡上直接配的公网 IP
+    for v in $(hostname -I 2>/dev/null || true); do
+        if is_public_v4 "$v"; then printf '%s' "$v"; return 0; fi
+    done
+    # 5) 公网回显（走 NAT 的机器只能这样拿出口 IP）
+    for v in https://api.ipify.org https://ifconfig.me/ip https://ipinfo.io/ip https://ip.sb; do
+        v=$(curl --noproxy '*' -4fsS --max-time 4 --max-filesize 64 "$v" 2>/dev/null | tr -d '[:space:]' || true)
+        if is_public_v4 "$v"; then printf '%s' "$v"; return 0; fi
+    done
+    # 6) 实在拿不到，退回第一个本机地址（至少能本机/内网访问）
+    v=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+    printf '%s' "$v"
+}
+
 # ---------------- 原生安装 ----------------
 if [[ $MODE == native ]]; then
     tag_path=latest/download
@@ -225,7 +266,16 @@ if [[ $MODE == native ]]; then
     fi
 
     say '完成'
-    printf '    面板地址 : https://<服务器IP>:5080（自动证书没签成时会退回自签名，按 README 核对指纹）\n'
+    pub_ip=$(detect_public_ip)
+    if [[ -z $pub_ip ]]; then
+        printf '    面板地址 : https://<服务器IP>:5080（没探测到公网 IP，把 <服务器IP> 换成你的服务器地址）\n'
+        printf '               探测失败时也可以重跑：bash exitlink-deploy.sh --public=你的公网IP\n'
+    else
+        printf '    面板地址 : https://%s:5080（直接复制到浏览器打开）\n' "$pub_ip"
+        if [[ $pub_ip =~ ^(10\.|192\.168\.|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[01]\.) ]]; then
+            printf '               注意：%s 是内网地址，客户要访问得用云控制台里的弹性公网 IP\n' "$pub_ip"
+        fi
+    fi
     printf '    数据目录 : /opt/exitlink/data（备份就备它）\n'
     printf '    常用命令 : exitlink status / exitlink logs / exitlink update\n'
     printf '    再升级   : 重跑本脚本即可，例如 bash exitlink-deploy.sh%s\n' "${TARGET_VERSION:+ --version $TARGET_VERSION}"
@@ -557,9 +607,13 @@ if [[ $DRY_RUN -eq 1 ]]; then
 fi
 
 if health_check; then
-    ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+    ip=$(detect_public_ip)
     say '完成'
-    printf '    面板地址 : http://%s:%s\n' "${ip:-<服务器IP>}" "$PORT"
+    if [[ -n $ip ]]; then
+        printf '    面板地址 : http://%s:%s（直接复制到浏览器打开）\n' "$ip" "$PORT"
+    else
+        printf '    面板地址 : http://<服务器IP>:%s（没探测到公网 IP，换成你的服务器地址）\n' "$PORT"
+    fi
     printf '    程序目录 : %s（升级会被覆盖）\n' "$APP_DIR"
     printf '    数据目录 : %s（数据库/证书/节点都在这里，备份就备它）\n' "$DATA_DIR"
     printf '    看日志   : docker logs -f --tail 100 %s\n' "$CONTAINER"
