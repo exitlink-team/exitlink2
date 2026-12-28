@@ -93,7 +93,15 @@ public record IpEntryLinkShareInfo(
     string OutboundEndpoint,
     string Alias,
     IReadOnlyDictionary<string, string> Links,
-    string Uuid);
+    string Uuid)
+{
+    /// <summary>
+    /// 与 Links 同键的小火煎（Shadowrocket）导入链接，只包含 HTTP / HTTPS 两个协议。
+    /// Links 里是明文链接（浏览器、curl、系统代理用），这里是 base64 写法（小火煎扫码 / 导入用）。
+    /// </summary>
+    public IReadOnlyDictionary<string, string> RocketLinks { get; init; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+}
 
 public interface IIpEntryService
 {

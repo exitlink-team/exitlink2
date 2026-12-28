@@ -454,11 +454,15 @@ public sealed class IpEntryService(
             .OrderBy(p => p.Protocol!.Code);
 
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var rocket = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var ep in ordered)
         {
             var proto = ep.Protocol!;
             if (!linkBuilders.TryResolve(proto.Code, out var builder)) continue;
             result[proto.DisplayName] = builder.Build(entry, ep, gateway, host, country);
+            // 小火煎的 HTTP / HTTPS 导入只认 base64 凭据，额外生成一份，不影响上面那条明文链接。
+            if (builder is HttpLinkBuilderBase http)
+                rocket[proto.DisplayName] = http.BuildRocket(entry, ep, gateway, host, country);
         }
 
         return new IpEntryLinkShareInfo(
@@ -466,7 +470,10 @@ public sealed class IpEntryService(
             OutboundEndpoint: BuildOutboundEndpoint(entry),
             Alias: LinkAliasFormatter.Format(entry, country),
             Links: result,
-            Uuid: StandardUuid.TryParse(entry.Uuid, out var uuid) ? uuid.ToStandard() : entry.Uuid);
+            Uuid: StandardUuid.TryParse(entry.Uuid, out var uuid) ? uuid.ToStandard() : entry.Uuid)
+        {
+            RocketLinks = rocket
+        };
     }
 
     private static string BuildOutboundEndpoint(IpEntry entry)

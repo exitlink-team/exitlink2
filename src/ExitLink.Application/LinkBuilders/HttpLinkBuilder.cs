@@ -19,9 +19,24 @@ public abstract class HttpLinkBuilderBase : ILinkBuilder
         var remark = LinkAliasFormatter.Format(entry, countryCode);
         var protocol = entryProtocol.Protocol ?? throw new InvalidOperationException("Protocol is required to build link");
         var (user, pass) = XrayInboundUsers.Account(entry);
-        var host = serverHost.Contains(':') && !serverHost.StartsWith('[') ? $"[{serverHost}]" : serverHost;
-        return $"{SchemeName}://{Uri.EscapeDataString(user)}:{Uri.EscapeDataString(pass)}@{host}:{protocol.InboundPort}#{Uri.EscapeDataString(remark)}";
+        return $"{SchemeName}://{Uri.EscapeDataString(user)}:{Uri.EscapeDataString(pass)}@{Host(serverHost)}:{protocol.InboundPort}#{Uri.EscapeDataString(remark)}";
     }
+
+    /// <summary>
+    /// 同一份凭据的小火煎（Shadowrocket）导入链接。明文那条给浏览器、curl、系统代理用，
+    /// 小火煎只认 base64 凭据的写法，所以两条并存，各取所需。
+    /// </summary>
+    public string BuildRocket(IpEntry entry, IpEntryProtocol entryProtocol, GatewayConfig gateway, string serverHost, string? countryCode = null)
+    {
+        var remark = LinkAliasFormatter.Format(entry, countryCode);
+        var protocol = entryProtocol.Protocol ?? throw new InvalidOperationException("Protocol is required to build link");
+        var (user, pass) = XrayInboundUsers.Account(entry);
+        return ShadowrocketLink.Build(protocol.Code, user, pass, Host(serverHost), protocol.InboundPort, remark);
+    }
+
+    // IPv6 入口要加方括号才能拼成合法 URL。
+    internal static string Host(string serverHost) =>
+        serverHost.Contains(':') && !serverHost.StartsWith('[') ? $"[{serverHost}]" : serverHost;
 }
 
 public sealed class HttpLinkBuilder : HttpLinkBuilderBase

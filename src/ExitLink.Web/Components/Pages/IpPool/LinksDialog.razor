@@ -51,12 +51,37 @@
                                   Variant="Variant.Outlined"
                                   Lines="3"
                                   Margin="Margin.Dense" />
+                    @if (Share.RocketLinks.TryGetValue(kv.Key, out var rocketLink))
+                    {
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 mt-3">
+                            <MudIcon Icon="@Icons.Material.Filled.Send" Size="Size.Small" />
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">小火煎 / Shadowrocket 导入（手机扫码或复制这条）</MudText>
+                            <MudSpacer />
+                            <MudTooltip Text="复制小火煎链接">
+                                <MudIconButton Icon="@Icons.Material.Filled.ContentCopy"
+                                               Size="Size.Small"
+                                               OnClick='() => CopyAsync(kv.Key + " 小火煎版", rocketLink)' />
+                            </MudTooltip>
+                        </MudStack>
+                        <MudTextField Value="@rocketLink"
+                                      T="string"
+                                      ReadOnly="true"
+                                      Variant="Variant.Outlined"
+                                      Lines="3"
+                                      Margin="Margin.Dense" />
+                    }
                 </MudPaper>
             }
         }
         </div>
     </DialogContent>
     <DialogActions>
+        @if (Share is { RocketLinks.Count: > 0 })
+        {
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Send" OnClick="CopyAllRocketAsync">
+                复制全部小火煎链接
+            </MudButton>
+        }
         @if (Share is { Links.Count: > 1 })
         {
             <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="CopyAllAsync">
@@ -101,6 +126,20 @@
     }
 
     private void Close() => MudDialog.Close();
+
+    private async Task CopyAllRocketAsync()
+    {
+        if (Share is null || Share.RocketLinks.Count == 0) return;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", string.Join("\n", Share.RocketLinks.Values));
+            Snackbar.Add("已复制全部小火煎链接", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("复制失败：" + ex.Message, Severity.Error);
+        }
+    }
 
     private static string Display(string? value)
         => string.IsNullOrWhiteSpace(value) ? "—" : value;

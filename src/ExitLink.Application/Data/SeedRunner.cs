@@ -24,8 +24,38 @@ public sealed class SeedRunner(AppDbContext db, ILogger<SeedRunner> log, Default
 
         // 3 = 旧版（VLESS/VMess/SOCKS）安装：补上 HTTP/HTTPS 协议行，并把新入站并进已保存的模板。
         await UpgradeProtocolsAsync(ct);
+        // 已有节点也要补挂新协议的关联行，否则升级后老节点一直没有 HTTP/HTTPS 的标签和链接。
+        await BackfillEntryProtocolsAsync(ct);
         await AlignProtocolPortsWithTemplateAsync(ct);
         return true;
+    }
+
+    /// <summary>
+    /// 给已有出口节点补齐「节点 × 协议」关联。关联只在新建节点时按当时的协议表写入，
+    /// 升级新增协议后老节点身上没有这些行，列表里看不到协议标签、也拿不到对应链接。
+    /// 幂等：只补缺失的行，不动已有行的下发状态。
+    /// </summary>
+    private async Task BackfillEntryProtocolsAsync(CancellationToken ct)
+    {
+        var protocolIds = await db.Protocols.Select(p => p.Id).ToListAsync(ct);
+        if (protocolIds.Count == 0) return;
+
+        var entries = await db.IpEntries.Include(e => e.Protocols).ToListAsync(ct);
+        var added = 0;
+        foreach (var entry in entries)
+        {
+            var existing = entry.Protocols.Select(p => p.ProtocolId).ToHashSet();
+            foreach (var protocolId in protocolIds.Where(id => !existing.Contains(id)))
+            {
+                // 关闭的协议同样挂上，等全局开关打开时无需再回来保存节点。
+                entry.Protocols.Add(new IpEntryProtocol { IpEntryId = entry.Id, ProtocolId = protocolId });
+                added++;
+            }
+        }
+
+        if (added == 0) return;
+        await db.SaveChangesAsync(ct);
+        log.LogWarning("Backfilled {Count} entry-protocol links for {Entries} existing entries.", added, entries.Count);
     }
 
     private async Task UpgradeProtocolsAsync(CancellationToken ct)
