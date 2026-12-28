@@ -1,0 +1,141 @@
+@page "/ops/notifications"
+@attribute [Authorize]
+@inject ExitLink.Application.Ops.IPanelNotificationService Notices
+@inject ISnackbar Snackbar
+
+<PageTitle>通知 - ExitLink</PageTitle>
+
+<div class="ops-page-head">
+    <div>
+        <MudText Typo="Typo.h5">通知</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">
+            巡检异常、自动摘除、到期 / 用量提醒都落在这里，不用配 webhook 或 Telegram 也能看到。只保留最近 30 天。
+        </MudText>
+    </div>
+    <div class="d-flex gap-2">
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh"
+                   OnClick="ReloadAsync">刷新</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.DoneAll" OnClick="MarkAllAsync" Disabled="@(_unread == 0)">
+            全部已读
+        </MudButton>
+    </div>
+</div>
+
+<div class="plog-filters">
+    <MudChip T="string" Size="Size.Small" Color="@(_unreadOnly ? Color.Default : Color.Primary)"
+             Variant="@(_unreadOnly ? Variant.Outlined : Variant.Filled)" OnClick="@(() => SetFilterAsync(false))">
+        全部 @_total
+    </MudChip>
+    <MudChip T="string" Size="Size.Small" Color="@(_unreadOnly ? Color.Primary : Color.Default)"
+             Variant="@(_unreadOnly ? Variant.Filled : Variant.Outlined)" OnClick="@(() => SetFilterAsync(true))">
+        未读 @_unread
+    </MudChip>
+    <MudText Typo="Typo.caption" Class="mud-text-secondary ms-2">
+        点一行就标记为已读；铃铛里只显示最近 8 条。
+    </MudText>
+</div>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="my-4" />
+}
+else if (_items.Count == 0)
+{
+    <MudPaper Elevation="0" Class="app-empty-state">
+        <MudIcon Icon="@Icons.Material.Filled.NotificationsNone" Size="Size.Large" />
+        <MudText Typo="Typo.body1">@(_unreadOnly ? "没有未读通知" : "还没有任何通知")</MudText>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+            巡检发现节点上游连续失败、节点到期被摘除、用量接近配额时会写一条进来。
+        </MudText>
+    </MudPaper>
+}
+else
+{
+    <div class="notice-list">
+        @foreach (var n in _items)
+        {
+            <div class="notice-row @(n.ReadAt is null ? "is-unread" : "") lv-@n.Level" @onclick="() => MarkAsync(n)">
+                <span class="notice-dot"></span>
+                <div class="notice-main">
+                    <div class="notice-title">
+                        @n.Title
+                        @if (n.ReadAt is null)
+                        {
+                            <em>未读</em>
+                        }
+                    </div>
+                    <div class="notice-msg">@n.Message</div>
+                </div>
+                <div class="notice-meta">
+                    <span class="notice-kind">@KindLabel(n.Kind)</span>
+                    <span>@LocalTime(n.CreatedAt)</span>
+                    @if (n.IpEntryId is { } id)
+                    {
+                        <a href="/ops" class="notice-link">节点 #@id</a>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
+    private IReadOnlyList<ExitLink.Domain.Entities.PanelNotification> _items = [];
+    private bool _unreadOnly;
+    private bool _loading = true;
+    private int _unread;
+    private int _total;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _items = await Notices.ListAsync(200, _unreadOnly);
+        _unread = await Notices.UnreadCountAsync();
+        _total = _unreadOnly ? _items.Count : Math.Max(_items.Count, _unread);
+        if (!_unreadOnly) _total = _items.Count;
+        _loading = false;
+    }
+
+    private async Task ReloadAsync() => await LoadAsync();
+
+    private async Task SetFilterAsync(bool unreadOnly)
+    {
+        _unreadOnly = unreadOnly;
+        await LoadAsync();
+    }
+
+    private async Task MarkAsync(ExitLink.Domain.Entities.PanelNotification n)
+    {
+        if (n.ReadAt is not null) return;
+        await Notices.MarkReadAsync(n.Id);
+        await LoadAsync();
+    }
+
+    private async Task MarkAllAsync()
+    {
+        await Notices.MarkAllReadAsync();
+        Snackbar.Add("已全部标记为已读", Severity.Success);
+        await LoadAsync();
+    }
+
+    private static string LocalTime(DateTime utc) => utc.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm");
+
+    private static string KindLabel(string kind) => kind switch
+    {
+        "entry-unhealthy" => "巡检异常",
+        "entry-removed" => "自动摘除",
+        "entry-recovered" => "已恢复",
+        "entry-expiring" => "快到期",
+        "entry-expired" => "已到期停用",
+        "entry-quota-soon" => "用量接近配额",
+        "entry-quota" => "超额停用",
+        "entry-auto-deleted" => "宽限到期删除",
+        "panel-cert" => "面板证书",
+        "panel-test" => "测试通知",
+        _ => "通知"
+    };
+}

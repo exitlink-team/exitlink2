@@ -119,6 +119,9 @@ namespace ExitLink.Application.Migrations
                     b.Property<bool>("PanelLanOnly")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("PatrolEnabled")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("ProxyCertDomain")
                         .HasColumnType("TEXT");
 
@@ -310,6 +313,50 @@ namespace ExitLink.Application.Migrations
                     b.HasIndex("ProtocolId");
 
                     b.ToTable("IpEntryProtocol", (string)null);
+                });
+
+            modelBuilder.Entity("ExitLink.Domain.Entities.PanelNotification", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("IpEntryId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Level")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ReadAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("ReadAt");
+
+                    b.ToTable("PanelNotification", (string)null);
                 });
 
             modelBuilder.Entity("ExitLink.Domain.Entities.Protocol", b =>

@@ -81,6 +81,12 @@ public class GatewayConfig
     /// <summary>Cloudflare API Token（Zone.DNS Edit 权限），用于写 _acme-challenge TXT 记录。</summary>
     public string? CloudflareToken { get; set; }
 
+    /// <summary>
+    /// 上游健康巡检开关（v1.6）：默认开。关掉后巡检器不再探测节点上游 SOCKS5，
+    /// 也不会自动摘除；到期 / 超额 / 站内通知照旧，只是不再做连通性巡检。
+    /// </summary>
+    public bool PatrolEnabled { get; set; } = true;
+
     /// <summary>提前多少天开始提示「快到期」。0 表示不提示。</summary>
     public int AlertExpiryDays { get; set; } = 3;
 

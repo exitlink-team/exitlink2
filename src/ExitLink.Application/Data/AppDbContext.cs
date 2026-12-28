@@ -14,6 +14,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<EntryTrafficDaily> EntryTrafficDailies => Set<EntryTrafficDaily>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<ProxyLogEvent> ProxyLogEvents => Set<ProxyLogEvent>();
+    public DbSet<PanelNotification> PanelNotifications => Set<PanelNotification>();
 
     /// <summary>禁止使用旧版或其他应用的数据库。连接打开后、启用 WAL 和迁移前检查。</summary>
     public async Task EnsureCompatibleDatabaseAsync(CancellationToken ct = default)
@@ -106,6 +107,18 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasKey(x => new { x.IpEntryId, x.Date });
             e.Ignore(x => x.TotalBytes);
             e.HasIndex(x => x.Date);
+        });
+
+        b.Entity<PanelNotification>(e =>
+        {
+            e.ToTable("PanelNotification");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.CreatedAt);
+            e.HasIndex(x => x.ReadAt);
+            e.Property(x => x.Kind).IsRequired().HasMaxLength(64);
+            e.Property(x => x.Level).IsRequired().HasMaxLength(16);
+            e.Property(x => x.Title).IsRequired().HasMaxLength(200);
+            e.Property(x => x.Message).IsRequired().HasMaxLength(1000);
         });
 
         b.Entity<ProxyLogEvent>(e =>

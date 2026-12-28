@@ -9,6 +9,7 @@
 @using Microsoft.EntityFrameworkCore
 @inject IOpsService Ops
 @inject ExitLink.Web.Services.IWebhookNotifier Notifier
+@inject ExitLink.Application.Ops.IPanelNotificationService Notices
 @inject ExitLink.Web.Services.ProxyCertificateService ProxyCert
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IConfiguration Config
@@ -47,7 +48,7 @@
                     </MudItem>
                     <MudItem xs="12">
                         <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="SendTestAlertAsync"
-                                   StartIcon="@Icons.Material.Filled.Send">发一条测试告警</MudButton>
+                                   StartIcon="@Icons.Material.Filled.Send">发一条测试通知</MudButton>
                     </MudItem>
                 </MudGrid>
             </MudExpansionPanel>
@@ -57,6 +58,13 @@
                     巡检器每 @Interval 秒直连一次节点的上游 SOCKS5 落地，「端口通 + 账号密码对」才算健康；
                     连续失败 @Threshold 次，开了「自动摘除」的节点自动下线，没开的只发告警、状态不动。
                 </MudText>
+                <div class="ops-patrol-switch">
+                    <MudSwitch @bind-Value="_patrolEnabled" Color="Color.Primary" Label="开启上游健康巡检" />
+                    <span class="mud-text-caption mud-text-secondary">
+                        默认开启：每 @Interval 秒直连一次节点的上游 SOCKS5 做连通性检查。关掉后不再探测、也不会自动摘除，
+                        到期 / 超额停用、站内通知照旧；适合临时维护或上游本来就不稳定时先压一压误报。
+                    </span>
+                </div>
                 <MudGrid Spacing="2">
                     <MudItem xs="12" md="4">
                         <MudNumericField @bind-Value="_alertDays" T="int" Label="到期前多少天提醒" Variant="Variant.Outlined"
@@ -525,6 +533,7 @@
     private bool _lanOnly;
     private string? _certDomain;
     private string? _cfToken;
+    private bool _patrolEnabled = true;
     private int _alertDays = 3;
     private int _alertQuotaPct = 80;
     private int _graceDays;
@@ -571,6 +580,7 @@
         _lanOnly = gateway.PanelLanOnly;
         _certDomain = gateway.ProxyCertDomain;
         _cfToken = gateway.CloudflareToken;
+        _patrolEnabled = gateway.PatrolEnabled;
         _alertDays = gateway.AlertExpiryDays;
         _alertQuotaPct = gateway.AlertQuotaPercent;
         _graceDays = gateway.ExpireGraceDays;
@@ -616,7 +626,7 @@
             string.IsNullOrWhiteSpace(_certDomain) ? null : _certDomain,
             string.IsNullOrWhiteSpace(_cfToken) ? null : _cfToken, _lanOnly,
             _alertDays, _alertQuotaPct, _graceDays,
-            _proxyLogEnabled, _proxyLogDays, _proxyLogLevel, _proxyProbeMinutes), CancellationToken.None);
+            _proxyLogEnabled, _proxyLogDays, _proxyLogLevel, _proxyProbeMinutes, _patrolEnabled), CancellationToken.None);
         Snackbar.Add("运维设置已保存" + (_singlePort ? "，单端口配置在重启面板后生效" : string.Empty), Severity.Success);
     }
 
@@ -658,14 +668,20 @@
     private async Task SendTestAlertAsync()
     {
         var target = new ExitLink.Web.Services.AlertTarget(_webhook, _tgToken, _tgChatId);
+        var message = $"这是一条测试消息，{DateTime.Now:yyyy-MM-dd HH:mm:ss}。";
+        // 站内通知不依赖任何外部通道，先写一条，铃铛里立刻能看到。
+        await Notices.AddAsync("panel-test", "info", "测试通知", message + "能在铃铛里看到说明站内通知正常。");
+
         if (!target.Any)
         {
-            Snackbar.Add("先填 webhook 或 Telegram，并点保存", Severity.Warning);
+            Snackbar.Add("已写入站内通知（右上角铃铛）。想同时推群 / 机器人，填 webhook 或 Telegram 后保存。", Severity.Info,
+                cfg => cfg.RequireInteraction = true);
             return;
         }
+
         await Notifier.SendAsync(target, new ExitLink.Web.Workers.AlertEvent("test", "测试告警",
-            $"这是一条测试消息，{DateTime.Now:yyyy-MM-dd HH:mm:ss}，收到说明通道正常。", ExitLink.Web.Workers.AlertLevel.Info));
-        Snackbar.Add("已发送，去看看群 / 机器人有没有收到", Severity.Info);
+            message + "外部通道也发了一次。", ExitLink.Web.Workers.AlertLevel.Info));
+        Snackbar.Add("已发外部通道，并写入站内通知", Severity.Success);
     }
 
     private async Task ResetPasswordsAsync()

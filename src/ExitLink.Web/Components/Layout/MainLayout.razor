@@ -1,6 +1,7 @@
 @inherits LayoutComponentBase
 @implements IDisposable
 @inject PanelUpdates Updates
+@inject ExitLink.Application.Ops.IPanelNotificationService Notices
 @using System.Reflection
 @using System.Security.Claims
 
@@ -24,6 +25,50 @@
                     else { @Updates.Current }
                 </a>
                 <MudSpacer />
+                <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" Dense="true" Class="app-notice"
+                         AriaLabel="通知">
+                    <ActivatorContent>
+                        <button type="button" class="app-notice-bell" aria-label="通知">
+                            <MudBadge Content="_unread" Color="Color.Error" Overlap="true" Max="99"
+                                      Visible="_unread > 0" Bordered="true">
+                                <MudIcon Icon="@Icons.Material.Filled.NotificationsNone" />
+                            </MudBadge>
+                        </button>
+                    </ActivatorContent>
+                    <ChildContent>
+                        <div class="app-notice-panel">
+                            <div class="app-notice-head">
+                                <span>通知<em>@(_unread > 0 ? $" · {_unread} 条未读" : string.Empty)</em></span>
+                                @if (_unread > 0)
+                                {
+                                    <button type="button" class="app-notice-action" @onclick="MarkAllReadAsync">全部已读</button>
+                                }
+                            </div>
+                            @if (_notices.Count == 0)
+                            {
+                                <div class="app-notice-empty">还没有通知。巡检发现节点上游异常、节点到期或用量快满时会出现在这里。</div>
+                            }
+                            else
+                            {
+                                <div class="app-notice-list">
+                                    @foreach (var n in _notices)
+                                    {
+                                        <div class="app-notice-item @(n.ReadAt is null ? "is-unread" : "") lv-@n.Level"
+                                             @onclick="() => MarkReadAsync(n.Id)">
+                                            <div class="app-notice-title">@n.Title</div>
+                                            <div class="app-notice-msg">@n.Message</div>
+                                            <div class="app-notice-time">@LocalTime(n.CreatedAt)</div>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                            <div class="app-notice-foot">
+                                <a href="/ops/notifications">查看全部通知</a>
+                                <a href="/ops">去运维中心</a>
+                            </div>
+                        </div>
+                    </ChildContent>
+                </MudMenu>
                 <MudText Typo="Typo.body2" Class="me-3 app-user">
                     @(context.User.FindFirst(ClaimTypes.GivenName)?.Value ?? context.User.Identity?.Name)
                 </MudText>
@@ -53,9 +98,59 @@
 </MudLayout>
 
 @code {
-    protected override void OnInitialized() => Updates.Changed += Refresh;
+    private IReadOnlyList<ExitLink.Domain.Entities.PanelNotification> _notices = [];
+    private int _unread;
+    private Timer? _noticeTimer;
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
+
+    protected override async Task OnInitializedAsync()
+    {
+        Updates.Changed += Refresh;
+        await LoadNoticesAsync();
+        // 后台巡检是异步写库的，铃铛每 20 秒自己刷一次，不用手动刷新页面。
+        _noticeTimer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            await LoadNoticesAsync();
+            StateHasChanged();
+        }), null, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(20));
+    }
+
+    private async Task LoadNoticesAsync()
+    {
+        try
+        {
+            _notices = await Notices.ListAsync(8, unreadOnly: false);
+            _unread = await Notices.UnreadCountAsync();
+        }
+        catch (Exception)
+        {
+            // 数据库还没迁移完 / 短暂占用时不影响布局渲染。
+        }
+    }
+
+    private async Task MarkReadAsync(long id)
+    {
+        await Notices.MarkReadAsync(id);
+        await LoadNoticesAsync();
+        StateHasChanged();
+    }
+
+    private async Task MarkAllReadAsync()
+    {
+        await Notices.MarkAllReadAsync();
+        await LoadNoticesAsync();
+        StateHasChanged();
+    }
+
+    private static string LocalTime(DateTime utc) => utc.Add(PanelOffset).ToString("MM-dd HH:mm");
+
     private void Refresh() => _ = InvokeAsync(StateHasChanged);
-    public void Dispose() => Updates.Changed -= Refresh;
+
+    public void Dispose()
+    {
+        Updates.Changed -= Refresh;
+        _noticeTimer?.Dispose();
+    }
 
     internal static string ReadPanelVersion(string directory)
     {

@@ -157,6 +157,7 @@ builder.Services.AddScoped<IIpEntryService, IpEntryService>();
 builder.Services.AddScoped<IOpsService, OpsService>();
 builder.Services.AddScoped<ExitLink.Application.Proxy.IProxyLogService, ExitLink.Application.Proxy.ProxyLogService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IAuditActor, ExitLink.Web.Services.HttpAuditActor>();
+builder.Services.AddScoped<ExitLink.Application.Ops.IPanelNotificationService, ExitLink.Application.Ops.PanelNotificationService>();
 builder.Services.AddScoped<SelfCheckService>();
 builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddScoped<IAuthService, AuthService>();

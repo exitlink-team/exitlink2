@@ -174,7 +174,8 @@ public record GatewayOpsSettings(
     bool ProxyLogEnabled = true,
     int ProxyLogRetentionDays = 7,
     string ProxyLogLevel = "info",
-    int ProxyProbeMinutes = 10);
+    int ProxyProbeMinutes = 10,
+    bool PatrolEnabled = true);
 
 public record ProtocolPortInfo(long Id, ProtocolCode Code, string DisplayName, int Port, bool Enabled);
 
@@ -470,7 +471,8 @@ public sealed class OpsService(
         return new GatewayOpsSettings(g.AlertWebhookUrl, g.AdminIpAllowList, g.SinglePortEnabled, g.PublicHost,
             g.TelegramBotToken, g.TelegramChatId, g.ProxyCertDomain, g.CloudflareToken, g.PanelLanOnly,
             g.AlertExpiryDays, g.AlertQuotaPercent, g.ExpireGraceDays,
-            g.ProxyLogEnabled, g.ProxyLogRetentionDays, g.ProxyLogLevel, g.ProxyProbeMinutes);
+            g.ProxyLogEnabled, g.ProxyLogRetentionDays, g.ProxyLogLevel, g.ProxyProbeMinutes,
+            g.PatrolEnabled);
     }
 
     public async Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct)
@@ -493,10 +495,11 @@ public sealed class OpsService(
         g.ProxyLogRetentionDays = Math.Clamp(settings.ProxyLogRetentionDays, 1, 30);
         g.ProxyLogLevel = string.Equals(settings.ProxyLogLevel, "debug", StringComparison.OrdinalIgnoreCase) ? "debug" : "info";
         g.ProxyProbeMinutes = Math.Clamp(settings.ProxyProbeMinutes, 0, 240);
+        g.PatrolEnabled = settings.PatrolEnabled;
         g.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
         await RecordAuditAsync(Actor, "gateway.save", "gateway", null, "运维设置",
-            $"告警通道 {(string.IsNullOrWhiteSpace(settings.AlertWebhookUrl) ? "关" : "开")}；提前 {g.AlertExpiryDays} 天提醒；配额 {g.AlertQuotaPercent}% 提醒；到期宽限 {g.ExpireGraceDays} 天；代理日志 {(g.ProxyLogEnabled ? $"开（{g.ProxyLogLevel}，留 {g.ProxyLogRetentionDays} 天，探测 {g.ProxyProbeMinutes} 分钟）" : "关")}", ct);
+            $"上游巡检 {(g.PatrolEnabled ? "开" : "关")}；告警通道 {(string.IsNullOrWhiteSpace(settings.AlertWebhookUrl) ? "关" : "开")}；提前 {g.AlertExpiryDays} 天提醒；配额 {g.AlertQuotaPercent}% 提醒；到期宽限 {g.ExpireGraceDays} 天；代理日志 {(g.ProxyLogEnabled ? $"开（{g.ProxyLogLevel}，留 {g.ProxyLogRetentionDays} 天，探测 {g.ProxyProbeMinutes} 分钟）" : "关")}", ct);
     }
 
     public async Task<ResetPasswordResult> ResetPasswordsAsync(IReadOnlyCollection<long> ids, CancellationToken ct)

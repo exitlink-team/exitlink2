@@ -26,6 +26,7 @@ internal sealed class GuardianWorker(
     private static readonly TimeSpan HealthAlertWindow = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan QuotaAlertWindow = TimeSpan.FromHours(12);
     private readonly Dictionary<string, DateTime> _sent = new(StringComparer.Ordinal);
+    private DateTime? _lastNoticePurge;
 
     private int IntervalSeconds => Math.Clamp(cfg.GetValue("Ops:HealthCheckIntervalSeconds", 180), 30, 3600);
     private int FailureThreshold => Math.Clamp(cfg.GetValue("Ops:FailureThreshold", 3), 1, 20);
@@ -76,6 +77,7 @@ internal sealed class GuardianWorker(
 
         var now = DateTime.UtcNow;
         var changed = false;
+        var patrolEnabled = gateway?.PatrolEnabled ?? true;
         var alertExpiryDays = gateway?.AlertExpiryDays ?? 3;
         var alertQuotaPercent = gateway?.AlertQuotaPercent ?? 80;
         var graceDays = gateway?.ExpireGraceDays ?? 0;
@@ -136,8 +138,8 @@ internal sealed class GuardianWorker(
                 }
             }
 
-            // ---- 上游健康巡检（本机直出没有上游，跳过）----
-            if (entry.OutboundMode != OutboundMode.LocalDirect && entry.Status == EntryStatus.Enabled)
+            // ---- 上游健康巡检（本机直出没有上游，跳过；巡检开关关掉时整段跳过）----
+            if (patrolEnabled && entry.OutboundMode != OutboundMode.LocalDirect && entry.Status == EntryStatus.Enabled)
             {
                 var (ok, error) = await UpstreamProbe.Socks5Async(entry.Address, entry.Port, entry.SocksUser, entry.SocksPass, ct);
                 entry.LastHealthAt = now;
@@ -222,6 +224,23 @@ internal sealed class GuardianWorker(
             }
         }
 
+        // ---- 站内通知只留 30 天，每天清一次 ----
+        if (_lastNoticePurge is null || now - _lastNoticePurge.Value >= TimeSpan.FromHours(24))
+        {
+            _lastNoticePurge = now;
+            try
+            {
+                var removedNotices = await db.PanelNotifications
+                    .Where(n => n.CreatedAt < now.AddDays(-30))
+                    .ExecuteDeleteAsync(ct);
+                if (removedNotices > 0) log.LogInformation("清理过期站内通知 {Count} 条", removedNotices);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "清理站内通知失败");
+            }
+        }
+
         // ---- 面板证书到期提醒 ----
         if (services.GetService(typeof(ExitLink.Web.Services.PanelTls)) is ExitLink.Web.Services.PanelTls tls &&
             tls.Expires is { } certExpiry)
@@ -253,6 +272,18 @@ internal sealed class GuardianWorker(
         if (_sent.TryGetValue(key, out var last) && now - last < window) return;
         _sent[key] = now;
         await notifier.SendAsync(target, alert, ct);
+
+        // 不管有没有配 webhook / Telegram，都往站内通知表写一条，右上角铃铛能直接看到。
+        db.PanelNotifications.Add(new Domain.Entities.PanelNotification
+        {
+            Kind = alert.Kind,
+            Level = alert.Level.ToString().ToLowerInvariant(),
+            Title = Shorten(alert.Title, 200),
+            Message = Shorten(alert.Message, 1000),
+            IpEntryId = alert.IpEntryId,
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
         log.LogInformation("告警：{Title} {Message}", alert.Title, alert.Message);
     }
 
@@ -262,5 +293,8 @@ internal sealed class GuardianWorker(
     private static string Giga(long bytes) => $"{bytes / 1024d / 1024 / 1024:0.##} GB";
 
     private static string Shorten(string? value)
-        => value is null ? string.Empty : value.Length <= 256 ? value : value[..256];
+        => Shorten(value, 256);
+
+    private static string Shorten(string? value, int max)
+        => value is null ? string.Empty : value.Length <= max ? value : value[..max];
 }
