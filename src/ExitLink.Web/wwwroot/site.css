@@ -1625,3 +1625,115 @@ body {
 .app-shell .mud-radio .mud-icon-root {
   border-radius: 6px;
 }
+
+/* ==========================================================================
+   运维中心 · 节点运维表格
+   ========================================================================== */
+.ops-toolbar.mud-paper {
+  padding: 14px 16px 6px;
+  margin-bottom: 14px;
+}
+
+.ops-toolbar .mud-grid {
+  margin: -4px;
+}
+
+.ops-entry-table .mud-table-cell {
+  vertical-align: middle;
+}
+
+.ops-entry-name {
+  font-weight: 650;
+  color: var(--sk-text);
+}
+
+.ops-entry-sub {
+  margin-top: 2px;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--sk-muted);
+  overflow-wrap: anywhere;
+}
+
+.ops-entry-warn {
+  color: #b45309;
+}
+
+.ops-usage-bar.mud-progress-linear {
+  width: 132px;
+  max-width: 100%;
+  margin-bottom: 4px;
+  border-radius: 999px;
+}
+
+.ops-exp-overdue {
+  color: #dc2626;
+  font-weight: 700;
+}
+
+.ops-exp-soon {
+  color: #c2410c;
+  font-weight: 650;
+}
+
+.ops-row-actions {
+  white-space: nowrap;
+}
+
+.ops-row-actions .mud-icon-button {
+  margin-inline-start: -4px;
+}
+
+.ops-file-input {
+  max-width: 190px;
+  font-size: 0.82rem;
+  color: var(--sk-muted);
+}
+
+.ops-link-row {
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--sk-border-soft);
+  border-radius: 14px;
+  background: var(--sk-surface-soft);
+}
+
+.ops-link-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.ops-link-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: #334155;
+  word-break: break-all;
+}
+
+.ops-link-qr {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.ops-link-qr img {
+  padding: 8px;
+  border: 1px solid var(--sk-border-soft);
+  border-radius: 14px;
+  background: #fff;
+}
+
+@media (max-width: 960px) {
+  .ops-usage-bar.mud-progress-linear {
+    width: 100%;
+  }
+
+  .ops-row-actions {
+    white-space: normal;
+  }
+}

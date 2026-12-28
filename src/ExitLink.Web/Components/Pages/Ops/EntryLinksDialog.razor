@@ -1,0 +1,108 @@
+@using ExitLink.Application.IpPool
+@using QRCoder
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.Link" Size="Size.Small" />
+            <MudText Typo="Typo.h6">节点 #@EntryId 的客户端链接</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+        }
+        else if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Warning">@_error</MudAlert>
+        }
+        else if (_share is not null)
+        {
+            <MudText Typo="Typo.body2" Class="mb-1">
+                出口：<b>@_share.Alias</b> · 客户端入口：<b>@_share.ClientEntryHost</b> · 上游：@_share.OutboundEndpoint
+            </MudText>
+            <MudText Typo="Typo.caption" Class="mud-text-secondary mb-3">
+                链接里带着入口密码，等于账号；发一个客户就只发对应的那一行。
+            </MudText>
+
+            @foreach (var (protocol, link) in _share.Links)
+            {
+                <div class="ops-link-row">
+                    <div class="ops-link-head">
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info">@protocol</MudChip>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => CopyAsync(link)">复制</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => ShowQr(link)">二维码</MudButton>
+                    </div>
+                    <div class="ops-link-text">@link</div>
+                </div>
+            }
+
+            @if (_qr is not null)
+            {
+                <div class="ops-link-qr">
+                    <img src="@_qr" alt="节点链接二维码" width="168" height="168" />
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary">手机客户端扫码导入；换协议就点上面的「二维码」</MudText>
+                </div>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="() => MudDialog.Close()">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public long EntryId { get; set; }
+    [Parameter] public Func<long, Task<IpEntryLinkShareInfo>>? Loader { get; set; }
+
+    private IpEntryLinkShareInfo? _share;
+    private string? _error;
+    private string? _qr;
+    private bool _loading = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Loader is null)
+        {
+            _error = "没有配置链接生成器";
+            _loading = false;
+            return;
+        }
+        try
+        {
+            _share = await Loader(EntryId);
+            if (_share.Links.Count > 0) SetQr(_share.Links.Values.First());
+        }
+        catch (Exception ex)
+        {
+            _error = "取链接失败：" + ex.Message;
+        }
+        _loading = false;
+    }
+
+    private void ShowQr(string link) => SetQr(link);
+
+    private void SetQr(string link)
+    {
+        using var data = QRCodeGenerator.GenerateQrCode(link, QRCodeGenerator.ECCLevel.M);
+        using var png = new PngByteQRCode(data);
+        _qr = "data:image/png;base64," + Convert.ToBase64String(png.GetGraphic(6));
+    }
+
+    private async Task CopyAsync(string text)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            Snackbar.Add("已复制到剪贴板", Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add("浏览器不让复制，手动选中吧", Severity.Warning);
+        }
+    }
+}

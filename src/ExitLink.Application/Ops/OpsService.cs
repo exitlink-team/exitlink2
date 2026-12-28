@@ -31,7 +31,28 @@ public record EntryOpsInfo(
     int HealthFailures,
     DateTime? LastHealthAt,
     string? HealthError,
-    string? AutoDisabledReason);
+    string? AutoDisabledReason,
+    string Address = "",
+    int Port = 0,
+    string SocksUser = "",
+    string SocksPass = "",
+    string? Remark = null,
+    DateTime? CreatedAt = null);
+
+/// <summary>运维页的行内编辑。DateTime 一律 UTC；Touch* 为 true 才写入，false 表示保持原值。</summary>
+public record EntryOpsEdit(
+    long Id,
+    string? Remark = null,
+    bool TouchExpiry = false,
+    DateTime? ExpiresAtUtc = null,
+    bool TouchQuota = false,
+    long? QuotaBytes = null,
+    bool? AutoRemoveOnFailure = null,
+    EntryStatus? Status = null,
+    string? Address = null,
+    int? Port = null,
+    string? SocksUser = null,
+    string? SocksPass = null);
 
 public record EntryOpsBatch(
     IReadOnlyCollection<long> Ids,
@@ -74,6 +95,21 @@ public interface IOpsService
     Task BatchUpdateAsync(EntryOpsBatch batch, CancellationToken ct);
     Task<string> ExportCsvAsync(CancellationToken ct);
     Task<CsvImportResult> ImportCsvAsync(string csv, CancellationToken ct);
+
+    /// <summary>行内编辑：备注 / 到期 / 配额 / 自动摘除 / 状态；带上 Address 时才重建上游与入站。</summary>
+    Task UpdateEntryAsync(EntryOpsEdit edit, CancellationToken ct);
+
+    /// <summary>单节点启停（行内开关用），启用时顺手清掉上一次自动停用的原因。</summary>
+    Task SetEntryStatusAsync(long id, EntryStatus status, CancellationToken ct);
+
+    /// <summary>单节点自动摘除开关。</summary>
+    Task SetEntryAutoRemoveAsync(long id, bool autoRemove, CancellationToken ct);
+
+    /// <summary>删除节点（同时从 Xray 里摘掉入站与用户）。</summary>
+    Task DeleteEntryAsync(long id, CancellationToken ct);
+
+    /// <summary>取该节点的分协议客户端链接，用于「复制链接 / 二维码」。</summary>
+    Task<IpEntryLinkShareInfo> GetEntryLinksAsync(long id, CancellationToken ct);
 }
 
 public record GatewayOpsSettings(
@@ -232,7 +268,8 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
             var used = usage.GetValueOrDefault(e.Id);
             return new EntryOpsInfo(e.Id, LinkAliasName(e.Remark, e.Address, e.OutboundMode), e.Status,
                 e.ExpiresAt, e.QuotaBytes, used.Up + used.Down, e.AutoRemoveOnFailure,
-                e.HealthFailures, e.LastHealthAt, e.HealthError, e.AutoDisabledReason);
+                e.HealthFailures, e.LastHealthAt, e.HealthError, e.AutoDisabledReason,
+                e.Address, e.Port, e.SocksUser, e.SocksPass, e.Remark, e.CreatedAt);
         }).ToList();
     }
 
@@ -273,6 +310,73 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
         var list = ids.Distinct().ToArray();
         await db.EntryTrafficDailies.Where(d => list.Contains(d.IpEntryId)).ExecuteDeleteAsync(ct);
     }
+
+    public async Task UpdateEntryAsync(EntryOpsEdit edit, CancellationToken ct)
+    {
+        var current = await db.IpEntries.AsNoTracking().FirstOrDefaultAsync(e => e.Id == edit.Id, ct)
+            ?? throw new InvalidOperationException("节点不存在，可能已被删除，刷新后再试");
+
+        // 改上游（地址/端口/账号/密码/备注）走主服务，入站会按新账号整体重建。
+        if (!string.IsNullOrWhiteSpace(edit.Address))
+        {
+            await entries.UpdateAsync(new IpEntryUpdateInput(
+                edit.Id,
+                edit.Address.Trim(),
+                edit.Port ?? current.Port,
+                string.IsNullOrWhiteSpace(edit.SocksUser) ? current.SocksUser : edit.SocksUser.Trim(),
+                edit.SocksPass ?? current.SocksPass,
+                string.IsNullOrWhiteSpace(edit.Remark) ? null : edit.Remark.Trim()), ct);
+        }
+
+        var entry = await db.IpEntries.FirstAsync(e => e.Id == edit.Id, ct);
+
+        // 只改备注时不动上游，避免无谓的 Xray 重建。
+        if (string.IsNullOrWhiteSpace(edit.Address) && edit.Remark is not null)
+            entry.Remark = string.IsNullOrWhiteSpace(edit.Remark) ? null : edit.Remark.Trim();
+
+        if (edit.TouchExpiry) entry.ExpiresAt = edit.ExpiresAtUtc;
+        if (edit.TouchQuota) entry.QuotaBytes = edit.QuotaBytes;
+        if (edit.AutoRemoveOnFailure is { } autoRemove) entry.AutoRemoveOnFailure = autoRemove;
+        entry.UpdatedAt = DateTime.UtcNow;
+
+        // 手动启用 / 延长到期：清掉上一次「自动停用」的标记，状态才说得清。
+        if (edit.Status == EntryStatus.Enabled)
+        {
+            entry.AutoDisabledReason = null;
+            entry.HealthFailures = 0;
+            entry.HealthError = null;
+        }
+        await db.SaveChangesAsync(ct);
+
+        if (edit.Status is { } status && status != entry.Status)
+            await entries.ChangeStatusAsync(edit.Id, status, ct);
+    }
+
+    public async Task SetEntryStatusAsync(long id, EntryStatus status, CancellationToken ct)
+    {
+        var entry = await db.IpEntries.FirstOrDefaultAsync(e => e.Id == id, ct)
+            ?? throw new InvalidOperationException("节点不存在，可能已被删除");
+        if (status == EntryStatus.Enabled)
+        {
+            entry.AutoDisabledReason = null;
+            entry.HealthFailures = 0;
+            entry.HealthError = null;
+            entry.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
+        await entries.ChangeStatusAsync(id, status, ct);
+    }
+
+    public async Task SetEntryAutoRemoveAsync(long id, bool autoRemove, CancellationToken ct)
+        => await db.IpEntries.Where(e => e.Id == id).ExecuteUpdateAsync(s => s
+            .SetProperty(e => e.AutoRemoveOnFailure, autoRemove)
+            .SetProperty(e => e.UpdatedAt, DateTime.UtcNow), ct);
+
+    public async Task DeleteEntryAsync(long id, CancellationToken ct)
+        => await entries.DeleteAsync(id, ct);
+
+    public async Task<IpEntryLinkShareInfo> GetEntryLinksAsync(long id, CancellationToken ct)
+        => await entries.BuildLinkShareInfoAsync(id, ct);
 
     public async Task<GatewayOpsSettings> GetGatewayOpsAsync(CancellationToken ct)
     {
@@ -381,7 +485,7 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
               .Append(row?.Port ?? 0).Append(',')
               .Append(Csv(row?.Remark)).Append(',')
               .Append(item.Status == EntryStatus.Enabled ? "enabled" : "disabled").Append(',')
-              .Append(item.ExpiresAt?.ToString("yyyy-MM-dd") ?? string.Empty).Append(',')
+              .Append(item.ExpiresAt is { } exp ? exp.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm") : string.Empty).Append(',')
               .Append(item.QuotaBytes is { } q ? (q / 1024d / 1024 / 1024).ToString("0.##") : string.Empty).Append(',')
               .Append((item.UsedBytes / 1024d / 1024 / 1024).ToString("0.##")).Append(',')
               .Append(item.AutoRemoveOnFailure ? "1" : "0").Append(',')
@@ -389,7 +493,8 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
               .Append(Csv(item.HealthError));
             sb.AppendLine();
         }
-        return sb.ToString();
+        // BOM 让 Excel 双击打开时按 UTF-8 解析，中文备注不乱码。
+        return "\uFEFF" + sb;
     }
 
     public async Task<CsvImportResult> ImportCsvAsync(string csv, CancellationToken ct)
@@ -437,12 +542,18 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
         return new CsvImportResult(updated, errors);
     }
 
+    /// <summary>CSV 里的时间按北京时间读，只写日期时按当天 00:00 算；入库统一转 UTC。</summary>
     private static DateTime? ParseDate(string? raw)
     {
         var value = raw?.Trim();
         if (string.IsNullOrEmpty(value)) return null;
-        return DateTime.TryParse(value, out var dt) ? DateTime.SpecifyKind(dt.Date, DateTimeKind.Utc) : null;
+        if (!DateTime.TryParse(value, out var dt)) return null;
+        var panelLocal = DateTime.SpecifyKind(dt, DateTimeKind.Unspecified);
+        return DateTime.SpecifyKind(panelLocal - PanelOffset, DateTimeKind.Utc);
     }
+
+    /// <summary>面板统一显示北京时间（无夏令时，固定 UTC+8），不依赖服务器时区。</summary>
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
 
     private static long? ParseQuota(string? raw)
     {

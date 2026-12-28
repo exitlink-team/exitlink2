@@ -15,6 +15,7 @@
 @inject ISnackbar Snackbar
 @inject NavigationManager Nav
 @inject IJSRuntime JS
+@inject IDialogService Dialog
 
 <PageTitle>运维中心 - ExitLink</PageTitle>
 
@@ -76,51 +77,152 @@
     </MudTabPanel>
 
     <MudTabPanel Text="节点运维" Icon="@Icons.Material.Filled.Tune">
-        <div class="d-flex flex-wrap gap-2 align-center mb-3">
-            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(status: EntryStatus.Enabled)">批量启用</MudButton>
-            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(status: EntryStatus.Disabled)">批量停用</MudButton>
-            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setAutoRemove: true, autoRemove: true)">打开自动摘除</MudButton>
-            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setAutoRemove: true, autoRemove: false)">关闭自动摘除</MudButton>
-            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="ResetUsageAsync" Color="Color.Warning">清零用量</MudButton>
-            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="ResetPasswordsAsync" Color="Color.Warning">重置入口密码</MudButton>
-            <MudDatePicker @bind-Date="_expiry" Label="到期日" Variant="Variant.Outlined" Margin="Margin.Dense" DateFormat="yyyy-MM-dd" />
-            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setExpiry: true)">套用到期日</MudButton>
-            <MudNumericField @bind-Value="_quotaGb" T="double?" Label="配额(GB，留空=不限)" Variant="Variant.Outlined" Margin="Margin.Dense" Min="0" />
-            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setQuota: true)">套用配额</MudButton>
-            <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="/ops/export.csv">导出 CSV</MudButton>
-            <form method="post" action="/ops/import.csv" enctype="multipart/form-data" class="d-flex gap-2 align-center">
-                <input type="file" name="file" accept=".csv,text/csv" class="mud-input-slot" />
-                <button type="submit" class="mud-button-root mud-button mud-button-outlined mud-button-outlined-size-small mud-typography-body2">导入 CSV</button>
-            </form>
-        </div>
+        <MudPaper Elevation="0" Class="app-toolbar ops-toolbar">
+            <MudGrid Spacing="2">
+                <MudItem xs="12" md="4">
+                    <MudTextField @bind-Value="_search" @bind-Value:after="StateHasChanged" Immediate="true"
+                                  Placeholder="搜索备注 / 地址 / ID" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true" />
+                </MudItem>
+                <MudItem xs="6" md="2">
+                    <MudSelect T="EntryStatus?" @bind-Value="_statusFilter" Label="状态"
+                               Variant="Variant.Outlined" Margin="Margin.Dense">
+                        <MudSelectItem Value="@((EntryStatus?)null)">全部</MudSelectItem>
+                        <MudSelectItem Value="@((EntryStatus?)EntryStatus.Enabled)">启用</MudSelectItem>
+                        <MudSelectItem Value="@((EntryStatus?)EntryStatus.Disabled)">停用</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="6" md="6" Class="d-flex align-center flex-wrap gap-2">
+                    <MudChip T="string" Size="Size.Small" Color="@(_selected.Count > 0 ? Color.Primary : Color.Default)">
+                        已选 @_selected.Count / @_entries.Count
+                    </MudChip>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(status: EntryStatus.Enabled))">批量启用</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(status: EntryStatus.Disabled))">批量停用</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(setAutoRemove: true, autoRemove: true))">开自动摘除</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(setAutoRemove: true, autoRemove: false))">关自动摘除</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Warning" OnClick="ResetUsageAsync">清零用量</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Warning" OnClick="ResetPasswordsAsync">重置入口密码</MudButton>
+                </MudItem>
 
-        <MudTable Items="@_entries" MultiSelection="true" @bind-SelectedItems="_selected" Dense="true" Hover="true"
-                  Breakpoint="Breakpoint.Md" Loading="_loading">
+                <MudItem xs="12"><MudDivider Class="my-1" /></MudItem>
+
+                <MudItem xs="6" md="2">
+                    <MudDatePicker @bind-Date="_expiry" Label="到期日期" Variant="Variant.Outlined" Margin="Margin.Dense" DateFormat="yyyy-MM-dd" />
+                </MudItem>
+                <MudItem xs="6" md="2">
+                    <MudTimePicker @bind-Time="_expiryTime" Label="到期时刻" Variant="Variant.Outlined" Margin="Margin.Dense" TimeFormat="HH:mm" />
+                </MudItem>
+                <MudItem xs="6" md="2" Class="d-flex align-center">
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(setExpiry: true))">套用到期</MudButton>
+                </MudItem>
+                <MudItem xs="6" md="3">
+                    <MudNumericField @bind-Value="_quotaGb" T="double?" Label="配额(GB，留空=不限)" Variant="Variant.Outlined" Margin="Margin.Dense" Min="0" />
+                </MudItem>
+                <MudItem xs="6" md="3" Class="d-flex align-center flex-wrap gap-2">
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(setQuota: true))">套用配额</MudButton>
+                </MudItem>
+
+                <MudItem xs="12" Class="d-flex align-center flex-wrap gap-2">
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="/ops/export.csv" StartIcon="@Icons.Material.Filled.FileDownload">导出 CSV</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="DownloadTemplateAsync" StartIcon="@Icons.Material.Filled.Description">下载导入模板</MudButton>
+                    <form method="post" action="/ops/import.csv" enctype="multipart/form-data" class="d-flex gap-2 align-center">
+                        <input type="file" name="file" accept=".csv,text/csv" class="ops-file-input" />
+                        <button type="submit" class="mud-button-root mud-button mud-button-outlined mud-button-outlined-size-small mud-typography-body2">导入 CSV</button>
+                    </form>
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+
+        <MudTable Items="@Filtered" MultiSelection="true" @bind-SelectedItems="_selected" Dense="true" Hover="true"
+                  Breakpoint="Breakpoint.Lg" Loading="_loading" Class="ops-entry-table">
             <HeaderContent>
                 <MudTh>ID</MudTh>
                 <MudTh>节点</MudTh>
                 <MudTh>状态</MudTh>
-                <MudTh>累计用量</MudTh>
-                <MudTh>配额</MudTh>
-                <MudTh>到期</MudTh>
-                <MudTh>上游失败</MudTh>
+                <MudTh>用量</MudTh>
+                <MudTh>到期（北京时间）</MudTh>
+                <MudTh>巡检</MudTh>
                 <MudTh>自动摘除</MudTh>
-                <MudTh>最近错误 / 停用原因</MudTh>
+                <MudTh Class="text-right">操作</MudTh>
             </HeaderContent>
             <RowTemplate>
-                <MudTd>@context.Id</MudTd>
-                <MudTd>@context.Alias</MudTd>
-                <MudTd>@(context.Status == EntryStatus.Enabled ? "启用" : "停用")</MudTd>
-                <MudTd>@Gb(context.UsedBytes)</MudTd>
-                <MudTd>@(context.QuotaBytes is { } q ? Gb(q) : "不限")</MudTd>
-                <MudTd>@(context.ExpiresAt?.ToString("yyyy-MM-dd") ?? "长期")</MudTd>
-                <MudTd>@context.HealthFailures</MudTd>
-                <MudTd>@(context.AutoRemoveOnFailure ? "开" : "关")</MudTd>
-                <MudTd Class="mud-text-secondary">@Trim(context.AutoDisabledReason ?? context.HealthError)</MudTd>
+                <MudTd DataLabel="ID">@context.Id</MudTd>
+                <MudTd DataLabel="节点">
+                    <div class="ops-entry-name">@context.Alias</div>
+                    <div class="ops-entry-sub">@context.Address:@context.Port · @context.SocksUser</div>
+                </MudTd>
+                <MudTd DataLabel="状态">
+                    <MudChip T="string" Size="Size.Small" Color="@StatusColor(context)" OnClick="@(e => ToggleStatusAsync(context))">
+                        @StatusText(context)
+                    </MudChip>
+                    @if (!string.IsNullOrWhiteSpace(context.AutoDisabledReason))
+                    {
+                        <div class="ops-entry-sub ops-entry-warn">@Trim(context.AutoDisabledReason)</div>
+                    }
+                </MudTd>
+                <MudTd DataLabel="用量">
+                    @if (context.QuotaBytes is { } quota && quota > 0)
+                    {
+                        <MudProgressLinear Value="UsagePercent(context)" Color="@UsageColor(context)" Rounded="true" Size="Size.Small" Class="ops-usage-bar" />
+                        <div class="ops-entry-sub">@Gb(context.UsedBytes) / @Gb(quota)</div>
+                    }
+                    else
+                    {
+                        <div>@Gb(context.UsedBytes)</div>
+                        <div class="ops-entry-sub">不限</div>
+                    }
+                </MudTd>
+                <MudTd DataLabel="到期">
+                    @if (context.ExpiresAt is { } exp)
+                    {
+                        <div class="@ExpiryClass(exp)">@PanelTime(exp)</div>
+                        <div class="ops-entry-sub">@ExpiryHint(exp)</div>
+                    }
+                    else
+                    {
+                        <span class="mud-text-secondary">长期</span>
+                    }
+                </MudTd>
+                <MudTd DataLabel="巡检">
+                    @if (context.HealthFailures > 0)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">@context.HealthFailures 次</MudChip>
+                    }
+                    else
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Success">正常</MudChip>
+                    }
+                    <div class="ops-entry-sub">@(context.LastHealthAt is { } t ? PanelTime(t) : "未巡检")</div>
+                    @if (!string.IsNullOrWhiteSpace(context.HealthError))
+                    {
+                        <div class="ops-entry-sub ops-entry-warn">@Trim(context.HealthError)</div>
+                    }
+                </MudTd>
+                <MudTd DataLabel="自动摘除">
+                    <MudSwitch Value="context.AutoRemoveOnFailure" ValueChanged="@((bool v) => ToggleAutoRemoveAsync(context, v))"
+                               Color="Color.Success" Size="Size.Small" />
+                </MudTd>
+                <MudTd DataLabel="操作" Class="text-right ops-row-actions">
+                    <MudTooltip Text="编辑（备注 / 到期 / 配额 / 上游）">
+                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" OnClick="@(() => EditAsync(context))" />
+                    </MudTooltip>
+                    <MudTooltip Text="客户端链接 / 二维码">
+                        <MudIconButton Icon="@Icons.Material.Filled.Link" Size="Size.Small" OnClick="@(() => ShowLinksAsync(context))" />
+                    </MudTooltip>
+                    <MudTooltip Text="清零该节点用量">
+                        <MudIconButton Icon="@Icons.Material.Filled.RestartAlt" Size="Size.Small" OnClick="@(() => ResetOneAsync(context))" />
+                    </MudTooltip>
+                    <MudTooltip Text="删除节点">
+                        <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteAsync(context))" />
+                    </MudTooltip>
+                </MudTd>
             </RowTemplate>
+            <NoRecordsContent>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary py-4">没有匹配的节点，换个关键词或筛选条件试试。</MudText>
+            </NoRecordsContent>
         </MudTable>
         <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">
-            CSV 列：id,address,port,remark,status,expires_at,quota_gb,used_gb,auto_remove,health_failures,last_error（导入只认前 9 列，按 id 更新）
+            点状态标签可快速启停；CSV 列：id,address,port,remark,status,expires_at,quota_gb,used_gb,auto_remove,health_failures,last_error（导入只认前 9 列，expires_at 支持 yyyy-MM-dd 或 yyyy-MM-dd HH:mm，按北京时间解析）
         </MudText>
     </MudTabPanel>
 
@@ -260,7 +362,11 @@
     private string? _cfToken;
 
     private DateTime? _expiry;
+    private TimeSpan? _expiryTime = new(23, 59, 0);
     private double? _quotaGb;
+    private string? _search;
+    private EntryStatus? _statusFilter;
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
 
     private string _subName = string.Empty;
     private long? _subEntryId;
@@ -331,8 +437,14 @@
 
         var ids = _selected.Select(e => e.Id).ToArray();
         var quotaBytes = _quotaGb is { } gb and > 0 ? (long?)(gb * 1024 * 1024 * 1024) : null;
+        DateTime? expiryUtc = null;
+        if (_expiry is { } date)
+        {
+            var panelLocal = DateTime.SpecifyKind(date.Date + (_expiryTime ?? new TimeSpan(23, 59, 0)), DateTimeKind.Unspecified);
+            expiryUtc = DateTime.SpecifyKind(panelLocal - PanelOffset, DateTimeKind.Utc);
+        }
         await Ops.BatchUpdateAsync(new EntryOpsBatch(ids,
-            setExpiry, _expiry is null ? null : DateTime.SpecifyKind(_expiry.Value.Date, DateTimeKind.Utc),
+            setExpiry, expiryUtc,
             setQuota, quotaBytes,
             setAutoRemove, autoRemove,
             status), CancellationToken.None);
@@ -498,6 +610,154 @@
         _totpEnabled = false;
         _totpCode = string.Empty;
         Snackbar.Add("两步验证已关闭", Severity.Warning);
+    }
+
+    private IReadOnlyList<EntryOpsInfo> Filtered
+    {
+        get
+        {
+            var keyword = _search?.Trim();
+            return _entries
+                .Where(e => _statusFilter is null || e.Status == _statusFilter)
+                .Where(e => string.IsNullOrEmpty(keyword)
+                    || e.Alias.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                    || e.Address.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                    || (e.Remark?.Contains(keyword, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || e.Id.ToString() == keyword)
+                .ToList();
+        }
+    }
+
+    private static string PanelTime(DateTime utc) => utc.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm");
+
+    private static string StatusText(EntryOpsInfo e)
+        => e.Status == EntryStatus.Enabled
+            ? "启用"
+            : string.IsNullOrWhiteSpace(e.AutoDisabledReason) ? "停用" : "自动停用";
+
+    private static Color StatusColor(EntryOpsInfo e)
+        => e.Status == EntryStatus.Enabled
+            ? Color.Success
+            : string.IsNullOrWhiteSpace(e.AutoDisabledReason) ? Color.Default : Color.Warning;
+
+    private static double UsagePercent(EntryOpsInfo e)
+        => e.QuotaBytes is { } q && q > 0 ? Math.Clamp(e.UsedBytes * 100d / q, 0, 100) : 0;
+
+    private static Color UsageColor(EntryOpsInfo e)
+    {
+        var pct = UsagePercent(e);
+        return pct >= 100 ? Color.Error : pct >= 80 ? Color.Warning : Color.Primary;
+    }
+
+    private static string ExpiryClass(DateTime utc)
+        => utc <= DateTime.UtcNow ? "ops-exp-overdue"
+            : utc <= DateTime.UtcNow.AddDays(3) ? "ops-exp-soon" : string.Empty;
+
+    private static string ExpiryHint(DateTime utc)
+    {
+        var left = utc - DateTime.UtcNow;
+        if (left <= TimeSpan.Zero) return "已过期";
+        if (left.TotalHours < 48) return $"剩 {Math.Max(0, (int)left.TotalHours)} 小时";
+        return $"剩 {(int)left.TotalDays} 天";
+    }
+
+    private async Task EditAsync(EntryOpsInfo entry)
+    {
+        var parameters = new DialogParameters<EntryEditDialog> { { x => x.Entry, entry } };
+        var dialog = await Dialog.ShowAsync<EntryEditDialog>("", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = false });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not EntryOpsEdit edit) return;
+
+        try
+        {
+            await Ops.UpdateEntryAsync(edit, CancellationToken.None);
+            Snackbar.Add($"节点 {entry.Id} 已保存", Severity.Success);
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("保存失败：" + ex.Message, Severity.Error, cfg => cfg.RequireInteraction = true);
+        }
+    }
+
+    private async Task ShowLinksAsync(EntryOpsInfo entry)
+    {
+        var parameters = new DialogParameters<EntryLinksDialog>
+        {
+            { x => x.EntryId, entry.Id },
+            { x => x.Loader, new Func<long, Task<IpEntryLinkShareInfo>>(id => Ops.GetEntryLinksAsync(id, CancellationToken.None)) }
+        };
+        var dialog = await Dialog.ShowAsync<EntryLinksDialog>("", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true });
+        await dialog.Result;
+    }
+
+    private async Task ToggleStatusAsync(EntryOpsInfo entry)
+    {
+        var target = entry.Status == EntryStatus.Enabled ? EntryStatus.Disabled : EntryStatus.Enabled;
+        try
+        {
+            await Ops.SetEntryStatusAsync(entry.Id, target, CancellationToken.None);
+            Snackbar.Add(target == EntryStatus.Enabled ? $"节点 {entry.Id} 已启用" : $"节点 {entry.Id} 已停用", Severity.Success);
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("操作失败：" + ex.Message, Severity.Error, cfg => cfg.RequireInteraction = true);
+        }
+    }
+
+    private async Task ToggleAutoRemoveAsync(EntryOpsInfo entry, bool value)
+    {
+        await Ops.SetEntryAutoRemoveAsync(entry.Id, value, CancellationToken.None);
+        Snackbar.Add($"节点 {entry.Id} 自动摘除已{(value ? "打开" : "关闭")}", Severity.Info);
+        await ReloadAsync();
+    }
+
+    private async Task ResetOneAsync(EntryOpsInfo entry)
+    {
+        await Ops.ResetUsageAsync([entry.Id], CancellationToken.None);
+        Snackbar.Add($"节点 {entry.Id} 用量已清零", Severity.Success);
+        await ReloadAsync();
+    }
+
+    private async Task DeleteAsync(EntryOpsInfo entry)
+    {
+        var dialog = await Dialog.ShowAsync<ConfirmDialog>("", new DialogParameters<ConfirmDialog>
+        {
+            { x => x.Title, "删除节点" },
+            { x => x.Message, $"确定删除节点 #{entry.Id}（{entry.Alias}）？" },
+            { x => x.Detail, "会同时从 Xray 摘掉它的入站、按流量规则和出站；客户手里的链接立刻失效，这个动作不可撤销。" },
+            { x => x.ConfirmText, "删除" },
+            { x => x.Color, Color.Error }
+        }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled) return;
+
+        try
+        {
+            await Ops.DeleteEntryAsync(entry.Id, CancellationToken.None);
+            Snackbar.Add($"节点 {entry.Id} 已删除", Severity.Success);
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("删除失败：" + ex.Message, Severity.Error, cfg => cfg.RequireInteraction = true);
+        }
+    }
+
+    private async Task DownloadTemplateAsync()
+    {
+        const string header = "id,address,port,remark,status,expires_at,quota_gb,used_gb,auto_remove,health_failures,last_error";
+        var csv = "\uFEFF" + string.Join("\n",
+            header,
+            "1,203.0.113.10,1080,客户A,enabled,2027-01-31 23:59,100,0,1,0,",
+            "2,203.0.113.11,1080,客户B,disabled,2027-02-28 23:59,50,0,0,0,");
+        var uri = "data:text/csv;charset=utf-8;base64," + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(csv));
+        await JS.InvokeVoidAsync("eval",
+            $"const a=document.createElement('a');a.href='{uri}';a.download='exitlink-ops-template.csv';document.body.appendChild(a);a.click();a.remove();");
+        Snackbar.Add("模板已下载：只改 id 和需要的列，导入时按 id 覆盖", Severity.Info);
     }
 
     private static string Gb(long bytes) => $"{bytes / 1024d / 1024 / 1024:0.##} GB";
