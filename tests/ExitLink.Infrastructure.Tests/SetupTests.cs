@@ -72,7 +72,7 @@ public sealed class SetupTests
         {
             Assert.False(ready.IsCompleted);
             Assert.NotNull(context.Database.CurrentTransaction);
-            Assert.Equal(3, await context.IpEntryProtocols.CountAsync(token));
+            Assert.Equal(5, await context.IpEntryProtocols.CountAsync(token));
             return "test";
         });
         var request = new SetupRequest
@@ -280,7 +280,7 @@ public sealed class SetupTests
             var winner = Assert.Single(results, name => name is not null);
             Assert.Equal(winner, (await db.Users.SingleAsync(ct)).Username);
             Assert.Equal(1, await db.GatewayConfigs.CountAsync(ct));
-            Assert.Equal(3, await db.Protocols.CountAsync(ct));
+            Assert.Equal(5, await db.Protocols.CountAsync(ct));
         }
         finally { dir.Delete(recursive: true); }
     }

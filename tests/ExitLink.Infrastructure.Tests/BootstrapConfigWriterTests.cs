@@ -168,7 +168,7 @@ public sealed class BootstrapConfigWriterTests
         Assert.Equal(entry.SocksUser, server["users"]![0]!["user"]!.GetValue<string>());
         Assert.Equal(entry.SocksPass, server["users"]![0]!["pass"]!.GetValue<string>());
 
-        var handler = XrayGrpcController.BuildSocksInboundHandlerConfig(protocol, fixture.Gateway.BootstrapTemplate,
+        var handler = XrayGrpcController.BuildAccountInboundHandlerConfig(protocol, fixture.Gateway.BootstrapTemplate,
             [entry]);
         var grpc = global::Xray.Proxy.Socks.ServerConfig.Parser.ParseFrom(handler.ProxySettings.Value);
         Assert.Equal(global::Xray.Proxy.Socks.AuthType.Password, grpc.AuthType);

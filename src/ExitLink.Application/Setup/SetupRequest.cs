@@ -12,6 +12,10 @@ public sealed class SetupRequest
     public int VmessPort { get; init; } = 10086;
     public bool SocksEnabled { get; init; }
     public int SocksPort { get; init; } = 5001;
+    public bool HttpEnabled { get; init; }
+    public int HttpPort { get; init; } = 8080;
+    public bool HttpsEnabled { get; init; }
+    public int HttpsPort { get; init; } = 8443;
     public bool ManualKey { get; init; }
     public string? PrivateKey { get; init; }
     public string? Target { get; init; }

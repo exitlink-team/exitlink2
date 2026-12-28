@@ -10,9 +10,13 @@ namespace ExitLink.Application.Common;
 /// </summary>
 public static class XrayInboundUsers
 {
-    /// <summary>通过 AlterInbound(AddUser/RemoveUser) 管理入站用户的协议；SOCKS 入站账号靠整入站重建。</summary>
+    /// <summary>通过 AlterInbound(AddUser/RemoveUser) 管理入站用户的协议；SOCKS / HTTP / HTTPS 入站账号靠整入站重建。</summary>
     public static bool UsesInboundUserManager(ProtocolCode code)
         => code is ProtocolCode.Vless or ProtocolCode.Vmess;
+
+    /// <summary>账号密码入站（SOCKS5 / HTTP / HTTPS）统一使用同一套账号规则。</summary>
+    public static bool UsesAccountRebuild(ProtocolCode code)
+        => InboundProtocolNames.IsAccountProtocol(code);
 
     // SOCKS 上游账号同时用于客户端认证和路由。只有本机直出没有上游，才用节点凭据。
     public static (string User, string Pass) SocksAccount(IpEntry entry)
@@ -21,25 +25,30 @@ public static class XrayInboundUsers
             ? (StandardUuid.Parse(entry.Uuid).ToStandard(), entry.InboundPassword)
             : (entry.SocksUser, entry.SocksPass);
         if (string.IsNullOrWhiteSpace(account.User) || string.IsNullOrWhiteSpace(account.Pass))
-            throw new InvalidOperationException($"节点 {entry.Id} 的 SOCKS5 账号或密码为空");
+            throw new InvalidOperationException($"节点 {entry.Id} 的入站账号或密码为空");
         return account;
     }
 
-    public static string RoutingUser(ProtocolCode code, IpEntry entry, string standardUuid)
-        => code == ProtocolCode.Socks ? SocksAccount(entry).User : standardUuid;
+    /// <summary>SOCKS5 / HTTP / HTTPS 入站共用同一套账号密码，客户端认证的用户名同时是路由键。</summary>
+    public static (string User, string Pass) Account(IpEntry entry) => SocksAccount(entry);
 
-    public const string DuplicateUserError = "SOCKS5 入站按用户名分流，已启用节点不能共用同一个 SOCKS5 用户名";
+    public static string RoutingUser(ProtocolCode code, IpEntry entry, string standardUuid)
+        => InboundProtocolNames.IsAccountProtocol(code) ? Account(entry).User : standardUuid;
+
+    public const string DuplicateUserError = "SOCKS5 / HTTP / HTTPS 入站按用户名分流，已启用节点不能共用同一个用户名";
 
     public static IEnumerable<(string User, string Pass)> SocksAccounts(IEnumerable<IpEntry> entries)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
-            var account = SocksAccount(entry);
+            var account = Account(entry);
             if (!seen.Add(account.User)) throw new InvalidOperationException(DuplicateUserError);
             yield return account;
         }
     }
+
+    public static IEnumerable<(string User, string Pass)> Accounts(IEnumerable<IpEntry> entries) => SocksAccounts(entries);
 
     /// <summary>
     /// 停用条目时要从入站删掉的用户：VLESS/VMess 按调用方给的 UUID 系 email；SOCKS 入站账号靠整入站重建，不在这里删。

@@ -161,6 +161,8 @@ builder.Services.AddScoped<LinkBuilderRegistry>();
 builder.Services.AddScoped<ILinkBuilder, VlessLinkBuilder>();
 builder.Services.AddScoped<ILinkBuilder, VmessLinkBuilder>();
 builder.Services.AddScoped<ILinkBuilder, SocksLinkBuilder>();
+builder.Services.AddScoped<ILinkBuilder, HttpLinkBuilder>();
+builder.Services.AddScoped<ILinkBuilder, HttpsLinkBuilder>();
 
 // Seed
 // 默认 Bootstrap 模板是程序目录里的 xray-bootstrap-template.json，Xray:BootstrapTemplatePath 可以换位置。

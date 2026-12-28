@@ -22,7 +22,8 @@ internal sealed class InboundPort(string tag, string name, bool enabled, string 
             return new InboundPort(tag, title, active, port);
         }
         return [Item("vless", "VLESS · REALITY", gateway.VlessEnabled), Item("vmess", "VMess", gateway.VmessEnabled),
-            Item("socks", "SOCKS5", gateway.SocksEnabled)];
+            Item("socks", "SOCKS5", gateway.SocksEnabled), Item("http", "HTTP", gateway.HttpEnabled),
+            Item("https", "HTTPS · TLS", gateway.HttpsEnabled)];
     }
 
     // 只改用户显式编辑的端口；高级模板里的端口列表和区间保留原样。

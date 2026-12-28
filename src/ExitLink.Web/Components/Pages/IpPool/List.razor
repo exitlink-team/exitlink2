@@ -133,7 +133,7 @@
                 <div class="ip-pool-chip-row ip-pool-protocol-cell">
                     @foreach (var p in context.Protocols)
                     {
-                        <MudChip T="string" Size="Size.Small">@(p == ProtocolCode.Socks ? "SOCKS5" : p == ProtocolCode.Vless ? "VLESS" : "VMess")</MudChip>
+                        <MudChip T="string" Size="Size.Small">@ProtocolLabel(p)</MudChip>
                     }
                     <MudIconButton Icon="@Icons.Material.Filled.QrCode" Color="Color.Primary" Size="Size.Small"
                                    Class="ip-pool-qr-button" title="扫码导入" aria-label="@($"节点 {context.Id} 扫码导入")"
@@ -688,4 +688,14 @@
             Snackbar.Add("批量删除失败：" + ex.Message, Severity.Error);
         }
     }
+
+    private static string ProtocolLabel(ProtocolCode code) => code switch
+    {
+        ProtocolCode.Vless => "VLESS",
+        ProtocolCode.Vmess => "VMess",
+        ProtocolCode.Socks => "SOCKS5",
+        ProtocolCode.Http => "HTTP",
+        ProtocolCode.Https => "HTTPS",
+        _ => code.ToString()
+    };
 }

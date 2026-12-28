@@ -250,7 +250,7 @@ public sealed class IpEntryService(
         var existing = await db.IpEntries.AsNoTracking().Where(e => hosts.Contains(e.Address))
             .Select(e => new { e.Address, e.Port, e.SocksUser }).ToListAsync(ct);
         var seen = existing.Select(e => (e.Address, e.Port, e.SocksUser)).ToHashSet();
-        var activeUsers = await db.Protocols.AnyAsync(p => p.Code == ProtocolCode.Socks && p.Enabled, ct)
+        var activeUsers = await db.Protocols.AnyAsync(p => (p.Code == ProtocolCode.Socks || p.Code == ProtocolCode.Http || p.Code == ProtocolCode.Https) && p.Enabled, ct)
             ? await SocksUserNames.LoadActiveAsync(db, ct) : null;
         var accepted = new List<(int Line, IpEntry Entry)>();
         foreach (var row in staged)

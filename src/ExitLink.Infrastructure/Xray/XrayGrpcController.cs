@@ -93,8 +93,8 @@ public sealed partial class XrayGrpcController(
             return;
         }
 
-        Exception? socksRebuildError = null;
-        if (entries.Any(HasEnabledSocksProtocol))
+        Exception? accountRebuildError = null;
+        if (entries.Any(HasEnabledAccountProtocol))
         {
             try
             {
@@ -102,8 +102,8 @@ public sealed partial class XrayGrpcController(
             }
             catch (Exception ex)
             {
-                socksRebuildError = ex;
-                log.LogWarning(ex, "SOCKS inbound account rebuild failed before apply batch. Entries={Count}", entries.Count);
+                accountRebuildError = ex;
+                log.LogWarning(ex, "Account inbound rebuild failed before apply batch. Entries={Count}", entries.Count);
             }
         }
 
@@ -113,7 +113,7 @@ public sealed partial class XrayGrpcController(
 
         foreach (var entry in entries)
         {
-            var result = await ApplyEnableEntryAsync(entry, gateway, handler, routing, socksRebuildError, ct);
+            var result = await ApplyEnableEntryAsync(entry, gateway, handler, routing, accountRebuildError, ct);
             batchApplied += result.Applied;
             batchFailed += result.Failed;
             batchSkipped += result.Skipped;
@@ -131,7 +131,7 @@ public sealed partial class XrayGrpcController(
         GatewayConfig gateway,
         HandlerService.HandlerServiceClient handler,
         RoutingService.RoutingServiceClient routing,
-        Exception? socksRebuildError,
+        Exception? accountRebuildError,
         CancellationToken ct)
     {
         var enabledProtocols = EnabledEntryProtocols(entry).ToList();
@@ -156,8 +156,8 @@ public sealed partial class XrayGrpcController(
                 log.LogDebug("ApplyEnable protocol. EntryId={EntryId}, Protocol={Code}, InboundTag={InboundTag}, Port={Port}, OutboundTag={OutboundTag}, RuleTag={RuleTag}",
                     entry.Id, protocol.Code, inboundTag, protocol.InboundPort, outboundTag, ruleTag);
 
-                if (protocol.Code == ProtocolCode.Socks && socksRebuildError is not null)
-                    throw new InvalidOperationException("SOCKS inbound account rebuild failed", socksRebuildError);
+                if (InboundProtocolNames.IsAccountProtocol(protocol.Code) && accountRebuildError is not null)
+                    throw new InvalidOperationException($"{protocol.Code} inbound account rebuild failed", accountRebuildError);
 
                 // 顺序：出站 → 路由规则 → 最后加入站用户。
                 // 默认出站（模板第一个，通常是 direct）会接住匹配不到规则的流量；用户先于规则存在的那段时间，
@@ -197,7 +197,7 @@ public sealed partial class XrayGrpcController(
                 }, deadline: GrpcDeadline(), cancellationToken: ct).ResponseAsync, StatusCode.AlreadyExists, $"[{protocol.Code}] AddRule", ct);
                 log.LogDebug("ApplyEnable AddRule ok. EntryId={EntryId}, Protocol={Code}", entry.Id, protocol.Code);
 
-                // Step 3: AlterInbound AddUser（SOCKS 入站账号在批次开始前已整体重建）
+                // Step 3: AlterInbound AddUser（SOCKS / HTTP / HTTPS 入站账号在批次开始前已整体重建）
                 if (inboundUser is not null)
                 {
                     log.LogDebug("ApplyEnable AlterInbound AddUser. EntryId={EntryId}, Protocol={Code}, Email={Email}", entry.Id, protocol.Code, inboundUser.Email);
@@ -281,8 +281,8 @@ public sealed partial class XrayGrpcController(
         => entry.Protocols
             .Where(p => p.Protocol is { Enabled: true });
 
-    private static bool HasEnabledSocksProtocol(IpEntry entry)
-        => EnabledEntryProtocols(entry).Any(p => p.Protocol!.Code == ProtocolCode.Socks);
+    private static bool HasEnabledAccountProtocol(IpEntry entry)
+        => EnabledEntryProtocols(entry).Any(p => InboundProtocolNames.IsAccountProtocol(p.Protocol!.Code));
 
     public Task ApplyDisableAsync(long ipEntryId, CancellationToken ct)
         => ApplyDisableBatchAsync([ipEntryId], ct);
@@ -351,7 +351,7 @@ public sealed partial class XrayGrpcController(
             }
         }
 
-        var needsSocksRebuild = missingIds.Length > 0 || entries.Any(HasEnabledSocksProtocol);
+        var needsAccountRebuild = missingIds.Length > 0 || entries.Any(HasEnabledAccountProtocol);
         foreach (var entry in entries)
         {
             var stdUuid = StandardUuid.Parse(entry.Uuid).ToStandard();
@@ -388,7 +388,7 @@ public sealed partial class XrayGrpcController(
             entry.AppliedAt = null;
         }
 
-        if (needsSocksRebuild)
+        if (needsAccountRebuild)
             await ApplySocksInboundAccountsCoreAsync(refreshSnapshot: false, ct, excludedEntryIds: ids);
 
         if (entries.Count > 0)
@@ -434,39 +434,60 @@ public sealed partial class XrayGrpcController(
     {
         var excludedIds = excludedEntryIds?.Distinct().ToArray() ?? [];
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var protocol = await db.Protocols.AsNoTracking()
-            .FirstOrDefaultAsync(p => p.Code == ProtocolCode.Socks, ct);
-        if (protocol is not { Enabled: true }) return;
-        var bootstrapTemplate = await db.GatewayConfigs.AsNoTracking()
+        var protocols = await db.Protocols.AsNoTracking()
+            .Where(p => p.Enabled)
+            .ToListAsync(ct);
+        var accountProtocols = protocols.Where(p => InboundProtocolNames.IsAccountProtocol(p.Code)).ToList();
+        if (accountProtocols.Count == 0) return;
+
+        var gateway = await db.GatewayConfigs.AsNoTracking()
             .OrderBy(g => g.Id)
-            .Select(g => g.BootstrapTemplate)
             .FirstAsync(ct);
-
-        var accountQuery = db.IpEntries.AsNoTracking()
-            .Where(e => e.Status == EntryStatus.Enabled)
-            .Where(e => e.Protocols.Any(p =>
-                p.Protocol!.Code == ProtocolCode.Socks &&
-                p.Protocol!.Enabled));
-        if (excludedIds.Length > 0)
-            accountQuery = accountQuery.Where(e => !excludedIds.Contains(e.Id));
-
-        var accounts = await accountQuery.Select(e => new IpEntry
-        {
-            Id = e.Id, OutboundMode = e.OutboundMode, Uuid = e.Uuid, InboundPassword = e.InboundPassword,
-            SocksUser = e.SocksUser, SocksPass = e.SocksPass
-        }).ToListAsync(ct);
-        var inbound = BuildSocksInboundHandlerConfig(protocol, bootstrapTemplate, accounts);
+        var bootstrapTemplate = gateway.BootstrapTemplate;
+        var dataDirectory = Path.GetDirectoryName(Path.GetFullPath(configWriter.RuntimePath))!;
 
         var handler = new HandlerService.HandlerServiceClient(channelFactory.Channel);
-        await SafeCallAsync(() => handler.RemoveInboundAsync(
-            new RemoveInboundRequest { Tag = protocol.InboundTag },
-            deadline: GrpcDeadline(), cancellationToken: ct).ResponseAsync, StatusCode.NotFound, "RemoveInbound(SOCKS)", ct);
-        await SafeCallAsync(() => handler.AddInboundAsync(new AddInboundRequest
+        var totalAccounts = 0;
+        foreach (var protocol in accountProtocols)
         {
-            Inbound = inbound
-        }, deadline: GrpcDeadline(), cancellationToken: ct).ResponseAsync, StatusCode.AlreadyExists, "AddInbound(SOCKS)", ct);
+            var accountQuery = db.IpEntries.AsNoTracking()
+                .Where(e => e.Status == EntryStatus.Enabled)
+                .Where(e => e.Protocols.Any(p =>
+                    p.Protocol!.Code == protocol.Code &&
+                    p.Protocol!.Enabled));
+            if (excludedIds.Length > 0)
+                accountQuery = accountQuery.Where(e => !excludedIds.Contains(e.Id));
 
-        log.LogInformation("SOCKS inbound accounts reapplied via gRPC. Accounts={Count}", accounts.Count);
+            var accounts = await accountQuery.Select(e => new IpEntry
+            {
+                Id = e.Id, OutboundMode = e.OutboundMode, Uuid = e.Uuid, InboundPassword = e.InboundPassword,
+                SocksUser = e.SocksUser, SocksPass = e.SocksPass
+            }).ToListAsync(ct);
+            totalAccounts += accounts.Count;
+
+            var inbound = BuildAccountInboundHandlerConfig(protocol, bootstrapTemplate, accounts, dataDirectory, gateway.PublicHost);
+
+            log.LogDebug("Rebuilt inbound config {Code}: {Json}", protocol.Code,
+                Google.Protobuf.JsonFormatter.Default.Format(inbound));
+            try
+            {
+                await SafeCallAsync(() => handler.RemoveInboundAsync(
+                    new RemoveInboundRequest { Tag = protocol.InboundTag },
+                    deadline: GrpcDeadline(), cancellationToken: ct).ResponseAsync, StatusCode.NotFound, $"RemoveInbound({protocol.Code})", ct);
+                await SafeCallAsync(() => handler.AddInboundAsync(new AddInboundRequest
+                {
+                    Inbound = inbound
+                }, deadline: GrpcDeadline(), cancellationToken: ct).ResponseAsync, StatusCode.AlreadyExists, $"AddInbound({protocol.Code})", ct);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "Rebuild {Code} failed. Tag={Tag}", protocol.Code, protocol.InboundTag);
+                throw;
+            }
+        }
+
+        log.LogInformation("Account inbounds reapplied via gRPC. Protocols={Protocols}, Accounts={Count}",
+            string.Join(",", accountProtocols.Select(p => p.Code)), totalAccounts);
         if (refreshSnapshot) await RefreshStartupSnapshotAfterRuntimeChangeAsync(ct);
     }
 
@@ -543,49 +564,89 @@ public sealed partial class XrayGrpcController(
         };
     }
 
-    internal static InboundHandlerConfig BuildSocksInboundHandlerConfig(Protocol protocol, string bootstrapTemplate, IEnumerable<IpEntry> entries)
+    /// <summary>
+    /// SOCKS / HTTP / HTTPS 入站都靠"整入站重建 + 账号表 + 按用户名路由"工作：xray 的 socks 与 http
+    /// 入站都不支持 AlterInbound(UserManager)，只能 RemoveInbound + AddInbound。
+    /// </summary>
+    internal static InboundHandlerConfig BuildAccountInboundHandlerConfig(
+        Protocol protocol,
+        string bootstrapTemplate,
+        IEnumerable<IpEntry> entries,
+        string? dataDirectory = null,
+        string? publicHost = null)
     {
-        var inbound = ResolveSocksInboundTemplate(bootstrapTemplate, protocol.InboundTag);
-        var socks = BuildSocksServerConfig(inbound["settings"] as JsonObject);
-        foreach (var (user, pass) in XrayInboundUsers.SocksAccounts(entries))
-            socks.Accounts[user] = pass;
+        var inbound = ResolveAccountInboundTemplate(bootstrapTemplate, protocol);
+        var settingsJson = inbound["settings"] as JsonObject;
+        var accounts = XrayInboundUsers.Accounts(entries).ToList();
+        // 空账号表在 xray 里等于不校验，会把入站变成开放代理；没有节点时用一条无法使用的占位凭据。
+        if (accounts.Count == 0)
+            accounts.Add((PlaceholderUser, Guid.NewGuid().ToString("N")));
 
-        var receiver = BuildSocksReceiverConfig(inbound, protocol.InboundPort);
+        IMessage proxy;
+        if (protocol.Code == ProtocolCode.Socks)
+        {
+            var socks = BuildSocksServerConfig(settingsJson);
+            socks.AuthType = AuthType.Password;
+            foreach (var (user, pass) in accounts) socks.Accounts[user] = pass;
+            proxy = socks;
+        }
+        else
+        {
+            var http = BuildHttpServerConfig(settingsJson);
+            foreach (var (user, pass) in accounts) http.Accounts[user] = pass;
+            proxy = http;
+        }
+
+        var receiver = BuildAccountReceiverConfig(inbound, protocol, dataDirectory, publicHost);
 
         return new InboundHandlerConfig
         {
             Tag = protocol.InboundTag,
             ReceiverSettings = TypedMessageHelper.Pack(receiver),
-            ProxySettings = TypedMessageHelper.Pack(socks)
+            ProxySettings = TypedMessageHelper.Pack(proxy)
         };
     }
 
-    private static JsonObject ResolveSocksInboundTemplate(string bootstrapTemplate, string tag)
+    internal const string PlaceholderUser = "exitlink-disabled";
+
+    private static JsonObject ResolveAccountInboundTemplate(string bootstrapTemplate, Protocol protocol)
     {
+        var expected = InboundProtocolNames.For(protocol.Code)
+            ?? throw new InvalidOperationException($"Unsupported account protocol: {protocol.Code}");
         var root = JsonNode.Parse(string.IsNullOrWhiteSpace(bootstrapTemplate) ? "{}" : bootstrapTemplate)
             ?? throw new InvalidOperationException("Failed to parse bootstrap template JSON from GatewayConfig");
         var inbounds = root["inbounds"] as JsonArray
             ?? throw new InvalidOperationException("bootstrap template has no inbounds[]");
+        // HTTPS 与 HTTP 的 xray 协议名都是 http，必须按 tag 先定位。
         var inbound = inbounds.OfType<JsonObject>().FirstOrDefault(n =>
-            string.Equals(ReadString(n, "tag"), tag, StringComparison.Ordinal));
-        if (inbound is null)
-            throw new InvalidOperationException($"bootstrap template has no SOCKS inbound with tag '{tag}'");
-        if (!string.Equals(ReadString(inbound, "protocol"), "socks", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException($"bootstrap inbound '{tag}' is not protocol=socks");
+                string.Equals(ReadString(n, "tag"), protocol.InboundTag, StringComparison.Ordinal))
+            ?? throw new InvalidOperationException($"bootstrap template has no inbound with tag '{protocol.InboundTag}'");
+        if (!string.Equals(ReadString(inbound, "protocol"), expected, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(
+                $"bootstrap inbound '{protocol.InboundTag}' is not protocol={expected}");
 
         return inbound;
     }
 
-    private static global::Xray.App.Proxyman.ReceiverConfig BuildSocksReceiverConfig(JsonObject inbound, int fallbackPort)
+    private static global::Xray.App.Proxyman.ReceiverConfig BuildAccountReceiverConfig(
+        JsonObject inbound,
+        Protocol protocol,
+        string? dataDirectory,
+        string? publicHost)
     {
         var receiver = new global::Xray.App.Proxyman.ReceiverConfig
         {
             Listen = ToIpOrDomain(ReadString(inbound, "listen") ?? "0.0.0.0"),
-            PortList = BuildPortList(inbound["port"], fallbackPort),
+            PortList = BuildPortList(inbound["port"], protocol.InboundPort, protocol.Code.ToString()),
             SniffingSettings = BuildSniffingConfig(inbound["sniffing"] as JsonObject)
         };
 
-        var streamSettings = BuildStreamConfig(inbound["streamSettings"] as JsonObject);
+        var streamSettings = BuildStreamConfig(
+            inbound["streamSettings"] as JsonObject,
+            protocol.Code.ToString(),
+            protocol,
+            dataDirectory,
+            publicHost);
         if (streamSettings is not null)
             receiver.StreamSettings = streamSettings;
 
@@ -609,6 +670,20 @@ public sealed partial class XrayGrpcController(
             socks.Address = ToIpOrDomain(address);
 
         return socks;
+    }
+
+    private static global::Xray.Proxy.Http.ServerConfig BuildHttpServerConfig(JsonObject? settings)
+    {
+        var http = new global::Xray.Proxy.Http.ServerConfig
+        {
+            AllowTransparent = ReadBool(settings, "allowTransparent") ?? false
+        };
+
+        var userLevel = ReadUInt(settings, "userLevel");
+        if (userLevel is not null)
+            http.UserLevel = userLevel.Value;
+
+        return http;
     }
 
     /// <param name="inbound">报错里用的入站名（SOCKS / VMess）。</param>
@@ -689,12 +764,17 @@ public sealed partial class XrayGrpcController(
         return sniffing;
     }
 
-    private static global::Xray.Transport.Internet.StreamConfig? BuildStreamConfig(JsonObject? streamJson, string inbound = "SOCKS")
+    private static global::Xray.Transport.Internet.StreamConfig? BuildStreamConfig(
+        JsonObject? streamJson,
+        string inbound = "SOCKS",
+        Protocol? tlsProtocol = null,
+        string? dataDirectory = null,
+        string? publicHost = null)
     {
         if (streamJson is null)
             return null;
 
-        EnsureKnownKeys(streamJson, $"{inbound} streamSettings", "network", "sockopt");
+        EnsureKnownKeys(streamJson, $"{inbound} streamSettings", "network", "sockopt", "security", "tlsSettings");
         var stream = new global::Xray.Transport.Internet.StreamConfig
         {
             ProtocolName = ReadString(streamJson, "network") ?? "tcp"
@@ -703,6 +783,39 @@ public sealed partial class XrayGrpcController(
         var sockopt = BuildSocketConfig(streamJson["sockopt"] as JsonObject, inbound);
         if (sockopt is not null)
             stream.SocketSettings = sockopt;
+
+        var security = ReadString(streamJson, "security") ?? "none";
+        if (string.Equals(security, "tls", StringComparison.OrdinalIgnoreCase))
+        {
+            if (tlsProtocol is null || string.IsNullOrEmpty(dataDirectory))
+                throw new InvalidOperationException($"{inbound} streamSettings.security=tls requires a certificate context");
+            var (certFile, keyFile) = ProxyTlsCertificate.Resolve(tlsProtocol, dataDirectory, publicHost);
+            if (!File.Exists(certFile) || !File.Exists(keyFile))
+                throw new InvalidOperationException($"{inbound} TLS certificate not found: {certFile}");
+
+            var tls = new global::Xray.Transport.Internet.Tls.Config();
+            tls.Certificate.Add(new global::Xray.Transport.Internet.Tls.Certificate
+            {
+                Certificate_ = Google.Protobuf.ByteString.CopyFrom(File.ReadAllBytes(certFile)),
+                Key = Google.Protobuf.ByteString.CopyFrom(File.ReadAllBytes(keyFile)),
+                CertificatePath = certFile,
+                KeyPath = keyFile,
+                Usage = global::Xray.Transport.Internet.Tls.Certificate.Types.Usage.Encipherment
+            });
+            foreach (var alpn in ReadStringArray(streamJson["tlsSettings"]?["alpn"]))
+                tls.NextProtocol.Add(alpn);
+            if (tls.NextProtocol.Count == 0)
+                tls.NextProtocol.Add("http/1.1");
+
+            // xray 用 SecurityType 匹配 SecuritySettings 里的 TypedMessage（GetEffectiveSecuritySettings 要求 settings.Type == SecurityType），
+            // JSON 配置同样把 SecurityType 写成 proto 全名，不能写 "tls"。
+            stream.SecurityType = global::Xray.Transport.Internet.Tls.Config.Descriptor.FullName;
+            stream.SecuritySettings.Add(TypedMessageHelper.Pack(tls));
+        }
+        else if (!string.Equals(security, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"{inbound} streamSettings.security={security} is not supported");
+        }
 
         return stream;
     }

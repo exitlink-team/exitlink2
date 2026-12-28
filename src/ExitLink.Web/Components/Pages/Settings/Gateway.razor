@@ -42,12 +42,25 @@
                                     </MudItem>
                                 }
                             </MudGrid>
-                            @if (_rows[2].Enabled)
+                            @if (Row("socks").Enabled || Row("http").Enabled || Row("https").Enabled)
                             {
-                                <MudText Typo="Typo.body2" Class="app-section-note mt-2">SOCKS5 链接包含上游账号和密码，启用节点的用户名不能重复。本机直出使用独立的随机凭据。</MudText>
+                                <MudText Typo="Typo.body2" Class="app-section-note mt-2">SOCKS5 / HTTP / HTTPS 链接包含上游账号和密码，启用节点的用户名不能重复。本机直出使用独立的随机凭据。</MudText>
                             }
                         </div>
-                        @if (_rows[0].Enabled)
+                        @if (Row("https").Enabled)
+                        {
+                            <div class="app-form-section">
+                                <div class="app-section-title">HTTPS 证书</div>
+                                <MudText Typo="Typo.body2" Class="app-section-note mb-2">
+                                    留空自动在数据目录 proxy-tls 下生成自签证书，浏览器会提示不受信任；要消除提示就填正式证书的绝对路径（fullchain 与私钥）。
+                                </MudText>
+                                <div class="form-pair mb-2">
+                                    <MudTextField @bind-Value="_httpsCertFile" Label="证书文件（cert / fullchain，PEM）" Placeholder="留空自动生成自签" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                    <MudTextField @bind-Value="_httpsKeyFile" Label="私钥文件（key，PEM）" Placeholder="留空自动生成自签" InputType="InputType.Password" autocomplete="off" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                </div>
+                            </div>
+                        }
+                        @if (Row("vless").Enabled)
                         {
                             <div class="app-form-section">
                                 <div class="app-section-title">REALITY 密钥</div>
@@ -150,6 +163,12 @@
     };
     private GatewayConfigDto? _loaded;
     private InboundPort[] _rows = [];
+    private string _httpsCertFile = "";
+    private string _httpsKeyFile = "";
+
+    // 行为顺序固定为 vless / vmess / socks / http / https，按 tag 取比下标稳。
+    private InboundPort Row(string id)
+        => _rows.FirstOrDefault(r => r.Tag == "inbound-" + id) ?? new InboundPort("inbound-" + id, id.ToUpperInvariant(), false, "");
     private string _host = "", _template = "", _target = "", _names = "", _privateKey = "", _publicKey = "", _shortIds = "";
     private bool _busy, _detecting;
 
@@ -173,6 +192,8 @@
         _privateKey = dto.RealityPrivateKey;
         _publicKey = dto.RealityPublicKey;
         _shortIds = dto.RealityShortIds;
+        _httpsCertFile = dto.HttpsCertFile;
+        _httpsKeyFile = dto.HttpsKeyFile;
     }
 
     private void SelectPreset(RealityTargets.Preset site)
@@ -230,7 +251,9 @@
             await Settings.UpdateAsync(_loaded with
             {
                 PublicHost = _host, BootstrapTemplate = InboundPort.Apply(_template, _rows),
-                VlessEnabled = _rows[0].Enabled, VmessEnabled = _rows[1].Enabled, SocksEnabled = _rows[2].Enabled,
+                VlessEnabled = Row("vless").Enabled, VmessEnabled = Row("vmess").Enabled,
+                SocksEnabled = Row("socks").Enabled, HttpEnabled = Row("http").Enabled, HttpsEnabled = Row("https").Enabled,
+                HttpsCertFile = _httpsCertFile, HttpsKeyFile = _httpsKeyFile,
                 RealityPrivateKey = _privateKey, RealityPublicKey = _publicKey, RealityShortIds = _shortIds,
                 RealityDest = _target, RealityServerNames = _names
             }, CancellationToken.None);

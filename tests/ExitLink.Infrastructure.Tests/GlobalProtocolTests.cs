@@ -61,7 +61,7 @@ public sealed class GlobalProtocolTests
         await settings.UpdateAsync(dto with { PublicHost = "proxy.example.org", VmessEnabled = false, SocksEnabled = false }, ct);
         var service = Entries(db);
         var id = await service.CreateAsync(new("", 0, "", "", null, OutboundMode.LocalDirect), ct);
-        Assert.Equal(3, await db.IpEntryProtocols.CountAsync(ct));
+        Assert.Equal(5, await db.IpEntryProtocols.CountAsync(ct));
         Assert.StartsWith("vless://", Assert.Single(await service.BuildLinksAsync(id, ct)));
         var entry = await db.IpEntries.AsNoTracking().SingleAsync(ct);
         Assert.Equal(32, entry.InboundPassword.Length);
@@ -108,7 +108,7 @@ public sealed class GlobalProtocolTests
         Assert.Equal(3, result.Created);
         Assert.Equal([true, true, true, false, false], result.Rows.Select(r => r.Success));
         var entries = await db.IpEntries.AsNoTracking().Include(e => e.Protocols).OrderBy(e => e.Id).ToListAsync(ct);
-        Assert.All(entries, e => Assert.Equal(3, e.Protocols.Count));
+        Assert.All(entries, e => Assert.Equal(5, e.Protocols.Count));
         Assert.All(entries, e => Assert.Empty(e.InboundPassword));
         Assert.Equal("edge.example.org", entries[0].Address);
         Assert.Equal("test:pass", entries[1].SocksPass);

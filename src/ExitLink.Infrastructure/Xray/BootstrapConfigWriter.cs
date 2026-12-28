@@ -98,10 +98,11 @@ public sealed class BootstrapConfigWriter(
         FilterClientInbounds(inbounds, enabledProtocols);
         EnsureInboundSniffing(inbounds);
         InjectRealitySettings(inbounds, gateway);
+        InjectProxyTlsCertificates(inbounds, enabledProtocols, gateway, Path.GetDirectoryName(runtimePath)!);
         ResetInboundUsers(inbounds);
         if (includeRuntimeState)
             PopulateInboundUsers(inbounds, activeEntries, gateway);
-        PopulateSocksInboundAccounts(inbounds, includeRuntimeState ? activeEntries : []);
+        PopulateAccountInboundAccounts(inbounds, includeRuntimeState ? activeEntries : [], enabledProtocols);
 
         var outbounds = EnsureOutbounds(root);
         if (includeRuntimeState)
@@ -156,8 +157,11 @@ public sealed class BootstrapConfigWriter(
             .Where(n => IsClientInboundProtocol(n["protocol"]?.GetValue<string>())).ToList();
         foreach (var protocol in enabled)
         {
+            // HTTP 与 HTTPS 共用 xray 的 http 入站实现，只能靠 tag 区分。
+            var inboundName = InboundProtocolNames.For(protocol.Code)
+                ?? throw new InvalidOperationException($"未知入站协议：{protocol.Code}");
             var matches = clients.Where(n => string.Equals(n["protocol"]?.GetValue<string>(),
-                protocol.Code.ToString(), StringComparison.OrdinalIgnoreCase)).ToList();
+                inboundName, StringComparison.OrdinalIgnoreCase)).ToList();
             var primary = matches.FirstOrDefault(n => n["tag"]?.GetValue<string>() == protocol.InboundTag)
                 ?? matches.FirstOrDefault(n => n["tag"]?.GetValue<string>() == $"inbound-{protocol.Code.ToString().ToLowerInvariant()}")
                 ?? throw new InvalidOperationException($"模板缺少入站：{protocol.InboundTag}");
@@ -190,32 +194,84 @@ public sealed class BootstrapConfigWriter(
     private static bool IsClientInboundProtocol(string? protocol)
         => string.Equals(protocol, "vless", StringComparison.OrdinalIgnoreCase) ||
            string.Equals(protocol, "vmess", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(protocol, "socks", StringComparison.OrdinalIgnoreCase);
+           string.Equals(protocol, "socks", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(protocol, "http", StringComparison.OrdinalIgnoreCase);
 
-    private static void PopulateSocksInboundAccounts(JsonArray inbounds, IReadOnlyCollection<IpEntry> activeEntries)
+    private static void PopulateAccountInboundAccounts(
+        JsonArray inbounds,
+        IReadOnlyCollection<IpEntry> activeEntries,
+        IReadOnlyList<Protocol> enabledProtocols)
     {
-        var socksInbound = inbounds.FirstOrDefault(n =>
-            string.Equals(n?["protocol"]?.GetValue<string?>(), "socks", StringComparison.OrdinalIgnoreCase));
-
-        if (socksInbound is null) return;
-
-        var settings = socksInbound["settings"] as JsonObject
-            ?? throw new InvalidOperationException("SOCKS inbound has no settings");
-
-        var users = new JsonArray();
-        foreach (var (user, pass) in XrayInboundUsers.SocksAccounts(activeEntries.Where(HasEnabledSocksProtocol)))
+        foreach (var protocol in enabledProtocols.Where(p => InboundProtocolNames.IsAccountProtocol(p.Code)))
         {
-            users.Add(new JsonObject
-            {
-                ["user"] = user,
-                ["pass"] = pass
-            });
-        }
+            var inbound = inbounds.OfType<JsonObject>().FirstOrDefault(n =>
+                string.Equals(n["tag"]?.GetValue<string?>(), protocol.InboundTag, StringComparison.Ordinal));
+            if (inbound is null) continue;
 
-        settings["auth"] = "password";
-        settings["udp"] ??= true;
-        settings.Remove("accounts");
-        settings["users"] = users;
+            var settings = inbound["settings"] as JsonObject
+                ?? throw new InvalidOperationException($"{protocol.InboundTag} has no settings");
+
+            var accounts = XrayInboundUsers.Accounts(
+                activeEntries.Where(e => EnabledProtocols(e).Any(p => p.Protocol!.Code == protocol.Code))).ToList();
+
+            // 空的账号表在 xray 里等于"不校验"，会让入站变成开放代理；没有节点时塞一条无法使用的凭据占位。
+            if (accounts.Count == 0)
+                accounts.Add(("exitlink-disabled", Guid.NewGuid().ToString("N")));
+
+            if (protocol.Code == ProtocolCode.Socks)
+            {
+                var users = new JsonArray();
+                foreach (var (user, pass) in accounts)
+                    users.Add(new JsonObject { ["user"] = user, ["pass"] = pass });
+                settings["auth"] = "password";
+                settings["udp"] ??= true;
+                settings.Remove("accounts");
+                settings["users"] = users;
+            }
+            else
+            {
+                var list = new JsonArray();
+                foreach (var (user, pass) in accounts)
+                    list.Add(new JsonObject { ["user"] = user, ["pass"] = pass });
+                settings.Remove("users");
+                settings["accounts"] = list;
+                settings["allowTransparent"] ??= false;
+            }
+        }
+    }
+
+    // HTTPS 入站沿用模板里的 TLS 传输层，只把证书换成实际文件（自签或用户指定）。
+    private static void InjectProxyTlsCertificates(
+        JsonArray inbounds,
+        IReadOnlyList<Protocol> enabledProtocols,
+        GatewayConfig gateway,
+        string dataDirectory)
+    {
+        foreach (var protocol in enabledProtocols.Where(p => p.Code == ProtocolCode.Https))
+        {
+            var inbound = inbounds.OfType<JsonObject>().FirstOrDefault(n =>
+                string.Equals(n["tag"]?.GetValue<string?>(), protocol.InboundTag, StringComparison.Ordinal))
+                ?? throw new InvalidOperationException($"模板缺少入站：{protocol.InboundTag}");
+
+            var stream = inbound["streamSettings"] as JsonObject
+                ?? throw new InvalidOperationException($"{protocol.InboundTag} has no streamSettings");
+            var tls = stream["tlsSettings"] as JsonObject ?? new JsonObject();
+            stream["security"] = "tls";
+            stream["tlsSettings"] = tls;
+            tls["alpn"] ??= new JsonArray("http/1.1");
+
+            var (certFile, keyFile) = ProxyTlsCertificate.Resolve(protocol, dataDirectory, gateway.PublicHost);
+            var certificates = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["certificateFile"] = certFile,
+                    ["keyFile"] = keyFile,
+                    ["usage"] = "encipherment"
+                }
+            };
+            tls["certificates"] = certificates;
+        }
     }
 
     private static void InjectRealitySettings(JsonArray inbounds, GatewayConfig gateway)
@@ -495,7 +551,7 @@ public sealed class BootstrapConfigWriter(
             .Where(p => p.Protocol is { Enabled: true });
 
     private static bool HasEnabledSocksProtocol(IpEntry entry)
-        => EnabledProtocols(entry).Any(p => p.Protocol!.Code == ProtocolCode.Socks);
+        => EnabledProtocols(entry).Any(p => InboundProtocolNames.IsAccountProtocol(p.Protocol!.Code));
 
     private static string NormalizeRealityFlow(string? flow)
         => string.IsNullOrWhiteSpace(flow) ? "xtls-rprx-vision" : flow.Trim();

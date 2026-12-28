@@ -15,7 +15,11 @@ public record GatewayConfigDto(
     DateTime UpdatedAt,
     bool VlessEnabled,
     bool VmessEnabled,
-    bool SocksEnabled);
+    bool SocksEnabled,
+    bool HttpEnabled = false,
+    bool HttpsEnabled = false,
+    string HttpsCertFile = "",
+    string HttpsKeyFile = "");
 
 public interface IGatewayConfigService
 {

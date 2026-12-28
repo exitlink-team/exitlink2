@@ -87,6 +87,8 @@ public sealed class SetupService(
                 ProtocolCode.Vless => (input.VlessEnabled, input.VlessPort),
                 ProtocolCode.Vmess => (input.VmessEnabled, input.VmessPort),
                 ProtocolCode.Socks => (input.SocksEnabled, input.SocksPort),
+                ProtocolCode.Http => (input.HttpEnabled, input.HttpPort),
+                ProtocolCode.Https => (input.HttpsEnabled, input.HttpsPort),
                 _ => throw new InvalidOperationException("未知入站协议。")
             };
             protocol.Enabled = enabled;
