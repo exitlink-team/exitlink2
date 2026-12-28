@@ -34,15 +34,28 @@
                     <button type="button" class="plog-ai-x" @onclick="State.ClosePanel" title="关闭">×</button>
                 </div>
             </div>
-            <div class="plog-ai-ctx">
-                <span class="plog-ai-tag">@(State.EntryId is { } id ? $"#{id} {State.EntryName}" : "全部节点")</span>
-                <span class="plog-ai-tag">@(State.Minutes is { } mins ? $"最近 {mins} 分钟" : "不限时间")</span>
-                @if (State.LastTraces.Count > 0)
-                {
-                    <span class="plog-ai-tag plog-ai-tag-tool">@State.LastTraces[^1].Title</span>
-                }
-                <button type="button" class="plog-ai-copy" @onclick="CopyDigestAsync">复制上下文</button>
-            </div>
+            @if (HasContext)
+            {
+                <div class="plog-ai-ctx">
+                    @if (State.EntryId is { } ctxId)
+                    {
+                        <span class="plog-ai-tag">#@ctxId @State.EntryName</span>
+                    }
+                    @if (State.Minutes is { } ctxMins)
+                    {
+                        <span class="plog-ai-tag">最近 @ctxMins 分钟</span>
+                    }
+                    @if (State.LastTraces.Count > 0)
+                    {
+                        <span class="plog-ai-tag plog-ai-tag-tool">@State.LastTraces[^1].Title</span>
+                    }
+                    else if (State.EntryId is null && State.Minutes is null)
+                    {
+                        <span class="plog-ai-tag plog-ai-tag-tool">站内数据</span>
+                    }
+                    <button type="button" class="plog-ai-copy" @onclick="CopyDigestAsync">复制上下文</button>
+                </div>
+            }
             <div class="plog-ai-body">
                 @if (State.Busy)
                 {
@@ -110,7 +123,12 @@
     private ElementReference _handle;
     private bool _jsAttached;
 
-    private bool Visible => Nav.Uri.Contains("/ops/proxy-logs", StringComparison.OrdinalIgnoreCase);
+    // 后台所有页面都挂一个入口；登录 / 自助 / 错误页走 EmptyLayout，本来就不会走到这里。
+    private bool Visible => !Nav.Uri.Contains("/login", StringComparison.OrdinalIgnoreCase);
+
+    private bool HasContext => State.EntryId is not null || State.Minutes is not null || State.LastTraces.Count > 0;
+
+    private bool OnProxyLogs => Nav.Uri.Contains("/ops/proxy-logs", StringComparison.OrdinalIgnoreCase);
 
     protected override void OnInitialized()
     {
@@ -120,7 +138,12 @@
 
     private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
 
-    private void OnLocationChanged(object? sender, EventArgs e) => _ = InvokeAsync(StateHasChanged);
+    private void OnLocationChanged(object? sender, EventArgs e)
+    {
+        // 离开代理日志就别再挂着「#3 · 最近 30 分钟」这种只有那一页才有的筛选条件。
+        if (!OnProxyLogs) State.ClearLogContext();
+        _ = InvokeAsync(StateHasChanged);
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

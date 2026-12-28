@@ -53,6 +53,16 @@ public sealed class AiPanelState
         Notify();
     }
 
+    /// <summary>离开代理日志页时把「节点 / 时间窗」清掉，聊天记录和待确认操作保留。</summary>
+    public void ClearLogContext()
+    {
+        if (EntryId is null && EntryName is null && Minutes is null) return;
+        EntryId = null;
+        EntryName = null;
+        Minutes = null;
+        Notify();
+    }
+
     public void Context(long? entryId, string? entryName, int? minutes)
     {
         EntryId = entryId;
