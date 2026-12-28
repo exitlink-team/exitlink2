@@ -256,8 +256,24 @@ if [[ $MODE == native ]]; then
     ok "已下载 install.sh（$(wc -c < "$installer") 字节）"
 
     say '执行安装（会自动装缺的依赖、建服务、发证书；升级时自动保留数据）'
-    install_args=("${INSTALL_FLAGS[@]}" "$REPO")
-    [[ -n $TARGET_VERSION ]] && install_args+=("$TARGET_VERSION")
+    if [[ -n $LOCAL_PKG ]]; then
+        # 原生路线也支持本地包：install.sh 的 --local 要一个目录，里面放包和 .sha256
+        [[ -f $LOCAL_PKG ]] || die "本地包不存在：$LOCAL_PKG"
+        local_dir=$(mktemp -d /tmp/exitlink-local.XXXXXXXX)
+        CLEANUP_DIRS+=("$local_dir")
+        staged="$local_dir/exitlink-linux-$ARCH.tar.gz"
+        run cp -f "$LOCAL_PKG" "$staged"
+        if [[ -f $LOCAL_PKG.sha256 ]]; then
+            run cp -f "$LOCAL_PKG.sha256" "$staged.sha256"
+        else
+            warn '本地包没带 .sha256，按文件实际摘要生成一份（请确认来源可信）'
+            if [[ $DRY_RUN -eq 0 ]]; then sha256sum "$staged" > "$staged.sha256"; fi
+        fi
+        install_args=("${INSTALL_FLAGS[@]}" --local "$local_dir")
+    else
+        install_args=("${INSTALL_FLAGS[@]}" "$REPO")
+        [[ -n $TARGET_VERSION ]] && install_args+=("$TARGET_VERSION")
+    fi
     if [[ $DRY_RUN -eq 1 ]]; then
         printf '    $ bash %s %s\n' "$installer" "${install_args[*]}"
     else
