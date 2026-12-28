@@ -68,12 +68,31 @@
                     开启后 VLESS 走 TLS 443，非 VLESS 流量 fallback 到本机 HTTP 代理端口。会改动 Xray 启动配置，改完重启面板生效，建议先在测试机验证。
                 </MudText>
             </MudItem>
+            <MudItem xs="12" md="4">
+                <MudNumericField @bind-Value="_alertDays" T="int" Label="到期前多少天提醒" Variant="Variant.Outlined"
+                                 Min="0" Max="60" HelperText="0=不提醒；提醒走下面的 webhook / Telegram，不改节点状态" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudNumericField @bind-Value="_alertQuotaPct" T="int" Label="用量到多少百分比提醒" Variant="Variant.Outlined"
+                                 Min="0" Max="100" HelperText="0=不提醒；到 95% 以上会升级成警告级别" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudNumericField @bind-Value="_graceDays" T="int" Label="到期后宽限几天自动删除" Variant="Variant.Outlined"
+                                 Min="0" Max="365" HelperText="0=只停用永不删除；填 3 就是到期停用 3 天后连节点一起删" />
+            </MudItem>
         </MudGrid>
         <div class="d-flex flex-wrap gap-2 mt-2">
             <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveGatewayAsync">保存运维设置</MudButton>
             <MudButton Variant="Variant.Outlined" OnClick="SendTestAlertAsync">发送测试告警</MudButton>
             <MudButton Variant="Variant.Outlined" OnClick="RenewCertificateAsync">立即签发 / 续期证书</MudButton>
+            <MudButton Variant="Variant.Outlined" Href="/ops/tc-node.sh" StartIcon="@Icons.Material.Filled.Speed">
+                下载每节点限速脚本
+            </MudButton>
         </div>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">
+            限速脚本要在宿主机 root 执行（容器里没有 NET_ADMIN）：<code>sudo bash exitlink-node-bandwidth.sh</code>。
+            只整形上传方向；要整机下行额度用 scripts/tc-bandwidth.sh。节点改了限速值要重新下载脚本再跑一次。
+        </MudText>
     </MudTabPanel>
 
     <MudTabPanel Text="节点运维" Icon="@Icons.Material.Filled.Tune">
@@ -92,10 +111,20 @@
                         <MudSelectItem Value="@((EntryStatus?)EntryStatus.Disabled)">停用</MudSelectItem>
                     </MudSelect>
                 </MudItem>
-                <MudItem xs="6" md="6" Class="d-flex align-center flex-wrap gap-2">
+                <MudItem xs="6" md="2">
+                    <MudSelect T="string?" @bind-Value="_groupFilter" Label="分组" Variant="Variant.Outlined" Margin="Margin.Dense">
+                        <MudSelectItem Value="@((string?)null)">全部分组</MudSelectItem>
+                        @foreach (var g in _groups)
+                        {
+                            <MudSelectItem Value="@((string?)g)">@g</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="4" Class="d-flex align-center flex-wrap gap-2">
                     <MudChip T="string" Size="Size.Small" Color="@(_selected.Count > 0 ? Color.Primary : Color.Default)">
-                        已选 @_selected.Count / @_entries.Count
+                        已选 @_selected.Count / @Filtered.Count
                     </MudChip>
+                    <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="SelectFilteredAsync">选中当前筛选</MudButton>
                     <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(status: EntryStatus.Enabled))">批量启用</MudButton>
                     <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(status: EntryStatus.Disabled))">批量停用</MudButton>
                     <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(setAutoRemove: true, autoRemove: true))">开自动摘除</MudButton>
@@ -138,6 +167,7 @@
             <HeaderContent>
                 <MudTh>ID</MudTh>
                 <MudTh>节点</MudTh>
+                <MudTh>分组</MudTh>
                 <MudTh>状态</MudTh>
                 <MudTh>用量</MudTh>
                 <MudTh>到期（北京时间）</MudTh>
@@ -150,6 +180,18 @@
                 <MudTd DataLabel="节点">
                     <div class="ops-entry-name">@context.Alias</div>
                     <div class="ops-entry-sub">@context.Address:@context.Port · @context.SocksUser</div>
+                </MudTd>
+                <MudTd DataLabel="分组">
+                    @if (string.IsNullOrWhiteSpace(context.GroupName))
+                    {
+                        <span class="mud-text-secondary">—</span>
+                    }
+                    else
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" OnClick="@(e => FilterGroup(context.GroupName))">
+                            @context.GroupName
+                        </MudChip>
+                    }
                 </MudTd>
                 <MudTd DataLabel="状态">
                     <MudChip T="string" Size="Size.Small" Color="@StatusColor(context)" OnClick="@(e => ToggleStatusAsync(context))">
@@ -205,6 +247,9 @@
                 <MudTd DataLabel="操作" Class="text-right ops-row-actions">
                     <MudTooltip Text="编辑（备注 / 到期 / 配额 / 上游）">
                         <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" OnClick="@(() => EditAsync(context))" />
+                    </MudTooltip>
+                    <MudTooltip Text="7 天用量趋势">
+                        <MudIconButton Icon="@Icons.Material.Filled.ShowChart" Size="Size.Small" OnClick="@(() => ShowTrendAsync(context))" />
                     </MudTooltip>
                     <MudTooltip Text="客户端链接 / 二维码">
                         <MudIconButton Icon="@Icons.Material.Filled.Link" Size="Size.Small" OnClick="@(() => ShowLinksAsync(context))" />
@@ -287,6 +332,8 @@
                 <MudTd>@context.Hits</MudTd>
                 <MudTd>
                     <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => CopyAsync(SubUrl(context.Token))">复制地址</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => ShowQrAsync(SubUrl(context.Token), $"订阅二维码 · {context.Name}"))">二维码</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => CopyAsync(SelfUrl(context.Token))">自助页</MudButton>
                     <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => ResetSubAsync(context.Id)">重置</MudButton>
                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="() => DeleteSubAsync(context.Id)">删除</MudButton>
                 </MudTd>
@@ -301,6 +348,7 @@
                 <tr><td>/sub/{token}/rocket</td><td>小火煎：只输出 HTTP / HTTPS 的小火煎写法</td></tr>
                 <tr><td>/sub/{token}/clash</td><td>Clash / mihomo：直接出 YAML 配置</td></tr>
                 <tr><td>/sub/{token}/plain</td><td>排查用：明文链接，浏览器 / curl 直接看</td></tr>
+                <tr><td>/me/{token}</td><td>客户自助页：余额、到期、节点列表和导入二维码，给客户收藏（公开页，不含密码）</td></tr>
             </tbody>
         </MudSimpleTable>
         <MudText Typo="Typo.caption" Class="mud-text-secondary">token 泄露等于链接泄露，客户换人时点「重置」即可作废旧地址。</MudText>
@@ -341,6 +389,44 @@
         <MudText Typo="Typo.body2">同一用户名 + 来源 IP 连续失败 5 次，锁定 10 分钟；登录失败不会暴露是账号还是密码错。</MudText>
         <MudText Typo="Typo.body2" Class="mt-2">面板 IP 白名单在「巡检与告警」里配置，生效范围是本面板所有页面（订阅 / sub 与自测页不限制）。</MudText>
     </MudTabPanel>
+    <MudTabPanel Text="审计日志" Icon="@Icons.Material.Filled.History">
+        <MudText Typo="Typo.body2" Class="mb-3">
+            谁在什么时候改了什么。节点删除后记录仍在；后台自动停用、宽限期清理记为 system。
+        </MudText>
+        <MudGrid Class="mb-2" Spacing="2">
+            <MudItem xs="12" md="5">
+                <MudTextField @bind-Value="_auditKeyword" @bind-Value:after="LoadAuditAsync" Immediate="true"
+                              Placeholder="搜索动作 / 节点名 / 详情 / 操作人" Variant="Variant.Outlined" Margin="Margin.Dense"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true" />
+            </MudItem>
+            <MudItem xs="12" md="7" Class="d-flex align-center gap-2">
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="LoadAuditAsync" StartIcon="@Icons.Material.Filled.Refresh">刷新</MudButton>
+                <MudChip T="string" Size="Size.Small">最近 @_audits.Count 条</MudChip>
+            </MudItem>
+        </MudGrid>
+        <MudTable Items="@_audits" Dense="true" Hover="true" Breakpoint="Breakpoint.Lg" Loading="_auditLoading">
+            <HeaderContent>
+                <MudTh>时间（北京时间）</MudTh>
+                <MudTh>操作人</MudTh>
+                <MudTh>动作</MudTh>
+                <MudTh>对象</MudTh>
+                <MudTh>详情</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="时间">@context.CreatedAt.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                <MudTd DataLabel="操作人">@context.Actor</MudTd>
+                <MudTd DataLabel="动作"><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@context.Action</MudChip></MudTd>
+                <MudTd DataLabel="对象">
+                    <div class="ops-entry-name">@(context.TargetName ?? context.TargetType)</div>
+                    <div class="ops-entry-sub">@context.TargetType@(context.TargetId is { } id ? $" #{id}" : string.Empty)</div>
+                </MudTd>
+                <MudTd DataLabel="详情" Class="mud-text-secondary">@context.Detail</MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary py-4">还没有审计记录。</MudText>
+            </NoRecordsContent>
+        </MudTable>
+    </MudTabPanel>
 </MudTabs>
 
 @code {
@@ -360,12 +446,16 @@
     private bool _lanOnly;
     private string? _certDomain;
     private string? _cfToken;
+    private int _alertDays = 3;
+    private int _alertQuotaPct = 80;
+    private int _graceDays;
 
     private DateTime? _expiry;
     private TimeSpan? _expiryTime = new(23, 59, 0);
     private double? _quotaGb;
     private string? _search;
     private EntryStatus? _statusFilter;
+    private string? _groupFilter;
     private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
 
     private string _subName = string.Empty;
@@ -377,12 +467,17 @@
     private bool _totpEnabled;
     private string _userName = "admin";
 
+    private IReadOnlyList<AuditEntry> _audits = Array.Empty<AuditEntry>();
+    private string? _auditKeyword;
+    private bool _auditLoading = true;
+
     private int Interval => Config.GetValue("Ops:HealthCheckIntervalSeconds", 180);
     private int Threshold => Config.GetValue("Ops:FailureThreshold", 3);
 
     protected override async Task OnInitializedAsync()
     {
         await ReloadAsync();
+        await LoadAuditAsync();
         var gateway = await Ops.GetGatewayOpsAsync(CancellationToken.None);
         _webhook = gateway.AlertWebhookUrl;
         _allowList = gateway.AdminIpAllowList;
@@ -393,6 +488,9 @@
         _lanOnly = gateway.PanelLanOnly;
         _certDomain = gateway.ProxyCertDomain;
         _cfToken = gateway.CloudflareToken;
+        _alertDays = gateway.AlertExpiryDays;
+        _alertQuotaPct = gateway.AlertQuotaPercent;
+        _graceDays = gateway.ExpireGraceDays;
 
         await using var db = await DbFactory.CreateDbContextAsync();
         var user = await db.Users.AsNoTracking().FirstOrDefaultAsync();
@@ -401,6 +499,13 @@
             _totpEnabled = user.TotpEnabled;
             _userName = user.Username;
         }
+    }
+
+    private async Task LoadAuditAsync()
+    {
+        _auditLoading = true;
+        _audits = await Ops.ListAuditAsync(200, _auditKeyword, CancellationToken.None);
+        _auditLoading = false;
     }
 
     private async Task ReloadAsync()
@@ -422,7 +527,8 @@
             string.IsNullOrWhiteSpace(_tgToken) ? null : _tgToken,
             string.IsNullOrWhiteSpace(_tgChatId) ? null : _tgChatId,
             string.IsNullOrWhiteSpace(_certDomain) ? null : _certDomain,
-            string.IsNullOrWhiteSpace(_cfToken) ? null : _cfToken, _lanOnly), CancellationToken.None);
+            string.IsNullOrWhiteSpace(_cfToken) ? null : _cfToken, _lanOnly,
+            _alertDays, _alertQuotaPct, _graceDays), CancellationToken.None);
         Snackbar.Add("运维设置已保存" + (_singlePort ? "，单端口配置在重启面板后生效" : string.Empty), Severity.Success);
     }
 
@@ -550,6 +656,19 @@
     private string SubUrl(string token)
         => new Uri(new Uri(Nav.BaseUri), $"sub/{token}").ToString();
 
+    private string SelfUrl(string token)
+        => new Uri(new Uri(Nav.BaseUri), $"me/{token}").ToString();
+
+    private async Task ShowQrAsync(string url, string title)
+    {
+        var dialog = await Dialog.ShowAsync<QrDialog>("", new DialogParameters<QrDialog>
+        {
+            { x => x.Url, url },
+            { x => x.Title, title }
+        }, new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+        await dialog.Result;
+    }
+
     private async Task CopyAsync(string text)
     {
         try
@@ -619,6 +738,7 @@
             var keyword = _search?.Trim();
             return _entries
                 .Where(e => _statusFilter is null || e.Status == _statusFilter)
+                .Where(e => _groupFilter is null || string.Equals(e.GroupName, _groupFilter, StringComparison.Ordinal))
                 .Where(e => string.IsNullOrEmpty(keyword)
                     || e.Alias.Contains(keyword, StringComparison.OrdinalIgnoreCase)
                     || e.Address.Contains(keyword, StringComparison.OrdinalIgnoreCase)
@@ -659,6 +779,34 @@
         if (left <= TimeSpan.Zero) return "已过期";
         if (left.TotalHours < 48) return $"剩 {Math.Max(0, (int)left.TotalHours)} 小时";
         return $"剩 {(int)left.TotalDays} 天";
+    }
+
+    private IReadOnlyList<string> _groups => _entries
+        .Select(e => e.GroupName)
+        .Where(g => !string.IsNullOrWhiteSpace(g))
+        .Select(g => g!)
+        .Distinct(StringComparer.Ordinal)
+        .OrderBy(g => g, StringComparer.Ordinal)
+        .ToList();
+
+    private void FilterGroup(string? group) => _groupFilter = group;
+
+    private async Task SelectFilteredAsync()
+    {
+        _selected = Filtered.ToHashSet();
+        await Task.CompletedTask;
+    }
+
+    private async Task ShowTrendAsync(EntryOpsInfo entry)
+    {
+        var parameters = new DialogParameters<EntryTrendDialog>
+        {
+            { x => x.EntryId, entry.Id },
+            { x => x.Alias, entry.Alias }
+        };
+        var dialog = await Dialog.ShowAsync<EntryTrendDialog>("", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        await dialog.Result;
     }
 
     private async Task EditAsync(EntryOpsInfo entry)

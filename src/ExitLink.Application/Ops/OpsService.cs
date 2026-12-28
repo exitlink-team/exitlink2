@@ -37,7 +37,9 @@ public record EntryOpsInfo(
     string SocksUser = "",
     string SocksPass = "",
     string? Remark = null,
-    DateTime? CreatedAt = null);
+    DateTime? CreatedAt = null,
+    string? GroupName = null,
+    int? RateLimitMbps = null);
 
 /// <summary>运维页的行内编辑。DateTime 一律 UTC；Touch* 为 true 才写入，false 表示保持原值。</summary>
 public record EntryOpsEdit(
@@ -52,7 +54,38 @@ public record EntryOpsEdit(
     string? Address = null,
     int? Port = null,
     string? SocksUser = null,
-    string? SocksPass = null);
+    string? SocksPass = null,
+    bool TouchGroup = false,
+    string? GroupName = null,
+    bool TouchRateLimit = false,
+    int? RateLimitMbps = null);
+
+/// <summary>审计日志的一行，创建时间仍是 UTC，显示时转北京时间。</summary>
+public record AuditEntry(
+    long Id,
+    string Actor,
+    string Action,
+    string TargetType,
+    long? TargetId,
+    string? TargetName,
+    string? Detail,
+    DateTime CreatedAt);
+
+/// <summary>单节点某一天的用量。</summary>
+public record EntryTrendPoint(DateOnly Date, long UpBytes, long DownBytes);
+
+/// <summary>客户自助页要展示的东西：够看余额、到期、在用的节点，不泄露入口密码。</summary>
+public record SelfServiceInfo(
+    string Name,
+    string Token,
+    bool Enabled,
+    int Nodes,
+    long UpBytes,
+    long DownBytes,
+    long? QuotaBytes,
+    DateTime? ExpiresAt,
+    DateTime? LastUsedAt,
+    IReadOnlyList<string> NodeAliases);
 
 public record EntryOpsBatch(
     IReadOnlyCollection<long> Ids,
@@ -91,6 +124,19 @@ public interface IOpsService
     Task SetProtocolPortAsync(long protocolId, int port, CancellationToken ct);
 
     Task<GatewayOpsSettings> GetGatewayOpsAsync(CancellationToken ct);
+
+    /// <summary>按 token 取客户自助页数据；token 不存在或已停用返回 null。</summary>
+    Task<SelfServiceInfo?> GetSelfServiceAsync(string token, CancellationToken ct);
+
+    /// <summary>最近 N 天每天的上/下行走量，缺的天补 0（图里不能断）。</summary>
+    Task<IReadOnlyList<EntryTrendPoint>> GetEntryTrendAsync(long id, int days, CancellationToken ct);
+
+    /// <summary>写一条审计记录。actor 由调用方给，页面用当前登录账号，后台任务用 system。</summary>
+    Task RecordAuditAsync(string? actor, string action, string targetType, long? targetId, string? targetName,
+        string? detail, CancellationToken ct);
+
+    /// <summary>按时间倒序取审计记录；keyword 会在动作、对象名、详情里模糊匹配。</summary>
+    Task<IReadOnlyList<AuditEntry>> ListAuditAsync(int take, string? keyword, CancellationToken ct);
     Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct);
     Task BatchUpdateAsync(EntryOpsBatch batch, CancellationToken ct);
     Task<string> ExportCsvAsync(CancellationToken ct);
@@ -121,7 +167,10 @@ public record GatewayOpsSettings(
     string? TelegramChatId = null,
     string? ProxyCertDomain = null,
     string? CloudflareToken = null,
-    bool PanelLanOnly = false);
+    bool PanelLanOnly = false,
+    int AlertExpiryDays = 3,
+    int AlertQuotaPercent = 80,
+    int ExpireGraceDays = 0);
 
 public record ProtocolPortInfo(long Id, ProtocolCode Code, string DisplayName, int Port, bool Enabled);
 
@@ -141,8 +190,14 @@ public enum SubscriptionFormat
 
 public record SubscriptionPayload(string Content, string ContentType, string FileName, int Nodes, long UplinkBytes, long DownlinkBytes, long? QuotaBytes, DateTime? ExpiresAt);
 
-public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstractions.IXrayConfigManager configManager) : IOpsService
+public sealed class OpsService(
+    AppDbContext db,
+    IIpEntryService entries,
+    Abstractions.IXrayConfigManager configManager,
+    IAuditActor? audit = null) : IOpsService
 {
+    private string Actor => string.IsNullOrWhiteSpace(audit?.Name) ? "admin" : audit!.Name;
+
     public async Task<IReadOnlyList<SubscriptionInfo>> ListSubscriptionsAsync(CancellationToken ct)
     {
         var rows = await db.Subscriptions.AsNoTracking().OrderByDescending(s => s.Id).ToListAsync(ct);
@@ -269,7 +324,8 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
             return new EntryOpsInfo(e.Id, LinkAliasName(e.Remark, e.Address, e.OutboundMode), e.Status,
                 e.ExpiresAt, e.QuotaBytes, used.Up + used.Down, e.AutoRemoveOnFailure,
                 e.HealthFailures, e.LastHealthAt, e.HealthError, e.AutoDisabledReason,
-                e.Address, e.Port, e.SocksUser, e.SocksPass, e.Remark, e.CreatedAt);
+                e.Address, e.Port, e.SocksUser, e.SocksPass, e.Remark, e.CreatedAt,
+                e.GroupName, e.RateLimitMbps);
         }).ToList();
     }
 
@@ -337,6 +393,8 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
         if (edit.TouchExpiry) entry.ExpiresAt = edit.ExpiresAtUtc;
         if (edit.TouchQuota) entry.QuotaBytes = edit.QuotaBytes;
         if (edit.AutoRemoveOnFailure is { } autoRemove) entry.AutoRemoveOnFailure = autoRemove;
+        if (edit.TouchGroup) entry.GroupName = string.IsNullOrWhiteSpace(edit.GroupName) ? null : edit.GroupName.Trim();
+        if (edit.TouchRateLimit) entry.RateLimitMbps = edit.RateLimitMbps is > 0 ? edit.RateLimitMbps : null;
         entry.UpdatedAt = DateTime.UtcNow;
 
         // 手动启用 / 延长到期：清掉上一次「自动停用」的标记，状态才说得清。
@@ -350,6 +408,23 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
 
         if (edit.Status is { } status && status != entry.Status)
             await entries.ChangeStatusAsync(edit.Id, status, ct);
+
+        await RecordAuditAsync(Actor, "entry.update", "entry", edit.Id, entry.Remark ?? entry.Address,
+            DescribeEdit(edit, entry), ct);
+    }
+
+    /// <summary>把一次编辑翻译成人话，审计里能直接看懂改了什么。</summary>
+    private static string DescribeEdit(EntryOpsEdit edit, IpEntry entry)
+    {
+        var parts = new List<string>();
+        if (edit.Address is not null) parts.Add($"上游 {entry.Address}:{entry.Port}/{entry.SocksUser}");
+        if (edit.TouchExpiry) parts.Add($"到期 {(edit.ExpiresAtUtc is { } e ? e.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm") : "长期")}");
+        if (edit.TouchQuota) parts.Add($"配额 {(edit.QuotaBytes is { } q ? (q / 1024d / 1024 / 1024).ToString("0.##") + " GB" : "不限")}");
+        if (edit.AutoRemoveOnFailure is { } ar) parts.Add($"自动摘除 {(ar ? "开" : "关")}");
+        if (edit.TouchGroup) parts.Add($"分组 {entry.GroupName ?? "无"}");
+        if (edit.TouchRateLimit) parts.Add($"限速 {(entry.RateLimitMbps is { } m ? m + " Mbps" : "不限")}");
+        if (edit.Status is { } st) parts.Add($"状态 {(st == EntryStatus.Enabled ? "启用" : "停用")}");
+        return parts.Count == 0 ? "无字段变化" : string.Join("；", parts);
     }
 
     public async Task SetEntryStatusAsync(long id, EntryStatus status, CancellationToken ct)
@@ -365,6 +440,8 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
             await db.SaveChangesAsync(ct);
         }
         await entries.ChangeStatusAsync(id, status, ct);
+        await RecordAuditAsync(Actor, "entry.status", "entry", id,
+            entry.Remark ?? entry.Address, status == EntryStatus.Enabled ? "启用" : "停用", ct);
     }
 
     public async Task SetEntryAutoRemoveAsync(long id, bool autoRemove, CancellationToken ct)
@@ -373,7 +450,12 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
             .SetProperty(e => e.UpdatedAt, DateTime.UtcNow), ct);
 
     public async Task DeleteEntryAsync(long id, CancellationToken ct)
-        => await entries.DeleteAsync(id, ct);
+    {
+        var name = await db.IpEntries.AsNoTracking()
+            .Where(e => e.Id == id).Select(e => e.Remark ?? e.Address).FirstOrDefaultAsync(ct);
+        await entries.DeleteAsync(id, ct);
+        await RecordAuditAsync(Actor, "entry.delete", "entry", id, name ?? $"#{id}", "删除节点并摘除入站", ct);
+    }
 
     public async Task<IpEntryLinkShareInfo> GetEntryLinksAsync(long id, CancellationToken ct)
         => await entries.BuildLinkShareInfoAsync(id, ct);
@@ -382,7 +464,8 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
     {
         var g = await db.GatewayConfigs.AsNoTracking().FirstAsync(ct);
         return new GatewayOpsSettings(g.AlertWebhookUrl, g.AdminIpAllowList, g.SinglePortEnabled, g.PublicHost,
-            g.TelegramBotToken, g.TelegramChatId, g.ProxyCertDomain, g.CloudflareToken, g.PanelLanOnly);
+            g.TelegramBotToken, g.TelegramChatId, g.ProxyCertDomain, g.CloudflareToken, g.PanelLanOnly,
+            g.AlertExpiryDays, g.AlertQuotaPercent, g.ExpireGraceDays);
     }
 
     public async Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct)
@@ -398,8 +481,13 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
         g.ProxyCertDomain = Normalize(settings.ProxyCertDomain, 255);
         g.CloudflareToken = Normalize(settings.CloudflareToken, 512);
         g.PanelLanOnly = settings.PanelLanOnly;
+        g.AlertExpiryDays = Math.Clamp(settings.AlertExpiryDays, 0, 60);
+        g.AlertQuotaPercent = Math.Clamp(settings.AlertQuotaPercent, 0, 100);
+        g.ExpireGraceDays = Math.Clamp(settings.ExpireGraceDays, 0, 365);
         g.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
+        await RecordAuditAsync(Actor, "gateway.save", "gateway", null, "运维设置",
+            $"告警通道 {(string.IsNullOrWhiteSpace(settings.AlertWebhookUrl) ? "关" : "开")}；提前 {g.AlertExpiryDays} 天提醒；配额 {g.AlertQuotaPercent}% 提醒；到期宽限 {g.ExpireGraceDays} 天", ct);
     }
 
     public async Task<ResetPasswordResult> ResetPasswordsAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
@@ -424,6 +512,8 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
             reset++;
         }
         await db.SaveChangesAsync(ct);
+        await RecordAuditAsync(Actor, "entry.reset-password", "entry", null, string.Join(",", list),
+            $"重置 {reset} 个节点的入口密码" + (skipped.Count > 0 ? $"；跳过 {skipped.Count} 个" : string.Empty), ct);
         return new ResetPasswordResult(reset, skipped);
     }
 
@@ -446,6 +536,8 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
         target.InboundPort = port;
         target.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
+        await RecordAuditAsync(Actor, "protocol.port", "protocol", target.Id, target.DisplayName,
+            $"端口 {previous} → {port}", ct);
         try
         {
             // 端口变了要重建启动配置并重启 Xray，链接里的端口也跟着改，旧链接失效。
@@ -460,6 +552,82 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstrac
             throw;
         }
     }
+
+    public async Task<SelfServiceInfo?> GetSelfServiceAsync(string token, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(token) || token.Length > 64) return null;
+        var sub = await db.Subscriptions.AsNoTracking().FirstOrDefaultAsync(s => s.Token == token, ct);
+        if (sub is null || !sub.Enabled) return null;
+
+        var query = db.IpEntries.AsNoTracking().Where(e => e.Status == EntryStatus.Enabled);
+        if (sub.IpEntryId is { } id) query = query.Where(e => e.Id == id);
+        var nodes = await query.Select(e => new { e.Id, e.Remark, e.Address, e.QuotaBytes, e.ExpiresAt }).ToListAsync(ct);
+
+        var ids = nodes.Select(n => n.Id).ToArray();
+        var usage = await DailyTotalsAsync(ids, ct);
+        var up = ids.Sum(i => usage.GetValueOrDefault(i).Up);
+        var down = ids.Sum(i => usage.GetValueOrDefault(i).Down);
+
+        return new SelfServiceInfo(
+            sub.Name, sub.Token, sub.Enabled, nodes.Count, up, down,
+            nodes.Count == 1 ? nodes[0].QuotaBytes : null,
+            nodes.Count == 0 ? null : nodes.Min(n => n.ExpiresAt),
+            sub.LastUsedAt,
+            nodes.Select(n => LinkAliasName(n.Remark, n.Address, OutboundMode.Socks5Landing)).ToList());
+    }
+
+    public async Task<IReadOnlyList<EntryTrendPoint>> GetEntryTrendAsync(long id, int days, CancellationToken ct)
+    {
+        days = Math.Clamp(days, 1, 90);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow.Add(PanelOffset));
+        var from = today.AddDays(-(days - 1));
+        var rows = await db.EntryTrafficDailies.AsNoTracking()
+            .Where(d => d.IpEntryId == id && d.Date >= from && d.Date <= today)
+            .ToListAsync(ct);
+        var map = rows.ToDictionary(d => d.Date, d => d);
+        var result = new List<EntryTrendPoint>(days);
+        for (var i = 0; i < days; i++)
+        {
+            var day = from.AddDays(i);
+            var row = map.GetValueOrDefault(day);
+            result.Add(new EntryTrendPoint(day, row?.UplinkBytes ?? 0, row?.DownlinkBytes ?? 0));
+        }
+        return result;
+    }
+
+    public async Task RecordAuditAsync(string? actor, string action, string targetType, long? targetId,
+        string? targetName, string? detail, CancellationToken ct)
+    {
+        db.AuditLogs.Add(new AuditLog
+        {
+            Actor = string.IsNullOrWhiteSpace(actor) ? "system" : Truncate(actor, 64),
+            Action = Truncate(action, 64),
+            TargetType = Truncate(targetType, 32),
+            TargetId = targetId,
+            TargetName = Truncate(targetName, 128),
+            Detail = Truncate(detail, 1024),
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AuditEntry>> ListAuditAsync(int take, string? keyword, CancellationToken ct)
+    {
+        var query = db.AuditLogs.AsNoTracking().AsQueryable();
+        if (!string.IsNullOrWhiteSpace(keyword))
+        {
+            var k = keyword.Trim();
+            query = query.Where(a => a.Action.Contains(k) || (a.TargetName != null && a.TargetName.Contains(k))
+                || (a.Detail != null && a.Detail.Contains(k)) || a.Actor.Contains(k));
+        }
+        return await query.OrderByDescending(a => a.Id)
+            .Take(Math.Clamp(take, 1, 500))
+            .Select(a => new AuditEntry(a.Id, a.Actor, a.Action, a.TargetType, a.TargetId, a.TargetName, a.Detail, a.CreatedAt))
+            .ToListAsync(ct);
+    }
+
+    private static string Truncate(string? value, int max)
+        => string.IsNullOrEmpty(value) ? string.Empty : value.Length <= max ? value : value[..max];
 
     private static string? Normalize(string? value, int max)
     {

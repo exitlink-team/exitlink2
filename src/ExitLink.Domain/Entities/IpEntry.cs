@@ -20,6 +20,15 @@ public class IpEntry
     public string? LastError { get; set; }
     public string? Remark { get; set; }
 
+    /// <summary>分组 / 标签（客户名、国家、套餐名都行）。批量按组套用到期、配额用。</summary>
+    public string? GroupName { get; set; }
+
+    /// <summary>
+    /// 该节点的上行限速（Mbps），空表示不限。开启后 Xray 给这个节点的出站打独立 fwmark，
+    /// 由宿主机的 tc 脚本按 mark 分桶整形（面板只能生成脚本，容器里没有 NET_ADMIN）。
+    /// </summary>
+    public int? RateLimitMbps { get; set; }
+
     // === 运维扩展（v1.2） ===
 
     /// <summary>到期时间（UTC）。到期后巡检器自动停用节点，空表示长期有效。</summary>

@@ -10,7 +10,7 @@ namespace ExitLink.Web.Services;
 /// </summary>
 public static class AdminIpGuard
 {
-    private static readonly string[] OpenPrefixes = ["/sub", "/check", "/_framework", "/_content", "/_blazor", "/css", "/js", "/lib", "/favicon"];
+    private static readonly string[] OpenPrefixes = ["/sub", "/check", "/me", "/_framework", "/_content", "/_blazor", "/css", "/js", "/lib", "/favicon"];
     private static (string Raw, string[] Rules, bool LanOnly, DateTime LoadedAt) _cache;
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(30);
 

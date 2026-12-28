@@ -15,6 +15,14 @@ public sealed class OutboundMark
     // 与 deploy/exitlink.nft 一致。上游按落地 IP 分组，直出不能按用户访问的目标 IP 分组。
     private const int NonUs = 0x01000000;
     private const int NonUsDirect = NonUs | 1;
+
+    /// <summary>
+    /// 独立限速节点的 mark 高字节。宿主机的 tc 脚本按这个段做 per-class 整形；
+    /// 低 24 位放节点 ID，所以 0x02000000 | id 一定是唯一的，也不会撞上整机 QoS 的 0x01000000。
+    /// </summary>
+    public const int PerNodeLimitBase = 0x02000000;
+
+    public static int RateLimitMark(long entryId) => PerNodeLimitBase | (int)(entryId & 0x00FFFFFF);
     private readonly bool _available;
     private readonly string? _directExitIp;
 
@@ -36,6 +44,8 @@ public sealed class OutboundMark
     internal int ForEntry(IpEntry entry)
     {
         if (!_available) return 0;
+        // 配了单节点限速的，一律用自己的 mark，让 tc 能单独整形。
+        if (entry.RateLimitMbps is > 0) return RateLimitMark(entry.Id);
         var direct = entry.OutboundMode == OutboundMode.LocalDirect;
         var country = IpCountryLookup.Find(direct ? _directExitIp : entry.Address);
         if (country is null or "US") return 0;

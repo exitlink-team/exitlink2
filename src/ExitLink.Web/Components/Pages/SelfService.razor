@@ -1,0 +1,185 @@
+@page "/me/{Token}"
+@attribute [AllowAnonymous]
+@layout EmptyLayout
+@using ExitLink.Application.Ops
+@using QRCoder
+@inject IOpsService Ops
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<PageTitle>我的流量 · ExitLink</PageTitle>
+
+<div class="me-page">
+    @if (_loading)
+    {
+        <MudPaper Elevation="0" Class="me-card">
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+            <MudText Typo="Typo.body2" Class="mt-3 mud-text-secondary">正在读取用量…</MudText>
+        </MudPaper>
+    }
+    else if (_info is null)
+    {
+        <MudPaper Elevation="0" Class="me-card me-card-empty">
+            <MudIcon Icon="@Icons.Material.Filled.LinkOff" Style="font-size:44px;color:#94a3b8" />
+            <MudText Typo="Typo.h6" Class="mt-2">这个地址打不开</MudText>
+            <MudText Typo="Typo.body2" Class="mud-text-secondary mt-1">
+                订阅可能已被管理员重置或停用。请找服务商要一条新的自助地址，或者直接用原来的订阅链接。
+            </MudText>
+        </MudPaper>
+    }
+    else
+    {
+        <MudPaper Elevation="0" Class="me-card">
+            <div class="me-head">
+                <div>
+                    <div class="me-eyebrow">我的流量</div>
+                    <div class="me-name">@_info.Name</div>
+                </div>
+                <MudChip T="string" Size="Size.Small" Color="@(_expired ? Color.Error : Color.Success)">
+                    @(_expired ? "已到期" : "正常使用")
+                </MudChip>
+            </div>
+
+            <div class="me-gauge">
+                @if (_info.QuotaBytes is { } quota && quota > 0)
+                {
+                    <MudChart ChartType="ChartType.Donut" Width="150px" Height="150px"
+                              InputData="@_chartData" ChartOptions="_chartOptions" />
+                }
+                <div class="me-gauge-text">
+                    @if (_info.QuotaBytes is { } q && q > 0)
+                    {
+                        <div class="me-remain">@Gb(_remain)</div>
+                        <div class="me-remain-label">剩余可用</div>
+                        <div class="me-used">已用 @Gb(_used) / 共 @Gb(q)</div>
+                    }
+                    else
+                    {
+                        <div class="me-remain">@Gb(_used)</div>
+                        <div class="me-remain-label">累计已用（不限量）</div>
+                    }
+                </div>
+            </div>
+
+            <MudGrid Spacing="2" Class="mt-2">
+                <MudItem xs="6">
+                    <div class="me-stat">
+                        <div class="me-stat-label">到期时间</div>
+                        <div class="me-stat-value @(_expired ? "me-warn" : "")">
+                            @(_info.ExpiresAt is { } e ? e.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm") : "长期有效")
+                        </div>
+                        <div class="me-stat-hint">@ExpiryHint()</div>
+                    </div>
+                </MudItem>
+                <MudItem xs="6">
+                    <div class="me-stat">
+                        <div class="me-stat-label">可用节点</div>
+                        <div class="me-stat-value">@_info.Nodes 个</div>
+                        <div class="me-stat-hint">@(_info.LastUsedAt is { } t ? "上次拉取 " + t.Add(PanelOffset).ToString("MM-dd HH:mm") : "还没拉取过订阅")</div>
+                    </div>
+                </MudItem>
+            </MudGrid>
+
+            @if (_info.NodeAliases.Count > 0)
+            {
+                <div class="me-nodes">
+                    @foreach (var alias in _info.NodeAliases)
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@alias</MudChip>
+                    }
+                </div>
+            }
+
+            <div class="me-actions">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CopySubAsync"
+                           StartIcon="@Icons.Material.Filled.ContentCopy">复制订阅地址</MudButton>
+                <MudButton Variant="Variant.Outlined" Href="@SubUrl">下载通用订阅</MudButton>
+                <MudButton Variant="Variant.Outlined" Href="@(SubUrl + "/clash")">Clash 配置</MudButton>
+            </div>
+
+            <div class="me-qr">
+                <img src="@_qr" alt="订阅二维码" width="150" height="150" />
+                <div class="me-qr-hint">手机客户端扫码导入；换设备重新扫一次即可</div>
+            </div>
+        </MudPaper>
+
+        <div class="me-foot">
+            用量按上下行合计统计，每小时刷新一次。到期或流量用尽后节点会自动停用，续费后请找服务商重新启用。
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Token { get; set; } = string.Empty;
+
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
+    private SelfServiceInfo? _info;
+    private bool _loading = true;
+    private bool _expired;
+    private long _used;
+    private long _remain;
+    private double[] _chartData = [0, 1];
+    private string? _qr;
+
+    private readonly ChartOptions _chartOptions = new()
+    {
+        ChartPalette = ["#2f6fed", "#e8edf6"],
+        ShowLegend = false
+    };
+
+    private string SubUrl => new Uri(new Uri(Nav.BaseUri), $"sub/{Token}").ToString();
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _info = await Ops.GetSelfServiceAsync(Token, CancellationToken.None);
+        }
+        catch
+        {
+            _info = null;
+        }
+        _loading = false;
+
+        if (_info is null) return;
+
+        _used = _info.UpBytes + _info.DownBytes;
+        _expired = _info.ExpiresAt is { } e && e <= DateTime.UtcNow;
+
+        if (_info.QuotaBytes is { } quota && quota > 0)
+        {
+            _remain = Math.Max(0, quota - _used);
+            var usedPct = Math.Clamp(_used * 100d / quota, 0, 100);
+            _chartData = [usedPct, 100 - usedPct];
+        }
+
+        using var data = QRCodeGenerator.GenerateQrCode(SubUrl, QRCodeGenerator.ECCLevel.M);
+        using var png = new PngByteQRCode(data);
+        _qr = "data:image/png;base64," + Convert.ToBase64String(png.GetGraphic(6));
+    }
+
+    private string ExpiryHint()
+    {
+        if (_info?.ExpiresAt is not { } e) return "永久可用";
+        var left = e - DateTime.UtcNow;
+        if (left <= TimeSpan.Zero) return "已到期，请联系服务商续费";
+        if (left.TotalHours < 48) return $"还剩 {Math.Max(0, (int)left.TotalHours)} 小时";
+        return $"还剩 {(int)left.TotalDays} 天";
+    }
+
+    private async Task CopySubAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", SubUrl);
+            Snackbar.Add("订阅地址已复制", Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add("浏览器不让复制，手动选中下面的二维码吧", Severity.Warning);
+        }
+    }
+
+    private static string Gb(long bytes) => $"{bytes / 1024d / 1024 / 1024:0.##} GB";
+}

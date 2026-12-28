@@ -155,6 +155,7 @@ builder.Services.AddSingleton<XrayGrpcController>();
 builder.Services.AddSingleton<IXrayController>(sp => sp.GetRequiredService<XrayGrpcController>());
 builder.Services.AddScoped<IIpEntryService, IpEntryService>();
 builder.Services.AddScoped<IOpsService, OpsService>();
+builder.Services.AddScoped<ExitLink.Application.Ops.IAuditActor, ExitLink.Web.Services.HttpAuditActor>();
 builder.Services.AddScoped<SelfCheckService>();
 builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddScoped<IAuthService, AuthService>();

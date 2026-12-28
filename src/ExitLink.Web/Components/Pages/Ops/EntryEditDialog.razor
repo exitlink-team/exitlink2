@@ -62,6 +62,16 @@
                 <MudSwitch @bind-Value="_autoRemove" Color="Color.Warning"
                            Label="上游连续失败自动摘除" />
             </MudItem>
+
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_group" Label="分组 / 标签" Variant="Variant.Outlined"
+                              HelperText="客户名、国家、套餐名都行；节点运维里可按分组批量套用到期和配额" MaxLength="64" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudNumericField @bind-Value="_rateLimit" T="int?" Label="上行限速（Mbps，留空=不限）"
+                                 Variant="Variant.Outlined" Min="0" Max="100000"
+                                 HelperText="填了以后该节点单独走 fwmark + tc 整形；改完要在面板下载限速脚本到宿主机执行" />
+            </MudItem>
         </MudGrid>
     </DialogContent>
     <DialogActions>
@@ -88,6 +98,8 @@
     private TimeSpan? _expiryTime;
     private double? _quotaGb;
     private bool _autoRemove;
+    private string? _group;
+    private int? _rateLimit;
     private bool _showPass;
     private bool _busy;
     private string? _addressError;
@@ -102,6 +114,8 @@
         _socksUser = Entry.SocksUser;
         _socksPass = Entry.SocksPass;
         _autoRemove = Entry.AutoRemoveOnFailure;
+        _group = Entry.GroupName;
+        _rateLimit = Entry.RateLimitMbps;
         _quotaGb = Entry.QuotaBytes is { } q ? Math.Round(q / 1024d / 1024 / 1024, 2) : null;
 
         if (Entry.ExpiresAt is { } exp)
@@ -145,7 +159,11 @@
             Address: _address,
             Port: _port,
             SocksUser: _socksUser,
-            SocksPass: _socksPass);
+            SocksPass: _socksPass,
+            TouchGroup: true,
+            GroupName: _group,
+            TouchRateLimit: true,
+            RateLimitMbps: _rateLimit);
 
         MudDialog.Close(DialogResult.Ok(edit));
         await Task.CompletedTask;

@@ -67,6 +67,15 @@ public class GatewayConfig
     /// <summary>Cloudflare API Token（Zone.DNS Edit 权限），用于写 _acme-challenge TXT 记录。</summary>
     public string? CloudflareToken { get; set; }
 
+    /// <summary>提前多少天开始提示「快到期」。0 表示不提示。</summary>
+    public int AlertExpiryDays { get; set; } = 3;
+
+    /// <summary>用量达到配额的这个百分比时提示。0 表示不提示。</summary>
+    public int AlertQuotaPercent { get; set; } = 80;
+
+    /// <summary>到期后宽限多少天才自动删除节点。0 表示只停用、永不自动删。</summary>
+    public int ExpireGraceDays { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

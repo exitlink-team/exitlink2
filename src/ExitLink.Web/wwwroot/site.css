@@ -1737,3 +1737,183 @@ body {
     white-space: normal;
   }
 }
+
+/* ==========================================================================
+   客户自助页 /me（公开页，客户手机看余额）
+   ========================================================================== */
+.empty-layout-root .me-page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 100vh;
+  padding: 32px 16px;
+  background:
+    radial-gradient(1000px 460px at 18% -10%, rgba(47, 111, 237, 0.1), transparent 65%),
+    radial-gradient(900px 420px at 92% 8%, rgba(34, 176, 125, 0.08), transparent 60%),
+    var(--sk-page-bg);
+}
+
+.me-card.mud-paper {
+  width: min(560px, 100%);
+  padding: 26px;
+  border: 1px solid var(--sk-border-soft);
+  border-radius: 26px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: var(--sk-shadow);
+}
+
+.me-card-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.me-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.me-eyebrow {
+  font-size: 0.74rem;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  color: var(--sk-muted);
+}
+
+.me-name {
+  margin-top: 4px;
+  font-size: 1.32rem;
+  font-weight: 780;
+  color: var(--sk-text);
+}
+
+.me-gauge {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin: 16px 0 4px;
+}
+
+.me-remain {
+  font-size: 2rem;
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--sk-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.me-remain-label {
+  margin-top: 2px;
+  font-size: 0.78rem;
+  color: var(--sk-muted);
+}
+
+.me-used {
+  margin-top: 6px;
+  font-size: 0.82rem;
+  color: var(--sk-muted);
+}
+
+.me-stat {
+  padding: 12px 14px;
+  border: 1px solid var(--sk-border-soft);
+  border-radius: 16px;
+  background: var(--sk-surface-soft);
+}
+
+.me-stat-label {
+  font-size: 0.76rem;
+  color: var(--sk-muted);
+}
+
+.me-stat-value {
+  margin-top: 2px;
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--sk-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.me-stat-value.me-warn {
+  color: #dc2626;
+}
+
+.me-stat-hint {
+  margin-top: 4px;
+  font-size: 0.74rem;
+  color: var(--sk-muted);
+}
+
+.me-nodes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.me-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.me-qr {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px dashed var(--sk-border);
+}
+
+.me-qr img {
+  padding: 8px;
+  border: 1px solid var(--sk-border-soft);
+  border-radius: 16px;
+  background: #fff;
+}
+
+.me-qr-hint {
+  font-size: 0.74rem;
+  color: var(--sk-muted);
+}
+
+.me-foot {
+  max-width: 560px;
+  font-size: 0.74rem;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--sk-muted);
+}
+
+/* 运维中心新增：二维码弹层、趋势脚注 */
+.ops-qr-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+
+.ops-qr-box img {
+  padding: 8px;
+  border: 1px solid var(--sk-border-soft);
+  border-radius: 16px;
+  background: #fff;
+}
+
+.ops-trend-foot {
+  margin-top: 10px;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  color: var(--sk-muted);
+}

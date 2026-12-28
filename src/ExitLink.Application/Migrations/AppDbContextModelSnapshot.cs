@@ -17,6 +17,50 @@ namespace ExitLink.Application.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.12");
 
+            modelBuilder.Entity("ExitLink.Domain.Entities.AuditLog", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("TargetId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("TargetName")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TargetType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("TargetType", "TargetId");
+
+                    b.ToTable("AuditLog", (string)null);
+                });
+
             modelBuilder.Entity("ExitLink.Domain.Entities.EntryTrafficDaily", b =>
                 {
                     b.Property<long>("IpEntryId")
@@ -50,6 +94,12 @@ namespace ExitLink.Application.Migrations
                     b.Property<string>("AdminIpAllowList")
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("AlertExpiryDays")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("AlertQuotaPercent")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("AlertWebhookUrl")
                         .HasColumnType("TEXT");
 
@@ -62,6 +112,9 @@ namespace ExitLink.Application.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
+
+                    b.Property<int>("ExpireGraceDays")
+                        .HasColumnType("INTEGER");
 
                     b.Property<bool>("PanelLanOnly")
                         .HasColumnType("INTEGER");
@@ -151,6 +204,10 @@ namespace ExitLink.Application.Migrations
                     b.Property<int>("FailureCount")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("GroupName")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("HealthError")
                         .HasColumnType("TEXT");
 
@@ -176,6 +233,9 @@ namespace ExitLink.Application.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<long?>("QuotaBytes")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("RateLimitMbps")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("Remark")
@@ -205,6 +265,8 @@ namespace ExitLink.Application.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("Address");
+
+                    b.HasIndex("GroupName");
 
                     b.HasIndex("Status");
 

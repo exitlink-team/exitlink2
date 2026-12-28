@@ -76,6 +76,10 @@ internal sealed class GuardianWorker(
 
         var now = DateTime.UtcNow;
         var changed = false;
+        var alertExpiryDays = gateway?.AlertExpiryDays ?? 3;
+        var alertQuotaPercent = gateway?.AlertQuotaPercent ?? 80;
+        var graceDays = gateway?.ExpireGraceDays ?? 0;
+        var panelOffset = TimeSpan.FromHours(8);
 
         foreach (var entry in entries)
         {
@@ -92,6 +96,33 @@ internal sealed class GuardianWorker(
                         QuotaAlertWindow, db, ct);
                     changed = true;
                     continue;
+                }
+
+                // ---- 提前提醒：到期前 N 天、用量到 X%（只是推消息，不动状态）----
+                if (alertExpiryDays > 0 && entry.ExpiresAt is { } soon)
+                {
+                    var left = soon - now;
+                    if (left > TimeSpan.Zero && left <= TimeSpan.FromDays(alertExpiryDays))
+                    {
+                        await AlertAsync(target, new AlertEvent("entry-expiring", "节点快到期",
+                            $"节点 {Alias(entry)} 将于 {soon.Add(panelOffset):yyyy-MM-dd HH:mm}（北京时间）到期，还剩 {left.TotalDays:0.#} 天。" +
+                            (left.TotalDays <= 1 ? "已经不足一天，记得提醒客户续费。" : string.Empty),
+                            left.TotalDays <= 1 ? AlertLevel.Warning : AlertLevel.Info, entry.Id),
+                            QuotaAlertWindow, db, ct);
+                    }
+                }
+
+                if (alertQuotaPercent is > 0 and < 100 && entry.QuotaBytes is { } alertQuota && alertQuota > 0 && used < alertQuota)
+                {
+                    var pct = used * 100d / alertQuota;
+                    if (pct >= alertQuotaPercent)
+                    {
+                        await AlertAsync(target, new AlertEvent("entry-quota-soon", "节点用量接近配额",
+                            $"节点 {Alias(entry)} 已用 {Giga(used)} / {Giga(alertQuota)}（{pct:0.#}%），" +
+                            $"到 100% 会自动停用；现在提醒，免得客户突然断。",
+                            pct >= 95 ? AlertLevel.Warning : AlertLevel.Info, entry.Id),
+                            QuotaAlertWindow, db, ct);
+                    }
                 }
 
                 if (entry.QuotaBytes is { } quota && used >= quota)
@@ -152,6 +183,44 @@ internal sealed class GuardianWorker(
         }
 
         if (changed) await db.SaveChangesAsync(ct);
+
+        // ---- 到期宽限：到期停了 N 天还没处理的，直接删掉，别让节点一直占着 ID ----
+        if (graceDays > 0)
+        {
+            var expiredLongAgo = entries
+                .Where(e => e.Status == EntryStatus.Disabled
+                            && e.ExpiresAt is { } exp && exp.AddDays(graceDays) <= now
+                            && e.AutoDisabledReason is not null && e.AutoDisabledReason.StartsWith("到期"))
+                .Take(50)
+                .ToList();
+            foreach (var entry in expiredLongAgo)
+            {
+                try
+                {
+                    var name = Alias(entry);
+                    // 换个上下文删，删完把本上下文里的跟踪实体摘掉，避免 SaveChanges 又去改它。
+                    using var scope = scopes.CreateScope();
+                    var svc = scope.ServiceProvider.GetRequiredService<IIpEntryService>();
+                    await svc.DeleteAsync(entry.Id, ct);
+                    db.Entry(entry).State = Microsoft.EntityFrameworkCore.EntityState.Detached;
+                    db.AuditLogs.Add(new Domain.Entities.AuditLog
+                    {
+                        Actor = "system", Action = "entry.auto-delete", TargetType = "entry", TargetId = entry.Id,
+                        TargetName = name, CreatedAt = DateTime.UtcNow,
+                        Detail = $"到期后已超过 {graceDays} 天宽限期，自动删除（到期时间 {entry.ExpiresAt!.Value.Add(panelOffset):yyyy-MM-dd HH:mm} 北京时间）"
+                    });
+                    await db.SaveChangesAsync(ct);
+                    await AlertAsync(target, new AlertEvent("entry-auto-deleted", "到期节点已自动清理",
+                        $"节点 {name} 到期已超 {graceDays} 天宽限，已自动删除，客户链接同时失效。", AlertLevel.Warning, entry.Id),
+                        QuotaAlertWindow, db, ct);
+                    log.LogWarning("节点 {Id}({Alias}) 超出宽限期已删除", entry.Id, name);
+                }
+                catch (Exception ex)
+                {
+                    log.LogError(ex, "宽限期清理节点 {Id} 失败", entry.Id);
+                }
+            }
+        }
 
         // ---- 面板证书到期提醒 ----
         if (services.GetService(typeof(ExitLink.Web.Services.PanelTls)) is ExitLink.Web.Services.PanelTls tls &&

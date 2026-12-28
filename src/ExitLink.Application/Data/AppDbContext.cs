@@ -12,6 +12,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<GatewayConfig> GatewayConfigs => Set<GatewayConfig>();
     public DbSet<SubscriptionToken> Subscriptions => Set<SubscriptionToken>();
     public DbSet<EntryTrafficDaily> EntryTrafficDailies => Set<EntryTrafficDaily>();
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
     /// <summary>禁止使用旧版或其他应用的数据库。连接打开后、启用 WAL 和迁移前检查。</summary>
     public async Task EnsureCompatibleDatabaseAsync(CancellationToken ct = default)
@@ -59,6 +60,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.InboundPassword).HasMaxLength(64);
             e.Property(x => x.AppliedState).HasConversion<string>().HasMaxLength(16);
             e.Property(x => x.LastError).HasMaxLength(1024);
+            e.Property(x => x.GroupName).HasMaxLength(64);
+            e.HasIndex(x => x.GroupName);
         });
 
         b.Entity<Protocol>(e =>
@@ -102,6 +105,19 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasKey(x => new { x.IpEntryId, x.Date });
             e.Ignore(x => x.TotalBytes);
             e.HasIndex(x => x.Date);
+        });
+
+        b.Entity<AuditLog>(e =>
+        {
+            e.ToTable("AuditLog");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Actor).HasMaxLength(64);
+            e.Property(x => x.Action).HasMaxLength(64);
+            e.Property(x => x.TargetType).HasMaxLength(32);
+            e.Property(x => x.TargetName).HasMaxLength(128);
+            e.Property(x => x.Detail).HasMaxLength(1024);
+            e.HasIndex(x => x.CreatedAt);
+            e.HasIndex(x => new { x.TargetType, x.TargetId });
         });
     }
 }

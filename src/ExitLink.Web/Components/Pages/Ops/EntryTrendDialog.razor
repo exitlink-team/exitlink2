@@ -1,0 +1,71 @@
+@using ExitLink.Application.Ops
+@inject IOpsService Ops
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.ShowChart" Size="Size.Small" />
+            <MudText Typo="Typo.h6">@Alias 的最近 7 天用量</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        else
+        {
+            <MudChart ChartType="ChartType.Line" Width="100%" Height="260px"
+                      ChartSeries="@_series" XAxisLabels="@_labels" ChartOptions="_options" />
+            <div class="ops-trend-foot">
+                合计 @Gb(_totalUp) 上行 + @Gb(_totalDown) 下行；配额按两者相加算，日期按北京时间。
+            </div>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="() => MudDialog.Close()">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public long EntryId { get; set; }
+    [Parameter] public string Alias { get; set; } = string.Empty;
+
+    private List<ChartSeries> _series = [];
+    private string[] _labels = [];
+    private bool _loading = true;
+    private long _totalUp;
+    private long _totalDown;
+
+    private readonly ChartOptions _options = new()
+    {
+        ChartPalette = ["#2f6fed", "#22b07d"],
+        YAxisFormat = "{}",
+        ShowLegend = true
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        var points = await Ops.GetEntryTrendAsync(EntryId, 7, CancellationToken.None);
+        _labels = points.Select(p => p.Date.ToString("MM-dd")).ToArray();
+        _series =
+        [
+            new ChartSeries
+            {
+                Name = "上行",
+                Data = points.Select(p => Math.Round(p.UpBytes / 1024d / 1024 / 1024, 2)).ToArray()
+            },
+            new ChartSeries
+            {
+                Name = "下行",
+                Data = points.Select(p => Math.Round(p.DownBytes / 1024d / 1024 / 1024, 2)).ToArray()
+            }
+        ];
+        _totalUp = points.Sum(p => p.UpBytes);
+        _totalDown = points.Sum(p => p.DownBytes);
+        _loading = false;
+    }
+
+    private static string Gb(long bytes) => $"{bytes / 1024d / 1024 / 1024:0.##} GB";
+}
