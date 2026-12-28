@@ -185,7 +185,7 @@
         </MudPaper>
 
         <MudTable Items="@Filtered" MultiSelection="true" @bind-SelectedItems="_selected" Dense="true" Hover="true"
-                  Breakpoint="Breakpoint.Lg" Loading="_loading" Class="ops-entry-table">
+                  Breakpoint="Breakpoint.None" Loading="_loading" Class="ops-entry-table">
             <HeaderContent>
                 <MudTh>ID</MudTh>
                 <MudTh>节点</MudTh>
@@ -339,7 +339,7 @@
             </MudItem>
         </MudGrid>
 
-        <MudTable Items="@_subs" Dense="true" Hover="true" Breakpoint="Breakpoint.Md">
+        <MudTable Items="@_subs" Dense="true" Hover="true" Breakpoint="Breakpoint.None" Class="ops-entry-table">
             <HeaderContent>
                 <MudTh>名称</MudTh>
                 <MudTh>范围</MudTh>
@@ -426,7 +426,7 @@
                 <MudChip T="string" Size="Size.Small">最近 @_audits.Count 条</MudChip>
             </MudItem>
         </MudGrid>
-        <MudTable Items="@_audits" Dense="true" Hover="true" Breakpoint="Breakpoint.Lg" Loading="_auditLoading">
+        <MudTable Items="@_audits" Dense="true" Hover="true" Breakpoint="Breakpoint.None" Loading="_auditLoading" Class="ops-entry-table">
             <HeaderContent>
                 <MudTh>时间（北京时间）</MudTh>
                 <MudTh>操作人</MudTh>

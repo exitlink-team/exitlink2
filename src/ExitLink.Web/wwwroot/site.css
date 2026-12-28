@@ -2135,3 +2135,27 @@ body {
     max-width: none;
   }
 }
+
+/* 表格一律保持单行长条（不因为窗口窄就堆成卡片），窄屏改成横向滚动 */
+.ops-entry-table .mud-table-container {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ops-entry-table .mud-table-root {
+  min-width: 1120px;
+}
+
+.plog-table .mud-table-container {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.plog-table .mud-table-root {
+  min-width: 1040px;
+}
+
+/* 表格内的行内小按钮组不要换行挤高 */
+.ops-entry-table .mud-table-cell .d-flex {
+  flex-wrap: nowrap;
+}
