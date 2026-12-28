@@ -158,6 +158,35 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
     exit 0
 fi
 
+# 精简版系统（Debian netinst、Debian 12 minimal 等）常常没装 curl，脚本下载安装包要用
+ensure_curl() {
+    command -v curl >/dev/null 2>&1 && return 0
+    say '系统里没有 curl，先装一个（下载安装包要用）'
+    if [[ $DRY_RUN -eq 1 ]]; then
+        printf '    $ 用 apt-get / dnf / yum / apk / zypper 安装 curl\n'
+        return 0
+    fi
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update -qq >/dev/null 2>&1 || true
+        apt-get install -y --no-install-recommends curl ca-certificates >/dev/null 2>&1 || true
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y curl ca-certificates >/dev/null 2>&1 || true
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y curl ca-certificates >/dev/null 2>&1 || true
+    elif command -v apk >/dev/null 2>&1; then
+        apk add --no-cache curl ca-certificates >/dev/null 2>&1 || true
+    elif command -v zypper >/dev/null 2>&1; then
+        zypper -n install curl ca-certificates >/dev/null 2>&1 || true
+    fi
+    if ! command -v curl >/dev/null 2>&1; then
+        warn '自动安装 curl 失败（软件源不通？）'
+        die '请手动装 curl 后重跑：apt-get update && apt-get install -y curl（CentOS：yum install -y curl）'
+    fi
+    ok 'curl 已就绪'
+}
+
+ensure_curl
+
 # ---------------- 原生安装 ----------------
 if [[ $MODE == native ]]; then
     tag_path=latest/download
