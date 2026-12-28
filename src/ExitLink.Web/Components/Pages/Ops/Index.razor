@@ -8,6 +8,8 @@
 @using ExitLink.Domain.Enums
 @using Microsoft.EntityFrameworkCore
 @inject IOpsService Ops
+@inject ExitLink.Web.Services.IWebhookNotifier Notifier
+@inject ExitLink.Web.Services.ProxyCertificateService ProxyCert
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IConfiguration Config
 @inject ISnackbar Snackbar
@@ -30,6 +32,22 @@
                               HelperText="POST JSON；企业微信 / 飞书机器人、自建网关都可以。留空=不推送" />
             </MudItem>
             <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_tgToken" Label="Telegram Bot Token" Variant="Variant.Outlined"
+                              HelperText="找 BotFather 建机器人拿 token；和下面的 Chat ID 都填了才推" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_tgChatId" Label="Telegram Chat ID" Variant="Variant.Outlined"
+                              HelperText="个人 id 是正数，群是负数（-100…）；先把机器人拉进群再发一条消息" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_certDomain" Label="HTTPS 入站证书域名" Variant="Variant.Outlined"
+                              HelperText="A 记录指向本机、Cloudflare 里改成「仅 DNS」，再配下面的 Token，就能签正式证书（DNS-01，不用开 80 端口）" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_cfToken" Label="Cloudflare API Token" Variant="Variant.Outlined"
+                              HelperText="权限只要 Zone → DNS → Edit；填了就每 6 小时自动续期" />
+            </MudItem>
+            <MudItem xs="12" md="6">
                 <MudTextField @bind-Value="_allowList" Label="面板 IP 白名单" Variant="Variant.Outlined" Lines="3"
                               HelperText="逗号分隔，支持 1.2.3.4 和 10.0.0.0/8。留空=不限制（填错会把自己锁在门外，请先测一条）" />
             </MudItem>
@@ -38,13 +56,23 @@
                               HelperText="留空自动取本机公网 IP；域名也可以填" />
             </MudItem>
             <MudItem xs="12" md="6">
+                <MudSwitch @bind-Value="_lanOnly" Color="Color.Warning" Label="面板只对内网开放" />
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                    开启后只有回环 / 10.x / 172.16-31.x / 192.168.x 来源（或白名单 IP）能打开管理页；订阅 /sub 与自测 /check 照旧公开。远程管理请走 VPN 或 SSH 隧道（ssh -L 5080:127.0.0.1:5080）。
+                </MudText>
+            </MudItem>
+            <MudItem xs="12" md="6">
                 <MudSwitch @bind-Value="_singlePort" Color="Color.Warning" Label="单端口多协议（实验）" />
                 <MudText Typo="Typo.caption" Class="mud-text-secondary">
                     开启后 VLESS 走 TLS 443，非 VLESS 流量 fallback 到本机 HTTP 代理端口。会改动 Xray 启动配置，改完重启面板生效，建议先在测试机验证。
                 </MudText>
             </MudItem>
         </MudGrid>
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveGatewayAsync" Class="mt-2">保存运维设置</MudButton>
+        <div class="d-flex flex-wrap gap-2 mt-2">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveGatewayAsync">保存运维设置</MudButton>
+            <MudButton Variant="Variant.Outlined" OnClick="SendTestAlertAsync">发送测试告警</MudButton>
+            <MudButton Variant="Variant.Outlined" OnClick="RenewCertificateAsync">立即签发 / 续期证书</MudButton>
+        </div>
     </MudTabPanel>
 
     <MudTabPanel Text="节点运维" Icon="@Icons.Material.Filled.Tune">
@@ -54,6 +82,7 @@
             <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setAutoRemove: true, autoRemove: true)">打开自动摘除</MudButton>
             <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setAutoRemove: true, autoRemove: false)">关闭自动摘除</MudButton>
             <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="ResetUsageAsync" Color="Color.Warning">清零用量</MudButton>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="ResetPasswordsAsync" Color="Color.Warning">重置入口密码</MudButton>
             <MudDatePicker @bind-Date="_expiry" Label="到期日" Variant="Variant.Outlined" Margin="Margin.Dense" DateFormat="yyyy-MM-dd" />
             <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="() => BatchAsync(setExpiry: true)">套用到期日</MudButton>
             <MudNumericField @bind-Value="_quotaGb" T="double?" Label="配额(GB，留空=不限)" Variant="Variant.Outlined" Margin="Margin.Dense" Min="0" />
@@ -92,6 +121,33 @@
         </MudTable>
         <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">
             CSV 列：id,address,port,remark,status,expires_at,quota_gb,used_gb,auto_remove,health_failures,last_error（导入只认前 9 列，按 id 更新）
+        </MudText>
+    </MudTabPanel>
+
+    <MudTabPanel Text="协议端口" Icon="@Icons.Material.Filled.SettingsEthernet">
+        <MudText Typo="Typo.body2" Class="mb-3">
+            这里是「全局协议端口」：改一次影响全部节点，保存后 Xray 会重启、旧链接全部失效（订阅会自动跟上新端口，客户不用重拿订阅地址）。
+            面板自己的 5080 不在这里，别填同一个号。
+        </MudText>
+        <MudSimpleTable Dense="true" Bordered="true">
+            <thead>
+                <tr><th>协议</th><th>当前端口</th><th>新端口</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var p in _protocols)
+                {
+                    <tr>
+                        <td>@p.DisplayName @(p.Enabled ? "" : "（未启用）")</td>
+                        <td>@p.Port</td>
+                        <td><input type="number" min="1" max="65535" value="@PortValue(p.Id)"
+                                   @onchange="e => SetPortDraft(p.Id, e)" style="width:120px;padding:4px;border:1px solid #cbd5e1;border-radius:6px" /></td>
+                        <td><MudButton Size="Size.Small" Variant="Variant.Text" Disabled="@(!p.Enabled)" OnClick="() => SavePortAsync(p.Id)">保存并重启</MudButton></td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+            保存后 Xray 会做一次配置校验再重启；校验不过会保持原配置，端口不会被改坏。
         </MudText>
     </MudTabPanel>
 
@@ -192,9 +248,16 @@
     private bool _loading = true;
 
     private string? _webhook;
+    private string? _tgToken;
+    private string? _tgChatId;
+    private IReadOnlyList<ProtocolPortInfo> _protocols = Array.Empty<ProtocolPortInfo>();
+    private readonly Dictionary<long, int> _portDraft = new();
     private string? _allowList;
     private string? _publicHost;
     private bool _singlePort;
+    private bool _lanOnly;
+    private string? _certDomain;
+    private string? _cfToken;
 
     private DateTime? _expiry;
     private double? _quotaGb;
@@ -219,6 +282,11 @@
         _allowList = gateway.AdminIpAllowList;
         _publicHost = gateway.PublicHost;
         _singlePort = gateway.SinglePortEnabled;
+        _tgToken = gateway.TelegramBotToken;
+        _tgChatId = gateway.TelegramChatId;
+        _lanOnly = gateway.PanelLanOnly;
+        _certDomain = gateway.ProxyCertDomain;
+        _cfToken = gateway.CloudflareToken;
 
         await using var db = await DbFactory.CreateDbContextAsync();
         var user = await db.Users.AsNoTracking().FirstOrDefaultAsync();
@@ -234,6 +302,7 @@
         _loading = true;
         _entries = await Ops.GetEntryOpsAsync(CancellationToken.None);
         _subs = await Ops.ListSubscriptionsAsync(CancellationToken.None);
+        _protocols = await Ops.GetProtocolPortsAsync(CancellationToken.None);
         _loading = false;
     }
 
@@ -243,7 +312,11 @@
             string.IsNullOrWhiteSpace(_webhook) ? null : _webhook,
             string.IsNullOrWhiteSpace(_allowList) ? null : _allowList,
             _singlePort,
-            _publicHost), CancellationToken.None);
+            _publicHost,
+            string.IsNullOrWhiteSpace(_tgToken) ? null : _tgToken,
+            string.IsNullOrWhiteSpace(_tgChatId) ? null : _tgChatId,
+            string.IsNullOrWhiteSpace(_certDomain) ? null : _certDomain,
+            string.IsNullOrWhiteSpace(_cfToken) ? null : _cfToken, _lanOnly), CancellationToken.None);
         Snackbar.Add("运维设置已保存" + (_singlePort ? "，单端口配置在重启面板后生效" : string.Empty), Severity.Success);
     }
 
@@ -266,6 +339,65 @@
         Snackbar.Add($"已更新 {ids.Length} 个节点", Severity.Success);
         _selected.Clear();
         await ReloadAsync();
+    }
+
+    private async Task RenewCertificateAsync()
+    {
+        await SaveGatewayAsync();
+        Snackbar.Add("正在签发，Cloudflare 写 TXT + 等校验，通常 30–60 秒", Severity.Info);
+        var result = await ProxyCert.RenewAsync(force: true, CancellationToken.None);
+        Snackbar.Add(result.Message, result.Issued ? Severity.Success : Severity.Warning, cfg => cfg.RequireInteraction = true);
+    }
+
+    private async Task SendTestAlertAsync()
+    {
+        var target = new ExitLink.Web.Services.AlertTarget(_webhook, _tgToken, _tgChatId);
+        if (!target.Any)
+        {
+            Snackbar.Add("先填 webhook 或 Telegram，并点保存", Severity.Warning);
+            return;
+        }
+        await Notifier.SendAsync(target, new ExitLink.Web.Workers.AlertEvent("test", "测试告警",
+            $"这是一条测试消息，{DateTime.Now:yyyy-MM-dd HH:mm:ss}，收到说明通道正常。", ExitLink.Web.Workers.AlertLevel.Info));
+        Snackbar.Add("已发送，去看看群 / 机器人有没有收到", Severity.Info);
+    }
+
+    private async Task ResetPasswordsAsync()
+    {
+        if (_selected.Count == 0)
+        {
+            Snackbar.Add("先勾选要重置密码的节点", Severity.Warning);
+            return;
+        }
+        var result = await Ops.ResetPasswordsAsync(_selected.Select(e => e.Id).ToArray(), CancellationToken.None);
+        Snackbar.Add($"已重置 {result.Reset} 个节点密码" +
+                     (result.Skipped.Count > 0 ? "；跳过：" + string.Join("；", result.Skipped) : string.Empty),
+            result.Skipped.Count == 0 ? Severity.Success : Severity.Warning,
+            cfg => cfg.RequireInteraction = true);
+        _selected.Clear();
+        await ReloadAsync();
+    }
+
+    private int PortValue(long id) => _portDraft.TryGetValue(id, out var p) ? p : _protocols.First(x => x.Id == id).Port;
+
+    private void SetPortDraft(long id, ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var port)) _portDraft[id] = port;
+    }
+
+    private async Task SavePortAsync(long id)
+    {
+        try
+        {
+            await Ops.SetProtocolPortAsync(id, PortValue(id), CancellationToken.None);
+            Snackbar.Add("端口已改，Xray 已重启；订阅会自动用新端口，旧链接失效", Severity.Success);
+            _portDraft.Remove(id);
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("改端口失败：" + ex.Message, Severity.Error, cfg => cfg.RequireInteraction = true);
+        }
     }
 
     private async Task ResetUsageAsync()

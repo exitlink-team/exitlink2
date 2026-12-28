@@ -465,7 +465,7 @@ public sealed partial class XrayGrpcController(
             }).ToListAsync(ct);
             totalAccounts += accounts.Count;
 
-            var inbound = BuildAccountInboundHandlerConfig(protocol, bootstrapTemplate, accounts, dataDirectory, gateway.PublicHost);
+            var inbound = BuildAccountInboundHandlerConfig(protocol, bootstrapTemplate, accounts, dataDirectory, gateway.PublicHost, gateway.ProxyCertDomain);
 
             log.LogDebug("Rebuilt inbound config {Code}: {Json}", protocol.Code,
                 Google.Protobuf.JsonFormatter.Default.Format(inbound));
@@ -573,7 +573,8 @@ public sealed partial class XrayGrpcController(
         string bootstrapTemplate,
         IEnumerable<IpEntry> entries,
         string? dataDirectory = null,
-        string? publicHost = null)
+        string? publicHost = null,
+        string? proxyCertDomain = null)
     {
         var inbound = ResolveAccountInboundTemplate(bootstrapTemplate, protocol);
         var settingsJson = inbound["settings"] as JsonObject;
@@ -597,7 +598,7 @@ public sealed partial class XrayGrpcController(
             proxy = http;
         }
 
-        var receiver = BuildAccountReceiverConfig(inbound, protocol, dataDirectory, publicHost);
+        var receiver = BuildAccountReceiverConfig(inbound, protocol, dataDirectory, publicHost, proxyCertDomain);
 
         return new InboundHandlerConfig
         {
@@ -632,7 +633,8 @@ public sealed partial class XrayGrpcController(
         JsonObject inbound,
         Protocol protocol,
         string? dataDirectory,
-        string? publicHost)
+        string? publicHost,
+        string? proxyCertDomain = null)
     {
         var receiver = new global::Xray.App.Proxyman.ReceiverConfig
         {
@@ -646,7 +648,8 @@ public sealed partial class XrayGrpcController(
             protocol.Code.ToString(),
             protocol,
             dataDirectory,
-            publicHost);
+            publicHost,
+            proxyCertDomain);
         if (streamSettings is not null)
             receiver.StreamSettings = streamSettings;
 
@@ -769,7 +772,8 @@ public sealed partial class XrayGrpcController(
         string inbound = "SOCKS",
         Protocol? tlsProtocol = null,
         string? dataDirectory = null,
-        string? publicHost = null)
+        string? publicHost = null,
+        string? proxyCertDomain = null)
     {
         if (streamJson is null)
             return null;
@@ -789,7 +793,7 @@ public sealed partial class XrayGrpcController(
         {
             if (tlsProtocol is null || string.IsNullOrEmpty(dataDirectory))
                 throw new InvalidOperationException($"{inbound} streamSettings.security=tls requires a certificate context");
-            var (certFile, keyFile) = ProxyTlsCertificate.Resolve(tlsProtocol, dataDirectory, publicHost);
+            var (certFile, keyFile) = ProxyTlsCertificate.Resolve(tlsProtocol, dataDirectory, publicHost, proxyCertDomain);
             if (!File.Exists(certFile) || !File.Exists(keyFile))
                 throw new InvalidOperationException($"{inbound} TLS certificate not found: {certFile}");
 

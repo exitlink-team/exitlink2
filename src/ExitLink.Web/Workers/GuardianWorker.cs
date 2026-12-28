@@ -63,7 +63,7 @@ internal sealed class GuardianWorker(
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
         var gateway = await db.GatewayConfigs.AsNoTracking().FirstOrDefaultAsync(ct);
-        var webhook = gateway?.AlertWebhookUrl;
+        var target = new AlertTarget(gateway?.AlertWebhookUrl, gateway?.TelegramBotToken, gateway?.TelegramChatId);
 
         var entries = await db.IpEntries
             .Where(e => e.Status == EntryStatus.Enabled || e.AutoDisabledReason != null)
@@ -87,7 +87,7 @@ internal sealed class GuardianWorker(
                 if (entry.ExpiresAt is { } expires && expires <= now)
                 {
                     await DisableAsync(entry, $"到期（{expires:yyyy-MM-dd}）", ct);
-                    await AlertAsync(webhook, new AlertEvent("entry-expired", "节点到期已摘除",
+                    await AlertAsync(target, new AlertEvent("entry-expired", "节点到期已摘除",
                         $"节点 {Alias(entry)} 已于 {expires:yyyy-MM-dd} 到期，已自动停用。", AlertLevel.Warning, entry.Id),
                         QuotaAlertWindow, db, ct);
                     changed = true;
@@ -97,7 +97,7 @@ internal sealed class GuardianWorker(
                 if (entry.QuotaBytes is { } quota && used >= quota)
                 {
                     await DisableAsync(entry, $"流量超额（{Giga(used)} / {Giga(quota)}）", ct);
-                    await AlertAsync(webhook, new AlertEvent("entry-quota", "节点流量超额已摘除",
+                    await AlertAsync(target, new AlertEvent("entry-quota", "节点流量超额已摘除",
                         $"节点 {Alias(entry)} 用量 {Giga(used)} 已超过配额 {Giga(quota)}，已自动停用。", AlertLevel.Warning, entry.Id),
                         QuotaAlertWindow, db, ct);
                     changed = true;
@@ -118,7 +118,7 @@ internal sealed class GuardianWorker(
                     entry.HealthFailures = 0;
                     entry.HealthError = null;
                     if (wasFailing)
-                        await AlertAsync(webhook, new AlertEvent("entry-recovered", "节点上游已恢复",
+                        await AlertAsync(target, new AlertEvent("entry-recovered", "节点上游已恢复",
                             $"节点 {Alias(entry)} 上游 {entry.Address}:{entry.Port} 重新可用了。", AlertLevel.Info, entry.Id),
                             HealthAlertWindow, db, ct);
                 }
@@ -135,7 +135,7 @@ internal sealed class GuardianWorker(
                             removed = true;
                         }
 
-                        await AlertAsync(webhook, new AlertEvent(removed ? "entry-removed" : "entry-unhealthy",
+                        await AlertAsync(target, new AlertEvent(removed ? "entry-removed" : "entry-unhealthy",
                             removed ? "上游异常，节点已自动摘除" : "上游异常（节点未摘除）",
                             $"节点 {Alias(entry)} → {entry.Address}:{entry.Port} 连续 {entry.HealthFailures} 次失败：{entry.HealthError}。" +
                             (removed ? "该节点开了自动摘除，已从入口下线。" : "该节点没开自动摘除，只在告警，状态未改动。"),
@@ -160,7 +160,7 @@ internal sealed class GuardianWorker(
             var days = (certExpiry - now).TotalDays;
             if (days <= 7)
             {
-                await AlertAsync(webhook, new AlertEvent("panel-cert", "面板证书快到期了",
+                await AlertAsync(target, new AlertEvent("panel-cert", "面板证书快到期了",
                     $"面板证书 {certExpiry:yyyy-MM-dd HH:mm} 到期（还剩 {days:0.#} 天），请检查 80 端口是否放通以自动续期。",
                     days <= 2 ? AlertLevel.Critical : AlertLevel.Warning), QuotaAlertWindow, db, ct);
             }
@@ -177,13 +177,13 @@ internal sealed class GuardianWorker(
         log.LogWarning("节点 {Id}({Alias}) 已自动停用：{Reason}", entry.Id, Alias(entry), reason);
     }
 
-    private async Task AlertAsync(string? webhook, AlertEvent alert, TimeSpan window, AppDbContext db, CancellationToken ct)
+    private async Task AlertAsync(AlertTarget target, AlertEvent alert, TimeSpan window, AppDbContext db, CancellationToken ct)
     {
         var key = $"{alert.Kind}:{alert.IpEntryId}";
         var now = DateTime.UtcNow;
         if (_sent.TryGetValue(key, out var last) && now - last < window) return;
         _sent[key] = now;
-        await notifier.SendAsync(webhook, alert, ct);
+        await notifier.SendAsync(target, alert, ct);
         log.LogInformation("告警：{Title} {Message}", alert.Title, alert.Message);
     }
 

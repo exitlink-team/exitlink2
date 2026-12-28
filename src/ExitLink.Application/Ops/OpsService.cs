@@ -61,6 +61,14 @@ public interface IOpsService
     /// <summary>清零这些节点的累计用量（配额重新开始算），不动历史每日明细以外的东西。</summary>
     Task ResetUsageAsync(IReadOnlyCollection<long> ids, CancellationToken ct);
 
+    /// <summary>批量重生入口密码。只有本机直出节点有「自己的」密码；走上游账号的节点改密码会连累上游，直接跳过并说明。</summary>
+    Task<ResetPasswordResult> ResetPasswordsAsync(IReadOnlyCollection<long> ids, CancellationToken ct);
+
+    Task<IReadOnlyList<ProtocolPortInfo>> GetProtocolPortsAsync(CancellationToken ct);
+
+    /// <summary>改协议入站端口并重启 Xray（链接会跟着变，旧链接失效）。</summary>
+    Task SetProtocolPortAsync(long protocolId, int port, CancellationToken ct);
+
     Task<GatewayOpsSettings> GetGatewayOpsAsync(CancellationToken ct);
     Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct);
     Task BatchUpdateAsync(EntryOpsBatch batch, CancellationToken ct);
@@ -68,7 +76,20 @@ public interface IOpsService
     Task<CsvImportResult> ImportCsvAsync(string csv, CancellationToken ct);
 }
 
-public record GatewayOpsSettings(string? AlertWebhookUrl, string? AdminIpAllowList, bool SinglePortEnabled, string? PublicHost);
+public record GatewayOpsSettings(
+    string? AlertWebhookUrl,
+    string? AdminIpAllowList,
+    bool SinglePortEnabled,
+    string? PublicHost,
+    string? TelegramBotToken = null,
+    string? TelegramChatId = null,
+    string? ProxyCertDomain = null,
+    string? CloudflareToken = null,
+    bool PanelLanOnly = false);
+
+public record ProtocolPortInfo(long Id, ProtocolCode Code, string DisplayName, int Port, bool Enabled);
+
+public record ResetPasswordResult(int Reset, IReadOnlyList<string> Skipped);
 
 public enum SubscriptionFormat
 {
@@ -84,7 +105,7 @@ public enum SubscriptionFormat
 
 public record SubscriptionPayload(string Content, string ContentType, string FileName, int Nodes, long UplinkBytes, long DownlinkBytes, long? QuotaBytes, DateTime? ExpiresAt);
 
-public sealed class OpsService(AppDbContext db, IIpEntryService entries) : IOpsService
+public sealed class OpsService(AppDbContext db, IIpEntryService entries, Abstractions.IXrayConfigManager configManager) : IOpsService
 {
     public async Task<IReadOnlyList<SubscriptionInfo>> ListSubscriptionsAsync(CancellationToken ct)
     {
@@ -256,7 +277,8 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries) : IOpsS
     public async Task<GatewayOpsSettings> GetGatewayOpsAsync(CancellationToken ct)
     {
         var g = await db.GatewayConfigs.AsNoTracking().FirstAsync(ct);
-        return new GatewayOpsSettings(g.AlertWebhookUrl, g.AdminIpAllowList, g.SinglePortEnabled, g.PublicHost);
+        return new GatewayOpsSettings(g.AlertWebhookUrl, g.AdminIpAllowList, g.SinglePortEnabled, g.PublicHost,
+            g.TelegramBotToken, g.TelegramChatId, g.ProxyCertDomain, g.CloudflareToken, g.PanelLanOnly);
     }
 
     public async Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct)
@@ -267,8 +289,72 @@ public sealed class OpsService(AppDbContext db, IIpEntryService entries) : IOpsS
         g.SinglePortEnabled = settings.SinglePortEnabled;
         if (!string.IsNullOrWhiteSpace(settings.PublicHost))
             g.PublicHost = Normalize(settings.PublicHost, 255);
+        g.TelegramBotToken = Normalize(settings.TelegramBotToken, 256);
+        g.TelegramChatId = Normalize(settings.TelegramChatId, 64);
+        g.ProxyCertDomain = Normalize(settings.ProxyCertDomain, 255);
+        g.CloudflareToken = Normalize(settings.CloudflareToken, 512);
+        g.PanelLanOnly = settings.PanelLanOnly;
         g.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<ResetPasswordResult> ResetPasswordsAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
+    {
+        if (ids.Count == 0) return new ResetPasswordResult(0, []);
+        var list = ids.Distinct().ToArray();
+        var nodes = await db.IpEntries.Where(e => list.Contains(e.Id)).ToListAsync(ct);
+        var skipped = new List<string>();
+        var reset = 0;
+        foreach (var entry in nodes)
+        {
+            if (entry.OutboundMode != OutboundMode.LocalDirect)
+            {
+                skipped.Add($"节点 {entry.Id}：走上游 SOCKS5 账号，入口凭据就是上游凭据，不能单独重置（要换请先改上游）");
+                continue;
+            }
+            entry.InboundPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            // 账号类入站要整入站重建才认新密码，标记未下发让 Reconcile 重灌一次。
+            entry.AppliedState = ApplyState.NotApplied;
+            entry.AppliedAt = null;
+            entry.UpdatedAt = DateTime.UtcNow;
+            reset++;
+        }
+        await db.SaveChangesAsync(ct);
+        return new ResetPasswordResult(reset, skipped);
+    }
+
+    public async Task<IReadOnlyList<ProtocolPortInfo>> GetProtocolPortsAsync(CancellationToken ct)
+        => await db.Protocols.AsNoTracking().OrderBy(p => p.Code)
+            .Select(p => new ProtocolPortInfo(p.Id, p.Code, p.DisplayName, p.InboundPort, p.Enabled))
+            .ToListAsync(ct);
+
+    public async Task SetProtocolPortAsync(long protocolId, int port, CancellationToken ct)
+    {
+        if (port is < 1 or > 65535) throw new InvalidOperationException("端口必须在 1-65535 之间");
+        var protocols = await db.Protocols.ToListAsync(ct);
+        var target = protocols.FirstOrDefault(p => p.Id == protocolId)
+            ?? throw new InvalidOperationException("协议不存在");
+        if (protocols.Any(p => p.Id != protocolId && p.Enabled && p.InboundPort == port && p.Code != target.Code))
+            throw new InvalidOperationException($"端口 {port} 已被其他启用的协议占用");
+        if (target.InboundPort == port) return;
+
+        var previous = target.InboundPort;
+        target.InboundPort = port;
+        target.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        try
+        {
+            // 端口变了要重建启动配置并重启 Xray，链接里的端口也跟着改，旧链接失效。
+            await configManager.ApplyAsync(db, ct);
+        }
+        catch
+        {
+            // 新配置没起来就把端口改回去，别让面板和实际监听端口不一致。
+            target.InboundPort = previous;
+            target.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(CancellationToken.None);
+            throw;
+        }
     }
 
     private static string? Normalize(string? value, int max)

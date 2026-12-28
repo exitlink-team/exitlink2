@@ -43,11 +43,29 @@ public class GatewayConfig
     /// <summary>告警推送地址（webhook，POST JSON）。空表示不推送，只在面板里看。</summary>
     public string? AlertWebhookUrl { get; set; }
 
+    /// <summary>
+    /// 面板只对内网开放：开启后只有回环 / 私网来源（或白名单里的 IP）能打开管理页，
+    /// 订阅 /sub 和自测 /check 仍然公开。配合「绑定 127.0.0.1 + Nginx 反代」使用最稳。
+    /// </summary>
+    public bool PanelLanOnly { get; set; }
+
     /// <summary>面板管理入口 IP 白名单，逗号分隔（支持 CIDR）。空表示不限制。</summary>
     public string? AdminIpAllowList { get; set; }
 
     /// <summary>单端口多协议（实验）：VLESS 走 TLS 443，非 VLESS 流量 fallback 到本机 HTTP 代理端口。</summary>
     public bool SinglePortEnabled { get; set; }
+
+    /// <summary>Telegram 告警：BotFather 给的 token。和 ChatId 都填了才推。</summary>
+    public string? TelegramBotToken { get; set; }
+
+    /// <summary>Telegram 告警：接收消息的 chat_id（个人或群，群是负数）。</summary>
+    public string? TelegramChatId { get; set; }
+
+    /// <summary>HTTPS 入站证书要走 DNS-01 时用的域名（A 记录指向本机）。</summary>
+    public string? ProxyCertDomain { get; set; }
+
+    /// <summary>Cloudflare API Token（Zone.DNS Edit 权限），用于写 _acme-challenge TXT 记录。</summary>
+    public string? CloudflareToken { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

@@ -263,6 +263,8 @@ public sealed class BootstrapConfigWriterTests
         await using var fixture = await Fixture.CreateAsync(true, ct);
         var socks = new Protocol { Code = ProtocolCode.Socks, InboundTag = "inbound-socks", InboundPort = 5001 };
         var vmess = new Protocol { Code = ProtocolCode.Vmess, InboundTag = "inbound-vmess", InboundPort = 10086 };
+        var http = new Protocol { Code = ProtocolCode.Http, InboundTag = "inbound-http", InboundPort = 8080 };
+        var https = new Protocol { Code = ProtocolCode.Https, InboundTag = "inbound-https", InboundPort = 8443 };
         foreach (var entry in await fixture.Db.IpEntries.ToListAsync(ct))
         {
             if (entry.Id == 1)
@@ -275,6 +277,8 @@ public sealed class BootstrapConfigWriterTests
             }
             entry.Protocols.Add(new IpEntryProtocol { Protocol = socks });
             entry.Protocols.Add(new IpEntryProtocol { Protocol = vmess });
+            entry.Protocols.Add(new IpEntryProtocol { Protocol = http });
+            entry.Protocols.Add(new IpEntryProtocol { Protocol = https });
         }
         await fixture.Db.SaveChangesAsync(ct);
         var config = await fixture.GenerateAsync(ct, mark: true);

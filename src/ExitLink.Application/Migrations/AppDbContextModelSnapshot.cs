@@ -57,7 +57,16 @@ namespace ExitLink.Application.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("CloudflareToken")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("PanelLanOnly")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProxyCertDomain")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("PublicHost")
@@ -93,6 +102,12 @@ namespace ExitLink.Application.Migrations
 
                     b.Property<bool>("SinglePortEnabled")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("TelegramBotToken")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TelegramChatId")
+                        .HasColumnType("TEXT");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");

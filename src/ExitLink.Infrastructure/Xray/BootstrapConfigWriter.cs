@@ -261,7 +261,7 @@ public sealed class BootstrapConfigWriter(
             stream["tlsSettings"] = tls;
             tls["alpn"] ??= new JsonArray("http/1.1");
 
-            var (certFile, keyFile) = ProxyTlsCertificate.Resolve(protocol, dataDirectory, gateway.PublicHost);
+            var (certFile, keyFile) = ProxyTlsCertificate.Resolve(protocol, dataDirectory, gateway.PublicHost, gateway.ProxyCertDomain);
             var certificates = new JsonArray
             {
                 new JsonObject
@@ -297,7 +297,7 @@ public sealed class BootstrapConfigWriter(
         vless["streamSettings"] = stream;
         stream.Remove("realitySettings");
         stream["security"] = "tls";
-        var (certFile, keyFile) = ProxyTlsCertificate.Resolve(https, dataDirectory, gateway.PublicHost);
+        var (certFile, keyFile) = ProxyTlsCertificate.Resolve(https, dataDirectory, gateway.PublicHost, gateway.ProxyCertDomain);
         stream["tlsSettings"] = new JsonObject
         {
             ["alpn"] = new JsonArray("http/1.1"),

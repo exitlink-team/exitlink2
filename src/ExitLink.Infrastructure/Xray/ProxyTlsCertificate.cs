@@ -12,13 +12,41 @@ namespace ExitLink.Infrastructure.Xray;
 /// </summary>
 public static class ProxyTlsCertificate
 {
-    public static (string CertFile, string KeyFile) Resolve(Protocol protocol, string dataDirectory, string? publicHost)
+    public static (string CertFile, string KeyFile) Resolve(Protocol protocol, string dataDirectory, string? publicHost,
+        string? proxyCertDomain = null)
     {
         var (certFile, keyFile) = HttpsCertificateSettings.Read(protocol.SettingsJson);
         if (!string.IsNullOrWhiteSpace(certFile) && !string.IsNullOrWhiteSpace(keyFile))
             return (AbsoluteOrRelative(certFile, dataDirectory), AbsoluteOrRelative(keyFile, dataDirectory));
 
+        // 走 DNS-01 签下来的正式证书优先：只要还够 20 天且覆盖目标域名就用它，过期再退回自签。
+        var acme = AcmeCertificate(dataDirectory, proxyCertDomain);
+        if (acme is not null) return acme.Value;
+
         return EnsureSelfSigned(dataDirectory, protocol.InboundTag, publicHost);
+    }
+
+    public static (string CertFile, string KeyFile)? AcmeCertificate(string dataDirectory, string? domain)
+    {
+        var dir = Path.Combine(dataDirectory, "proxy-tls");
+        var certPath = Path.Combine(dir, "le.crt");
+        var keyPath = Path.Combine(dir, "le.key");
+        if (!File.Exists(certPath) || !File.Exists(keyPath)) return null;
+        try
+        {
+            using var cert = X509Certificate2.CreateFromPemFile(certPath, keyPath);
+            if (cert.NotAfter.ToUniversalTime() <= DateTimeOffset.UtcNow.AddDays(20)) return null;
+            if (!string.IsNullOrWhiteSpace(domain) && !cert.MatchesHostname(domain.Trim())) return null;
+            return (certPath, keyPath);
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
     }
 
     private static string AbsoluteOrRelative(string path, string dataDirectory)
