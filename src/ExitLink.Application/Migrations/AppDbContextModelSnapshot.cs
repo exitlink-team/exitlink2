@@ -122,6 +122,19 @@ namespace ExitLink.Application.Migrations
                     b.Property<string>("ProxyCertDomain")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("ProxyLogEnabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProxyLogLevel")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ProxyLogRetentionDays")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ProxyProbeMinutes")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("PublicHost")
                         .HasColumnType("TEXT");
 
@@ -348,6 +361,89 @@ namespace ExitLink.Application.Migrations
                         .IsUnique();
 
                     b.ToTable("Protocol", (string)null);
+                });
+
+            modelBuilder.Entity("ExitLink.Domain.Entities.ProxyLogEvent", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(48)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ClientIp")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("ClientPort")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ConnectMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("EntryId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("EntryName")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("InboundTag")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Level")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("OutboundTag")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TargetHost")
+                        .HasMaxLength(255)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("TargetPort")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("TlsInfo")
+                        .HasMaxLength(160)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("TlsMs")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("EntryId", "CreatedAt");
+
+                    b.HasIndex("Source", "CreatedAt");
+
+                    b.ToTable("ProxyLogEvent", (string)null);
                 });
 
             modelBuilder.Entity("ExitLink.Domain.Entities.SubscriptionToken", b =>

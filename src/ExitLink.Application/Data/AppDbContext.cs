@@ -13,6 +13,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<SubscriptionToken> Subscriptions => Set<SubscriptionToken>();
     public DbSet<EntryTrafficDaily> EntryTrafficDailies => Set<EntryTrafficDaily>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<ProxyLogEvent> ProxyLogEvents => Set<ProxyLogEvent>();
 
     /// <summary>禁止使用旧版或其他应用的数据库。连接打开后、启用 WAL 和迁移前检查。</summary>
     public async Task EnsureCompatibleDatabaseAsync(CancellationToken ct = default)
@@ -105,6 +106,26 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasKey(x => new { x.IpEntryId, x.Date });
             e.Ignore(x => x.TotalBytes);
             e.HasIndex(x => x.Date);
+        });
+
+        b.Entity<ProxyLogEvent>(e =>
+        {
+            e.ToTable("ProxyLogEvent");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.CreatedAt);
+            e.HasIndex(x => new { x.EntryId, x.CreatedAt });
+            e.HasIndex(x => new { x.Source, x.CreatedAt });
+            e.Property(x => x.Source).IsRequired().HasMaxLength(32);
+            e.Property(x => x.Category).IsRequired().HasMaxLength(48);
+            e.Property(x => x.Level).IsRequired().HasMaxLength(16);
+            e.Property(x => x.EntryName).HasMaxLength(128);
+            e.Property(x => x.ClientIp).HasMaxLength(64);
+            e.Property(x => x.TargetHost).HasMaxLength(255);
+            e.Property(x => x.InboundTag).HasMaxLength(64);
+            e.Property(x => x.OutboundTag).HasMaxLength(64);
+            e.Property(x => x.TlsInfo).HasMaxLength(160);
+            e.Property(x => x.Message).IsRequired().HasMaxLength(400);
+            e.Property(x => x.Detail).HasMaxLength(2000);
         });
 
         b.Entity<AuditLog>(e =>

@@ -49,6 +49,20 @@ public class GatewayConfig
     /// </summary>
     public bool PanelLanOnly { get; set; }
 
+    // === 代理日志（v1.5） ===
+
+    /// <summary>是否开启代理日志采集：开时把 Xray 接入日志写文件并后台解析入库。</summary>
+    public bool ProxyLogEnabled { get; set; } = true;
+
+    /// <summary>日志保留天数，默认 7，过期记录由后台任务删除；取值 1~30。</summary>
+    public int ProxyLogRetentionDays { get; set; } = 7;
+
+    /// <summary>写入 Xray 配置的日志级别：info（接入/拒绝，日常够用）或 debug（更细，量大）。</summary>
+    public string ProxyLogLevel { get; set; } = "info";
+
+    /// <summary>主动探测间隔（分钟）：对每个启用节点做 TCP / TLS 握手计时，0 表示关闭探测。</summary>
+    public int ProxyProbeMinutes { get; set; } = 10;
+
     /// <summary>面板管理入口 IP 白名单，逗号分隔（支持 CIDR）。空表示不限制。</summary>
     public string? AdminIpAllowList { get; set; }
 

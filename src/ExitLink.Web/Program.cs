@@ -155,6 +155,7 @@ builder.Services.AddSingleton<XrayGrpcController>();
 builder.Services.AddSingleton<IXrayController>(sp => sp.GetRequiredService<XrayGrpcController>());
 builder.Services.AddScoped<IIpEntryService, IpEntryService>();
 builder.Services.AddScoped<IOpsService, OpsService>();
+builder.Services.AddScoped<ExitLink.Application.Proxy.IProxyLogService, ExitLink.Application.Proxy.ProxyLogService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IAuditActor, ExitLink.Web.Services.HttpAuditActor>();
 builder.Services.AddScoped<SelfCheckService>();
 builder.Services.AddSingleton<LoginThrottle>();
@@ -189,6 +190,7 @@ builder.Services.AddHttpClient("alert-webhook", client => client.Timeout = TimeS
 builder.Services.AddSingleton<IWebhookNotifier, WebhookNotifier>();
 builder.Services.AddHostedService<TrafficDailyWorker>();
 builder.Services.AddHostedService<GuardianWorker>();
+builder.Services.AddHostedService<ProxyLogWorker>();
 builder.Services.AddScoped<ProxyCertificateService>();
 builder.Services.AddHostedService<ProxyCertificateWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<XrayTrafficSnapshotProvider>());

@@ -80,11 +80,33 @@
                 <MudNumericField @bind-Value="_graceDays" T="int" Label="到期后宽限几天自动删除" Variant="Variant.Outlined"
                                  Min="0" Max="365" HelperText="0=只停用永不删除；填 3 就是到期停用 3 天后连节点一起删" />
             </MudItem>
+            <MudItem xs="12" md="3">
+                <MudSwitch @bind-Value="_proxyLogEnabled" Color="Color.Primary" Label="开启代理日志采集" />
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                    采集 Xray 接入/错误日志并定时探测每个节点，入口在左侧「代理日志」。
+                </MudText>
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudNumericField @bind-Value="_proxyLogDays" T="int" Label="日志保留天数" Variant="Variant.Outlined"
+                                 Min="1" Max="30" HelperText="默认 7 天，过期自动删除" />
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudSelect @bind-Value="_proxyLogLevel" T="string" Label="Xray 日志级别" Variant="Variant.Outlined"
+                           HelperText="info 记接入/拒绝；debug 更细但量大，改完需重启 Xray">
+                    <MudSelectItem T="string" Value="@("info")">info（推荐）</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("debug")">debug（排查期临时开）</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudNumericField @bind-Value="_proxyProbeMinutes" T="int" Label="主动探测间隔（分钟）" Variant="Variant.Outlined"
+                                 Min="0" Max="240" HelperText="0=不探测；每轮对启用节点做 TCP / TLS 握手计时" />
+            </MudItem>
         </MudGrid>
         <div class="d-flex flex-wrap gap-2 mt-2">
             <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveGatewayAsync">保存运维设置</MudButton>
             <MudButton Variant="Variant.Outlined" OnClick="SendTestAlertAsync">发送测试告警</MudButton>
             <MudButton Variant="Variant.Outlined" OnClick="RenewCertificateAsync">立即签发 / 续期证书</MudButton>
+            <MudButton Variant="Variant.Outlined" Href="/ops/proxy-logs" StartIcon="@Icons.Material.Filled.ReceiptLong">打开代理日志</MudButton>
             <MudButton Variant="Variant.Outlined" Href="/ops/tc-node.sh" StartIcon="@Icons.Material.Filled.Speed">
                 下载每节点限速脚本
             </MudButton>
@@ -449,6 +471,10 @@
     private int _alertDays = 3;
     private int _alertQuotaPct = 80;
     private int _graceDays;
+    private bool _proxyLogEnabled = true;
+    private int _proxyLogDays = 7;
+    private string _proxyLogLevel = "info";
+    private int _proxyProbeMinutes = 10;
 
     private DateTime? _expiry;
     private TimeSpan? _expiryTime = new(23, 59, 0);
@@ -491,6 +517,10 @@
         _alertDays = gateway.AlertExpiryDays;
         _alertQuotaPct = gateway.AlertQuotaPercent;
         _graceDays = gateway.ExpireGraceDays;
+        _proxyLogEnabled = gateway.ProxyLogEnabled;
+        _proxyLogDays = gateway.ProxyLogRetentionDays;
+        _proxyLogLevel = gateway.ProxyLogLevel;
+        _proxyProbeMinutes = gateway.ProxyProbeMinutes;
 
         await using var db = await DbFactory.CreateDbContextAsync();
         var user = await db.Users.AsNoTracking().FirstOrDefaultAsync();
@@ -528,7 +558,8 @@
             string.IsNullOrWhiteSpace(_tgChatId) ? null : _tgChatId,
             string.IsNullOrWhiteSpace(_certDomain) ? null : _certDomain,
             string.IsNullOrWhiteSpace(_cfToken) ? null : _cfToken, _lanOnly,
-            _alertDays, _alertQuotaPct, _graceDays), CancellationToken.None);
+            _alertDays, _alertQuotaPct, _graceDays,
+            _proxyLogEnabled, _proxyLogDays, _proxyLogLevel, _proxyProbeMinutes), CancellationToken.None);
         Snackbar.Add("运维设置已保存" + (_singlePort ? "，单端口配置在重启面板后生效" : string.Empty), Severity.Success);
     }
 

@@ -1,0 +1,369 @@
+@page "/ops/proxy-logs"
+@attribute [Authorize]
+@using ExitLink.Application.Data
+@using ExitLink.Application.Proxy
+@using ExitLink.Domain.Entities
+@using ExitLink.Infrastructure.Xray
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.Options
+@inject IProxyLogService Logs
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject IOptions<XrayOptions> XrayOpts
+@inject IWebHostEnvironment Env
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@inject IDialogService Dialog
+@implements IDisposable
+
+<PageTitle>代理日志 - ExitLink</PageTitle>
+
+<div class="plog-head">
+    <div>
+        <MudText Typo="Typo.h5" Class="mb-1">代理日志</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">
+            一条链路分三段：客户 → 本机入口、本机 → 出口节点、出口节点 → 目标网站。这里把三段的可观测事件都收在一起，
+            按出口节点筛一下、对着时间点看，就能判断该找客户、找线路还是找上游。
+        </MudText>
+    </div>
+    <div class="plog-head-actions">
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="LoadAsync" StartIcon="@Icons.Material.Filled.Refresh">刷新</MudButton>
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="ExportAsync" StartIcon="@Icons.Material.Filled.FileDownload">导出 CSV</MudButton>
+        <MudSwitch T="bool" @bind-Value="_auto" Color="Color.Primary" Label="自动刷新（5s）" Class="plog-auto" />
+    </div>
+</div>
+
+<div class="plog-status">
+    <MudChip T="string" Size="Size.Small" Color="@(_status?.Enabled == true ? Color.Success : Color.Default)" Variant="Variant.Outlined">
+        采集 @(_status?.Enabled == true ? "已开启" : "已关闭")
+    </MudChip>
+    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Xray 日志级别 @(_status?.LogLevel ?? "-")</MudChip>
+    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">保留 @(_status?.RetentionDays ?? 7) 天</MudChip>
+    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">探测每 @(_status?.ProbeMinutes ?? 0) 分钟</MudChip>
+    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">近 24h @(_status?.Rows24h ?? 0) 条 / 共 @(_status?.TotalRows ?? 0) 条</MudChip>
+    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">access @SizeText(_accessBytes)@( _accessWrite is { } aw ? $" · {aw.Add(PanelOffset):HH:mm:ss}" : "")</MudChip>
+    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">error @SizeText(_errorBytes)@( _errorWrite is { } ew ? $" · {ew.Add(PanelOffset):HH:mm:ss}" : "")</MudChip>
+</div>
+
+@if (_status is { Enabled: true } && _accessBytes == 0)
+{
+    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3 plog-alert">
+        还没看到 access 日志文件。如果是刚开启采集或把级别从 warning 改成 info / debug，需要重启一次 Xray（docker restart exitlink）才会开始写。
+    </MudAlert>
+}
+
+<div class="plog-filters">
+    <MudSelect T="long?" @bind-Value="_entryId" @bind-Value:after="ReloadAsync" Label="出口节点" Clearable="true"
+               Variant="Variant.Outlined" Margin="Margin.Dense" Class="plog-filter-node">
+        <MudSelectItem T="long?" Value="null">全部节点</MudSelectItem>
+        @foreach (var e in _entries)
+        {
+            <MudSelectItem T="long?" Value="@((long?)e.Id)">#@e.Id · @e.Name@(e.GroupName is null ? "" : $"（{e.GroupName}）")</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSelect T="string" @bind-Value="_category" @bind-Value:after="ReloadAsync" Label="事件" Clearable="true"
+               Variant="Variant.Outlined" Margin="Margin.Dense">
+        <MudSelectItem T="string" Value="@((string?)null)">全部事件</MudSelectItem>
+        @foreach (var c in Categories)
+        {
+            <MudSelectItem T="string" Value="@c.Key">@c.Value</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSelect T="string" @bind-Value="_level" @bind-Value:after="ReloadAsync" Label="级别" Clearable="true"
+               Variant="Variant.Outlined" Margin="Margin.Dense">
+        <MudSelectItem T="string" Value="@((string?)null)">全部</MudSelectItem>
+        <MudSelectItem T="string" Value="@("info")">info</MudSelectItem>
+        <MudSelectItem T="string" Value="@("warn")">warn</MudSelectItem>
+        <MudSelectItem T="string" Value="@("error")">error</MudSelectItem>
+    </MudSelect>
+    <MudSelect T="int" @bind-Value="_rangeMinutes" @bind-Value:after="ReloadAsync" Label="时间范围"
+               Variant="Variant.Outlined" Margin="Margin.Dense">
+        <MudSelectItem T="int" Value="15">最近 15 分钟</MudSelectItem>
+        <MudSelectItem T="int" Value="60">最近 1 小时</MudSelectItem>
+        <MudSelectItem T="int" Value="360">最近 6 小时</MudSelectItem>
+        <MudSelectItem T="int" Value="1440">最近 24 小时</MudSelectItem>
+        <MudSelectItem T="int" Value="4320">最近 3 天</MudSelectItem>
+        <MudSelectItem T="int" Value="10080">最近 7 天</MudSelectItem>
+        <MudSelectItem T="int" Value="0">全部（按保留期）</MudSelectItem>
+    </MudSelect>
+    <MudTextField T="string" @bind-Value="_keyword" @bind-Value:after="ReloadAsync" Immediate="true" Clearable="true"
+                  Placeholder="搜 IP / 域名 / 消息 / 节点名" Variant="Variant.Outlined" Margin="Margin.Dense"
+                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Class="plog-filter-key" />
+    <MudButton Variant="Variant.Filled" Size="Size.Small" Color="Color.Primary" OnClick="ProbeNowAsync"
+               StartIcon="@Icons.Material.Filled.WifiTethering" Disabled="_entryId is null" Class="plog-probe">
+        立即探测
+    </MudButton>
+</div>
+
+@if (_page is not null && _page.CategoryCounts.Count > 0)
+{
+    <div class="plog-counts">
+        @foreach (var kv in _page.CategoryCounts)
+        {
+            <button class="plog-count-chip @(kv.Key == _category ? "is-active" : "")" @onclick="() => PickCategoryAsync(kv.Key)">
+                <span>@XrayLogParser.DescribeCategory(kv.Key)</span><b>@kv.Value</b>
+            </button>
+        }
+        @if (_page.LevelCounts.TryGetValue("error", out var err))
+        {
+            <span class="plog-count-error">错误 @err 条</span>
+        }
+    </div>
+}
+
+<MudTable Items="_page?.Rows" Dense="true" Hover="true" Breakpoint="Breakpoint.Md" Loading="_loading" Class="plog-table">
+    <HeaderContent>
+        <MudTh>时间</MudTh>
+        <MudTh>节点</MudTh>
+        <MudTh>事件</MudTh>
+        <MudTh>客户端</MudTh>
+        <MudTh>目标</MudTh>
+        <MudTh>耗时</MudTh>
+        <MudTh>结论</MudTh>
+        <MudTh></MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd DataLabel="时间" Class="plog-time">@context.CreatedAt.Add(PanelOffset).ToString("MM-dd HH:mm:ss")</MudTd>
+        <MudTd DataLabel="节点">
+            @if (context.EntryId is { } id)
+            {
+                <span class="plog-node">#@id</span>
+                <span class="plog-node-name">@context.EntryName</span>
+            }
+            else
+            {
+                <span class="mud-text-secondary">未归属</span>
+            }
+        </MudTd>
+        <MudTd DataLabel="事件">
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="@ChipColor(context.Level)">
+                @XrayLogParser.DescribeCategory(context.Category)
+            </MudChip>
+        </MudTd>
+        <MudTd DataLabel="客户端">@(context.ClientIp is null ? "-" : $"{context.ClientIp}:{context.ClientPort}")</MudTd>
+        <MudTd DataLabel="目标">@(context.TargetHost is null ? "-" : $"{context.TargetHost}:{context.TargetPort}")</MudTd>
+        <MudTd DataLabel="耗时" Class="plog-ms">@Ms(context)</MudTd>
+        <MudTd DataLabel="结论" Class="plog-msg">@context.Message</MudTd>
+        <MudTd>
+            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.OpenInNew" OnClick="() => ShowDetailAsync(context)" title="详情" />
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary py-6">
+            这段时间没有日志。确认「运维设置」里代理日志采集是开的，并且 Xray 重启过（日志级别改动需要重启生效）。
+        </MudText>
+    </NoRecordsContent>
+    <PagerContent>
+        <div class="plog-pager">
+            <span class="mud-text-secondary">共 @(_page?.Total ?? 0) 条</span>
+            <MudPagination Count="_pageCount" Selected="_pageNo" SelectedChanged="OnPageChanged" Size="Size.Small" Color="Color.Primary" />
+            <MudSelect T="int" @bind-Value="_pageSize" @bind-Value:after="ReloadAsync" Variant="Variant.Outlined" Margin="Margin.Dense" Class="plog-size">
+                <MudSelectItem T="int" Value="50">50 条/页</MudSelectItem>
+                <MudSelectItem T="int" Value="100">100 条/页</MudSelectItem>
+                <MudSelectItem T="int" Value="200">200 条/页</MudSelectItem>
+            </MudSelect>
+        </div>
+    </PagerContent>
+</MudTable>
+
+<MudExpansionPanels Class="mt-4 plog-help" Elevation="0">
+    <MudExpansionPanel Text="日志怎么来的？排查时怎么用？">
+        <MudText Typo="Typo.body2" Class="mb-2">
+            <b>1. Xray 接入日志（xray-access）</b>：客户连上入口就有一条「建连成功」，被入口拒绝就是「入站拒绝」。
+            出站标签 out_节点ID_协议 会把记录归属到具体出口节点。
+        </MudText>
+        <MudText Typo="Typo.body2" Class="mb-2">
+            <b>2. Xray 错误日志（xray-error）</b>：拨号超时 / 连接被拒 / 连接重置 / EOF / DNS 失败 / TLS 握手失败，
+            按关键词归类，并把错误里出现的地址反查成节点。
+        </MudText>
+        <MudText Typo="Typo.body2" Class="mb-2">
+            <b>3. 主动探测（probe）</b>：每 N 分钟从面板直连每个启用节点，记 TCP 三次握手耗时和 TLS 握手耗时、TLS 版本 / 密码套件 / ALPN / 证书剩余天数。
+            裸 SOCKS5 上游没有 TLS 属于正常，会标成「TLS 未完成」但级别是 info。
+        </MudText>
+        <MudText Typo="Typo.body2" Class="mb-0">
+            <b>排查口诀</b>：客户说「连不上」→ 先筛这个节点看有没有「建连成功」：没有就是客户到入口这段（账号 / 端口 / 协议 / 本地网络）；
+            有建连成功但没有后续流量 → 看同时间的「拨号超时 / 连接重置」，多半是入口到节点或节点之后；
+            探测里 TCP 通但 TLS 慢 → 上游 TLS 环节问题；探测 TCP 就失败 → 节点本身挂了或被墙。
+        </MudText>
+    </MudExpansionPanel>
+</MudExpansionPanels>
+
+@code {
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
+
+    private static readonly Dictionary<string, string> Categories = new()
+    {
+        ["tcp.accepted"] = "建连成功",
+        ["tcp.rejected"] = "入站拒绝",
+        ["auth.failed"] = "认证失败",
+        ["dial.timeout"] = "拨号超时",
+        ["dial.refused"] = "拨号被拒",
+        ["dial.failed"] = "拨号失败",
+        ["dns.failed"] = "DNS 失败",
+        ["tls.failed"] = "TLS 失败",
+        ["conn.reset"] = "连接被重置",
+        ["conn.eof"] = "连接 EOF",
+        ["net.unreachable"] = "网络不可达",
+        ["probe.ok"] = "探测正常",
+        ["probe.tcp.failed"] = "探测 TCP 失败",
+        ["probe.tls.failed"] = "探测 TLS 异常"
+    };
+
+    private IReadOnlyList<ProxyLogEntryOption> _entries = [];
+    private ProxyLogPage? _page;
+    private ProxyLogStatus? _status;
+    private long? _entryId;
+    private string? _category;
+    private string? _level;
+    private int _rangeMinutes = 60;
+    private string? _keyword;
+    private int _pageNo = 1;
+    private int _pageSize = 50;
+    private bool _auto;
+    private bool _loading = true;
+    private long _accessBytes;
+    private long _errorBytes;
+    private DateTime? _accessWrite;
+    private DateTime? _errorWrite;
+    private Timer? _timer;
+
+    private int _pageCount => Math.Max(1, (int)Math.Ceiling((_page?.Total ?? 0) / (double)_pageSize));
+
+    protected override async Task OnInitializedAsync()
+    {
+        _entries = await Logs.GetEntryOptionsAsync(CancellationToken.None);
+        _timer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            if (_auto && !_loading) await LoadAsync();
+        }), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        var query = new ProxyLogQuery(BuildFrom(), DateTime.UtcNow, _entryId, _category, _level, _keyword, _pageNo, _pageSize);
+        _page = await Logs.QueryAsync(query, CancellationToken.None);
+        _status = await Logs.GetStatusAsync(CancellationToken.None);
+        RefreshFileStatus();
+        _loading = false;
+    }
+
+    private async Task ReloadAsync()
+    {
+        _pageNo = 1;
+        await LoadAsync();
+    }
+
+    private async Task OnPageChanged(int page)
+    {
+        _pageNo = page;
+        await LoadAsync();
+    }
+
+    private async Task PickCategoryAsync(string category)
+    {
+        _category = _category == category ? null : category;
+        await ReloadAsync();
+    }
+
+    private DateTime? BuildFrom()
+        => _rangeMinutes <= 0 ? null : DateTime.UtcNow.AddMinutes(-_rangeMinutes);
+
+    private void RefreshFileStatus()
+    {
+        var runtime = XrayPathResolver.ResolveRelative(XrayOpts.Value.RuntimeConfigPath, Env);
+        var dir = Path.GetDirectoryName(Path.GetFullPath(runtime))!;
+        var access = Path.Combine(dir, "xray-access.log");
+        var error = Path.Combine(dir, "xray-error.log");
+        (_accessBytes, _accessWrite) = Stat(access);
+        (_errorBytes, _errorWrite) = Stat(error);
+    }
+
+    private static (long, DateTime?) Stat(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? (info.Length, info.LastWriteTimeUtc) : (0, null);
+        }
+        catch
+        {
+            return (0, null);
+        }
+    }
+
+    private static string SizeText(long bytes) => bytes <= 0 ? "-" : bytes < 1024 * 1024
+        ? $"{bytes / 1024.0:0.#} KB" : $"{bytes / 1024.0 / 1024.0:0.#} MB";
+
+    private static Color ChipColor(string level) => level switch
+    {
+        "error" => Color.Error,
+        "warn" => Color.Warning,
+        _ => Color.Default
+    };
+
+    private static string Ms(ProxyLogRow row) => row.ConnectMs is null && row.TlsMs is null
+        ? "-" : $"TCP {row.ConnectMs?.ToString() ?? "-"} / TLS {row.TlsMs?.ToString() ?? "-"} ms";
+
+    private async Task ShowDetailAsync(ProxyLogRow row)
+    {
+        var parameters = new DialogParameters { ["Row"] = row };
+        await Dialog.ShowAsync<ProxyLogDetailDialog>("日志详情", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+    }
+
+    private async Task ProbeNowAsync()
+    {
+        if (_entryId is not { } id) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var entry = await db.IpEntries.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id);
+        if (entry is null)
+        {
+            Snackbar.Add("节点不存在", Severity.Warning);
+            return;
+        }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await ProxyProbeRecorder.ProbeAsync(entry, Logs, TimeSpan.FromSeconds(8), CancellationToken.None);
+        Snackbar.Add($"已探测 #{id}（{sw.ElapsedMilliseconds} ms），结果在列表最上面", Severity.Success);
+        await ReloadAsync();
+    }
+
+    private async Task ExportAsync()
+    {
+        // 最多导 2000 行，够定位问题，也不至于把浏览器卡住。
+        var all = new List<ProxyLogRow>();
+        for (var p = 1; p <= 4; p++)
+        {
+            var page = await Logs.QueryAsync(new ProxyLogQuery(BuildFrom(), DateTime.UtcNow, _entryId, _category, _level, _keyword, p, 500), CancellationToken.None);
+            all.AddRange(page.Rows);
+            if (page.Rows.Count < 500) break;
+        }
+        var lines = new List<string>
+        {
+            "时间(北京时间),节点ID,节点名,来源,事件,级别,客户端,目标,入站,出站,TCP毫秒,TLS毫秒,TLS信息,结论,细节"
+        };
+        foreach (var r in all)
+        {
+            lines.Add(string.Join(",", new[]
+            {
+                r.CreatedAt.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm:ss"),
+                r.EntryId?.ToString() ?? "",
+                Csv(r.EntryName), r.Source, r.Category, r.Level,
+                r.ClientIp is null ? "" : $"{r.ClientIp}:{r.ClientPort}",
+                r.TargetHost is null ? "" : $"{r.TargetHost}:{r.TargetPort}",
+                Csv(r.InboundTag), Csv(r.OutboundTag),
+                r.ConnectMs?.ToString() ?? "", r.TlsMs?.ToString() ?? "",
+                Csv(r.TlsInfo), Csv(r.Message), Csv(r.Detail)
+            }));
+        }
+        var csv = "\uFEFF" + string.Join("\n", lines);
+        var uri = "data:text/csv;charset=utf-8;base64," + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(csv));
+        await JS.InvokeVoidAsync("eval",
+            $"const a=document.createElement('a');a.href='{uri}';a.download='exitlink-proxy-logs-{DateTime.Now:yyyyMMdd-HHmm}.csv';document.body.appendChild(a);a.click();a.remove();");
+    }
+
+    private static string Csv(string? value)
+        => string.IsNullOrEmpty(value) ? "" : "\"" + value.Replace("\"", "\"\"") + "\"";
+
+    public void Dispose() => _timer?.Dispose();
+}

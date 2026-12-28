@@ -84,6 +84,7 @@ public sealed class BootstrapConfigWriter(
             ?? throw new InvalidOperationException("Failed to parse bootstrap template JSON from GatewayConfig");
 
         ConfigureStats(root);
+        ConfigureLogging(root.AsObject(), gateway, Path.GetDirectoryName(runtimePath)!);
 
         var inbounds = root["inbounds"] as JsonArray
             ?? throw new InvalidOperationException("template has no inbounds[]");
@@ -637,6 +638,29 @@ public sealed class BootstrapConfigWriter(
         foreach (var value in csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             result.Add(value);
         return result;
+    }
+
+    /// <summary>
+    /// 把代理日志配置写进 Xray：开启时给 access / error 指定文件路径，loglevel 用 info（或 debug）；
+    /// 关闭时回到 warning 且不写 access 文件。改级别需要 Xray 重启才生效。
+    /// </summary>
+    private static void ConfigureLogging(JsonObject root, GatewayConfig gateway, string dir)
+    {
+        var log = root["log"] as JsonObject ?? new JsonObject();
+        if (gateway.ProxyLogEnabled)
+        {
+            log["loglevel"] = string.Equals(gateway.ProxyLogLevel, "debug", StringComparison.OrdinalIgnoreCase) ? "debug" : "info";
+            log["access"] = Path.Combine(dir, "xray-access.log");
+            log["error"] = Path.Combine(dir, "xray-error.log");
+            log["dnsLog"] = false;
+        }
+        else
+        {
+            log["loglevel"] = "warning";
+            log.Remove("access");
+            log.Remove("error");
+        }
+        root["log"] = log;
     }
 
     private static void ConfigureStats(JsonNode root)
