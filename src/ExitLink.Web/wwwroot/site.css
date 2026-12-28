@@ -1500,3 +1500,128 @@ body {
   box-shadow: var(--sk-shadow);
 }
 .update-progress h1 { font-size: 1.4rem; }
+
+/* ==========================================================================
+   表单控件统一打磨（圆角、柔和描边、聚焦光环、克制的说明文字）
+   目标：所有 MudTextField / MudNumericField / MudSelect / MudDatePicker 一致观感
+   ========================================================================== */
+:root {
+  --sk-field-radius: 12px;
+  --sk-field-radius-lg: 16px;
+  --sk-field-border: #d9dfea;
+  --sk-field-border-hover: #b8c4d8;
+  --sk-field-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --sk-focus-ring: 0 0 0 3px rgba(47, 111, 237, 0.14);
+}
+
+.app-shell .mud-input-control,
+.empty-layout-root .mud-input-control {
+  --mud-default-borderradius: 12px;
+}
+
+/* 外层容器：圆角 + 极浅阴影，不再像一条硬边方框 */
+.app-shell .mud-input.mud-input-outlined,
+.empty-layout-root .mud-input.mud-input-outlined {
+  border-radius: var(--sk-field-radius) !important;
+  background: var(--sk-surface);
+  box-shadow: var(--sk-field-shadow);
+}
+
+/* 描边本体（MudBlazor 用 fieldset 画外框）：细一点、浅一点、圆一点 */
+.app-shell .mud-input-outlined .mud-input-outlined-border,
+.app-shell .mud-input-outlined-border,
+.empty-layout-root .mud-input-outlined .mud-input-outlined-border,
+.empty-layout-root .mud-input-outlined-border {
+  border-color: var(--sk-field-border) !important;
+  border-width: 1px !important;
+  border-radius: var(--sk-field-radius) !important;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.app-shell .mud-input.mud-input-outlined:hover .mud-input-outlined-border,
+.empty-layout-root .mud-input.mud-input-outlined:hover .mud-input-outlined-border {
+  border-color: var(--sk-field-border-hover) !important;
+}
+
+/* 聚焦：品牌色描边 + 柔和光环，替代默认的粗黑边 */
+.app-shell .mud-input.mud-input-outlined.mud-input-focused .mud-input-outlined-border,
+.empty-layout-root .mud-input.mud-input-outlined.mud-input-focused .mud-input-outlined-border {
+  border-color: var(--sk-accent) !important;
+  border-width: 1px !important;
+  box-shadow: var(--sk-focus-ring);
+}
+
+/* 错误态保持红色，但同样细边 */
+.app-shell .mud-input.mud-input-outlined.mud-input-error .mud-input-outlined-border,
+.empty-layout-root .mud-input.mud-input-outlined.mud-input-error .mud-input-outlined-border {
+  border-color: #e5484d !important;
+  border-width: 1px !important;
+}
+
+/* 标签：变小、变淡，不再抢输入内容的视线 */
+.app-shell .mud-input-label.mud-input-label-outlined,
+.empty-layout-root .mud-input-label.mud-input-label-outlined {
+  font-size: 0.86rem;
+  letter-spacing: 0.01em;
+  color: var(--sk-muted);
+}
+
+.app-shell .mud-input.mud-input-focused .mud-input-label.mud-input-label-outlined,
+.empty-layout-root .mud-input.mud-input-focused .mud-input-label.mud-input-label-outlined {
+  color: var(--sk-accent);
+}
+
+/* 帮助文字：小一号、留白更足，长句不再挤成一坨 */
+.app-shell .mud-input-helper-text,
+.empty-layout-root .mud-input-helper-text {
+  margin-top: 6px;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--sk-muted);
+  opacity: 1;
+}
+
+.app-shell .mud-input-control-helper-container,
+.empty-layout-root .mud-input-control-helper-container {
+  padding: 0 2px;
+}
+
+/* 多行输入（备注、模板）：更大圆角，内边距不贴边 */
+.app-shell .mud-input.mud-input-outlined.mud-input-root-multiline,
+.empty-layout-root .mud-input.mud-input-outlined.mud-input-root-multiline {
+  border-radius: var(--sk-field-radius-lg) !important;
+}
+
+.app-shell textarea.mud-input-root-outlined,
+.empty-layout-root textarea.mud-input-root-outlined {
+  border-radius: var(--sk-field-radius-lg) !important;
+  padding-top: 12px !important;
+  padding-bottom: 12px !important;
+}
+
+/* 下拉、日期等弹层：和输入框同一套圆角语言 */
+.mud-popover {
+  border-radius: 16px !important;
+  box-shadow: 0 20px 46px rgba(15, 23, 42, 0.14) !important;
+  overflow: hidden;
+}
+
+.mud-popover .mud-list-item {
+  border-radius: 10px;
+  margin: 2px 6px;
+}
+
+.mud-picker .mud-picker-container,
+.mud-picker .mud-picker-calendar-content {
+  border-radius: 16px;
+}
+
+/* 勾选/开关：轨道与滑块统一圆角 */
+.app-shell .mud-switch-track {
+  border-radius: 999px !important;
+}
+
+.app-shell .mud-checkbox .mud-icon-root,
+.app-shell .mud-radio .mud-icon-root {
+  border-radius: 6px;
+}
