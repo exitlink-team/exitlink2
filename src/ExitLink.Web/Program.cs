@@ -194,6 +194,8 @@ builder.Services.AddHostedService<TrafficDailyWorker>();
 builder.Services.AddHostedService<GuardianWorker>();
 builder.Services.AddSingleton<ProxyLogWorker>();
 builder.Services.AddHttpClient<AiDiagnoseService>(c => c.Timeout = TimeSpan.FromSeconds(100));
+builder.Services.AddHttpClient<IAiAssistantService, AiAssistantService>(c => c.Timeout = TimeSpan.FromSeconds(100));
+builder.Services.AddScoped<ExitLink.Web.State.AiPanelState>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ProxyLogWorker>());
 builder.Services.AddScoped<ProxyCertificateService>();
 builder.Services.AddHostedService<ProxyCertificateWorker>();

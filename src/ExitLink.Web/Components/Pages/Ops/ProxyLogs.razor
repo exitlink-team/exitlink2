@@ -5,6 +5,7 @@
 @using ExitLink.Domain.Entities
 @using ExitLink.Infrastructure.Xray
 @using Microsoft.EntityFrameworkCore
+@using System.Text.RegularExpressions
 @using Microsoft.Extensions.Options
 @inject IProxyLogService Logs
 @inject ExitLink.Application.Ops.IOpsService Ops
@@ -14,8 +15,8 @@
 @inject IWebHostEnvironment Env
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
+@inject ExitLink.Web.State.AiPanelState AiState
 @inject IDialogService Dialog
-@inject ExitLink.Web.Services.AiDiagnoseService Ai
 @implements IDisposable
 
 <PageTitle>代理日志 - ExitLink</PageTitle>
@@ -192,6 +193,7 @@
                                         <div class="plog-det-head">
                                             <b>连接详情</b>
                                             <span>@DetailHeadline(row)</span>
+                                            <button type="button" class="plog-det-ai" @onclick="() => AskAiAboutRowAsync(row)">让 AI 看这一段</button>
                                             <span class="plog-det-align">@AlignText()</span>
                                         </div>
                                         <div class="plog-stages">
@@ -270,52 +272,6 @@
     </MudExpansionPanel>
 </MudExpansionPanels>
 
-@if (!_aiOpen)
-{
-    <MudFab Color="Color.Primary" Size="Size.Large" Class="plog-ai-fab" OnClick="OpenAiAsync"
-            StartIcon="@Icons.Material.Filled.AutoAwesome" title="AI 诊断" />
-}
-else
-{
-    <div class="plog-ai">
-        <div class="plog-ai-head">
-            <MudIcon Icon="@Icons.Material.Filled.AutoAwesome" Size="Size.Small" />
-            <b>诊断</b>
-            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Close" OnClick="() => _aiOpen = false" Class="plog-ai-close" />
-        </div>
-        <div class="plog-ai-ctx">
-            <span class="plog-ai-tag">@(_entryId is { } id ? $"#{id}" : "全部节点")</span>
-            <span class="plog-ai-tag">@(_rangeMinutes <= 0 ? "保留期内" : $"最近 {_rangeMinutes} 分钟")</span>
-            <span class="plog-ai-tag">带 @((_related.Count > 0 ? _related.Count : _page?.Rows.Count ?? 0)) 条事件</span>
-        </div>
-        <div class="plog-ai-body">
-            @if (_aiBusy)
-            {
-                <div class="plog-ai-loading"><MudProgressCircular Size="Size.Small" Indeterminate="true" /> 正在分析……</div>
-            }
-            else if (_aiError is not null)
-            {
-                <MudAlert Severity="Severity.Warning" Dense="true">@_aiError</MudAlert>
-            }
-            else if (_aiText is not null)
-            {
-                <div class="plog-ai-text">@_aiText</div>
-            }
-            else
-            {
-                <MudText Typo="Typo.body2" Class="mud-text-secondary">点一行展开连接后，让它分析这条连接这几段日志；也可以在下面点名，例如「只看 ID3 在 16:20–16:25 的包」。</MudText>
-            }
-        </div>
-        <div class="plog-ai-foot">
-            <MudTextField T="string" @bind-Value="_aiQuestion" Placeholder="可以让 AI 只看 ID3 在 16:20–16:25 的包……" Variant="Variant.Outlined"
-                          Margin="Margin.Dense" Class="plog-ai-input" OnKeyDown="OnAiKeyDown" />
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_aiBusy" OnClick="AskAiAsync">发送</MudButton>
-            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="CopyDigestAsync">复制诊断包</MudButton>
-        </div>
-    </div>
-}
-
-
 @code {
     private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
 
@@ -350,11 +306,6 @@ else
     private long? _openId;
     private bool _relatedLoading;
     private IReadOnlyList<ProxyLogRow> _related = [];
-    private bool _aiOpen;
-    private bool _aiBusy;
-    private string? _aiText;
-    private string? _aiError;
-    private string _aiQuestion = string.Empty;
     private int _pageNo = 1;
     private int _pageSize = 50;
     private bool _auto;
@@ -543,6 +494,7 @@ else
         }
 
         _openId = row.Id;
+        AiState.Context(row.EntryId, row.EntryName, _rangeMinutes > 0 ? _rangeMinutes : null);
         _relatedLoading = true;
         _related = [];
         StateHasChanged();
@@ -560,6 +512,15 @@ else
             _relatedLoading = false;
             StateHasChanged();
         }
+    }
+
+    /// <summary>把展开的这条连接交给右下角 AI 浮窗，让它按四段日志回答。</summary>
+    private Task AskAiAboutRowAsync(ProxyLogRow row)
+    {
+        AiState.Context(row.EntryId, row.EntryName, _rangeMinutes > 0 ? _rangeMinutes : null);
+        AiState.Draft = $"ID{row.Id} 这条（{row.ClientIp ?? "无客户端"} → {row.TargetHost ?? "无目标"}）为什么是「{Chain(row)}」？按四段日志给结论。";
+        AiState.OpenPanel();
+        return Task.CompletedTask;
     }
 
     /// <summary>结论列：把一条日志压成链路式一句话（建连 → 走 out_x → 结果），原文放在 title 里。</summary>
@@ -703,77 +664,6 @@ else
         var first = _related.Min(x => x.CreatedAt).Add(PanelOffset);
         var last = _related.Max(x => x.CreatedAt).Add(PanelOffset);
         return $"同一连接的 4 段事件已按时间对齐 · {first:HH:mm:ss.fff} · {last:HH:mm:ss.fff}";
-    }
-
-    private async Task OpenAiAsync()
-    {
-        _aiOpen = true;
-        if (_aiText is null && _aiError is null) await AnalyzeAsync(null);
-    }
-
-    private void BuildDiagnostics(out string prompt, out string digest)
-    {
-        var rows = _related.Count > 0 ? _related : (_page?.Rows ?? []);
-        var name = _entryId is { } id ? $"#{id}" : "全部节点";
-        var window = _rangeMinutes <= 0 ? "保留期内" : $"最近 {_rangeMinutes} 分钟";
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"线路：{name}；时间窗：{window}（北京时间 UTC+8）；筛选：事件={_category ?? "全部"}、级别={_level ?? "全部"}、关键字={_keyword ?? "无"}、客户端={_clientIp ?? "全部"}");
-        sb.AppendLine("字段：时间,节点,事件,级别,客户端,目标,耗时ms,结论");
-        foreach (var r in rows.Take(120))
-        {
-            sb.AppendLine($"{r.CreatedAt.Add(PanelOffset):MM-dd HH:mm:ss},{r.EntryId?.ToString() ?? "-"},{XrayLogParser.DescribeCategory(r.Category)},{r.Level}," +
-                $"{(r.ClientIp is null ? "-" : $"{r.ClientIp}:{r.ClientPort}")},{(r.TargetHost is null ? "-" : $"{r.TargetHost}:{r.TargetPort}")},{(r.ConnectMs?.ToString() ?? "-")},{r.Message}");
-        }
-        digest = sb.ToString();
-        prompt = (string.IsNullOrWhiteSpace(_aiQuestion)
-                ? $"请分析 {name} 在{window}的代理日志，判断断连/报错发生在哪一段。"
-                : _aiQuestion) + "\n\n日志摘要：\n" + digest;
-    }
-
-    private async Task AnalyzeAsync(string? question)
-    {
-        if (_aiBusy) return;
-        _aiBusy = true;
-        _aiError = null;
-        _aiText = null;
-        StateHasChanged();
-        BuildDiagnostics(out var prompt, out _);
-        try
-        {
-            var (text, error) = await Ai.DiagnoseAsync(prompt, CancellationToken.None);
-            _aiText = text;
-            _aiError = error;
-        }
-        finally
-        {
-            _aiBusy = false;
-            StateHasChanged();
-        }
-    }
-
-    private async Task OnAiKeyDown(KeyboardEventArgs e)
-    {
-        if (e.Key == "Enter") await AskAiAsync();
-    }
-
-    private async Task AskAiAsync()
-    {
-        if (string.IsNullOrWhiteSpace(_aiQuestion)) return;
-        await AnalyzeAsync(_aiQuestion);
-    }
-
-    private async Task CopyDigestAsync()
-    {
-        BuildDiagnostics(out _, out var digest);
-        try
-        {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", digest);
-            Snackbar.Add($"诊断包已复制（{digest.Length} 字符），可以直接贴给任意 AI", Severity.Success);
-        }
-        catch
-        {
-            Snackbar.Add("浏览器不允许写剪贴板，请手动选中文本复制", Severity.Warning);
-        }
     }
 
     private async Task ShowDetailAsync(ProxyLogRow row)

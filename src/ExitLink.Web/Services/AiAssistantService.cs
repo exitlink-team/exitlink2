@@ -1,0 +1,605 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using ExitLink.Application.Abstractions;
+using ExitLink.Application.Data;
+using ExitLink.Application.Ops;
+using ExitLink.Application.Proxy;
+using ExitLink.Domain.Entities;
+using ExitLink.Domain.Enums;
+using Microsoft.EntityFrameworkCore;
+
+namespace ExitLink.Web.Services;
+
+/// <summary>聊天里的一条消息（User=true 是用户说的）。</summary>
+public sealed record AiChat(bool User, string Text);
+
+/// <summary>AI 调用了哪个工具、拿到什么，给界面上那几个小标签用。</summary>
+public sealed record AiTrace(string Tool, string Title, string Summary);
+
+/// <summary>需要用户点一下才能执行的写操作。</summary>
+public sealed record AiPending(string Kind, long EntryId, string EntryName, bool Enable, string Title);
+
+public sealed record AiContext(long? EntryId, string? EntryName, int? Minutes);
+
+public sealed record AiReply(string? Text, string? Error, IReadOnlyList<AiTrace> Traces, AiPending? Pending);
+
+public interface IAiAssistantService
+{
+    Task<AiReply> ChatAsync(IReadOnlyList<AiChat> history, AiContext ctx, CancellationToken ct);
+
+    /// <summary>用户点了「确认」之后真正执行写操作，返回一句人话。</summary>
+    Task<(string? Text, string? Error)> ConfirmAsync(AiPending pending, CancellationToken ct);
+}
+
+/// <summary>
+/// 站内 AI 助手：不只读日志，整站都能查——节点剩余流量 / 到期 / 在线、代理日志、订阅、探测。
+/// 走 OpenAI 兼容的 function calling；模型不支持工具时会退回「先摘一份站点摘要再问」的单轮模式。
+/// 写操作（启停节点、清零用量）一律要用户在界面上点确认，执行后写审计（actor=AI 助手）。
+/// </summary>
+internal sealed class AiAssistantService(
+    HttpClient http,
+    IDbContextFactory<AppDbContext> dbf,
+    IOpsService ops,
+    IProxyLogService logs,
+    IOnlineSnapshotService online,
+    NodeProbeService prober,
+    ILogger<AiAssistantService> log) : IAiAssistantService
+{
+    private const int MaxRounds = 5;
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
+
+    private const string SystemPrompt =
+        "你是 ExitLink 转发面板站内的运维助手，能查整站数据（节点、流量、到期、在线、代理日志、订阅）并按需调用工具。\n" +
+        "规则：\n" +
+        "1. 先判断用户问的是哪一类（节点/流量/到期/在线/日志/订阅/站点状态），缺参数就先用工具查，不要反问答废话。\n" +
+        "2. 能查到就直接给数值，带上单位和时间（时间一律北京时间 UTC+8），例如「剩余 12.6 GB，2026-01-15 12:00 到期，还有 18 天」。\n" +
+        "3. 排障时按链路分段讲：客户 → 本机入口 → 出口节点 → 目标。指出是哪一段断，给依据（时间 + 事件）。\n" +
+        "4. VLESS/REALITY 是加密隧道，只有连接级元数据，看不到包体和字节；不要编造日志里没有的东西。\n" +
+        "5. 启停节点、清零用量属于写操作，必须先让用户确认，不要假装已经做完。\n" +
+        "6. 回答用中文，短句、分点，先给结论。不要输出 Markdown 表格以外的复杂排版。";
+
+    private static readonly object ToolsPayload = new[]
+    {
+        Tool("node_list", "列出所有节点及其实时状态：别名、状态、地址、已用/配额/剩余流量、到期时间与剩余天数、在线 IP 数、最近探测结果。查「还有多少流量」「多久到期」时用。",
+            new { type = "object", properties = new { }, required = Array.Empty<string>() }),
+        Tool("node_detail", "单个节点的详情：协议与端口、SOCKS 账号（密码已脱敏）、分组、限速、自动摘除、最近错误、最近 7 天每日流量。",
+            new
+            {
+                type = "object",
+                properties = new
+                {
+                    node = new { type = "string", description = "节点 ID（如 3）或别名关键字" }
+                },
+                required = new[] { "node" }
+            }),
+        Tool("proxy_logs", "查代理日志。可按节点、最近多少分钟、事件类别（tcp.accepted 建连成功 / dial.timeout 拨号超时 / dial.refused / dial.failed / connection.reset / eof / tls.handshake / dns / tcp.rejected 入站拒绝 / probe.ok / probe.fail）、级别（info/warn/error）、客户端 IP、关键字过滤。",
+            new
+            {
+                type = "object",
+                properties = new
+                {
+                    node = new { type = "string", description = "节点 ID 或别名关键字，留空为全部" },
+                    minutes = new { type = "integer", description = "最近多少分钟，默认 60，最大 1440" },
+                    category = new { type = "string", description = "事件类别，可留空" },
+                    level = new { type = "string", description = "info / warn / error，可留空" },
+                    client = new { type = "string", description = "客户端 IP，可留空" },
+                    keyword = new { type = "string", description = "在目标域名 / 消息里模糊匹配，可留空" },
+                    limit = new { type = "integer", description = "最多返回多少条，默认 40，最大 100" }
+                },
+                required = Array.Empty<string>()
+            }),
+        Tool("online_now", "当前在线情况：总在线 IP 数、每个节点在线 IP 和本次进程启动以来的上下行累计。",
+            new { type = "object", properties = new { }, required = Array.Empty<string>() }),
+        Tool("site_status", "面板与采集状态：Xray 日志采集开关、级别、保留天数、探测间隔、日志总条数、24 小时条数、最近一条时间、当前 AI 模型。",
+            new { type = "object", properties = new { }, required = Array.Empty<string>() }),
+        Tool("subscription_list", "客户订阅列表：名称、绑定节点、是否启用、访问次数、最近使用时间。",
+            new { type = "object", properties = new { }, required = Array.Empty<string>() }),
+        Tool("probe_node", "立刻从面板探测一个节点（TCP 建连 + 出网目标），返回可用性与耗时。用户说「测一下」「还能不能用」时用。",
+            new
+            {
+                type = "object",
+                properties = new { node = new { type = "string", description = "节点 ID 或别名关键字" } },
+                required = new[] { "node" }
+            }),
+        Tool("node_toggle", "启用 / 停用节点。属于写操作，调用后界面会弹确认，不要在执行前就说已经改好。",
+            new
+            {
+                type = "object",
+                properties = new
+                {
+                    node = new { type = "string", description = "节点 ID 或别名关键字" },
+                    enable = new { type = "boolean", description = "true 启用，false 停用" }
+                },
+                required = new[] { "node", "enable" }
+            }),
+        Tool("node_reset_usage", "把节点累计用量清零（配额重新开始算）。属于写操作，调用后界面会弹确认。",
+            new
+            {
+                type = "object",
+                properties = new { node = new { type = "string", description = "节点 ID 或别名关键字" } },
+                required = new[] { "node" }
+            })
+    };
+
+    private static object Tool(string name, string description, object parameters)
+        => new { type = "function", function = new { name, description, parameters } };
+
+    public async Task<AiReply> ChatAsync(IReadOnlyList<AiChat> history, AiContext ctx, CancellationToken ct)
+    {
+        var cfg = await LoadConfigAsync(ct);
+        if (string.IsNullOrWhiteSpace(cfg.BaseUrl) || string.IsNullOrWhiteSpace(cfg.Model))
+            return Fail("还没配置 AI：运维中心 → AI 诊断，填接口地址和模型名后再试。");
+        if (string.IsNullOrWhiteSpace(cfg.ApiKey))
+            return Fail("还没填 API Key：运维中心 → AI 诊断。");
+
+        var traces = new List<AiTrace>();
+        var messages = new List<object>
+        {
+            new { role = "system", content = SystemPrompt },
+            new { role = "system", content = ContextLine(ctx) }
+        };
+        foreach (var m in history.TakeLast(12))
+            messages.Add(new { role = m.User ? "user" : "assistant", content = m.Text });
+
+        try
+        {
+            for (var round = 0; round < MaxRounds; round++)
+            {
+                var (content, calls, toolUnsupported) = await SendAsync(cfg, messages, withTools: true, ct);
+                if (toolUnsupported)
+                {
+                    // 模型不支持 function calling：补一份站点摘要，单轮回答。
+                    var digest = await DigestAsync(ctx, ct);
+                    var plain = new List<object>
+                    {
+                        new { role = "system", content = SystemPrompt + "\n下面这次请求不能用工具，站点数据摘要已附在最后，直接基于它回答。" },
+                        new { role = "system", content = "站点数据摘要：\n" + digest }
+                    };
+                    plain.AddRange(messages.Skip(2));
+                    var (text, _, _) = await SendAsync(cfg, plain, withTools: false, ct);
+                    return new AiReply(text, null, traces, null);
+                }
+
+                if (calls.Count == 0)
+                    return new AiReply(string.IsNullOrWhiteSpace(content) ? "（模型没有返回内容）" : content!.Trim(), null, traces, null);
+
+                // 先把助手这一轮的工具调用请求塞回历史
+                messages.Add(new { role = "assistant", content = content, tool_calls = calls.Select(c => new { id = c.Id, type = "function", function = new { name = c.Name, arguments = c.Args } }).ToArray() });
+
+                foreach (var call in calls)
+                {
+                    if (call.Name is "node_toggle" or "node_reset_usage")
+                    {
+                        var (pending, note) = await MakePendingAsync(call, ct);
+                        if (pending is null) { messages.Add(ToolMsg(call.Id, note)); continue; }
+                        traces.Add(new AiTrace(call.Name, call.Name == "node_toggle" ? (pending.Enable ? "准备启用节点" : "准备停用节点") : "准备清零用量", pending.Title));
+                        return new AiReply(pending.Title, null, traces, pending);
+                    }
+
+                    var (result, trace) = await RunToolAsync(call, ctx, ct);
+                    if (trace is not null) traces.Add(trace);
+                    messages.Add(ToolMsg(call.Id, result));
+                }
+            }
+
+            return new AiReply("这个问题要查的东西有点多，先给你查到的一部分：\n" + string.Join("\n", traces.Select(t => "· " + t.Summary)), null, traces, null);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return new AiReply(null, "AI 接口 90 秒没回，换更快的模型或检查网络。", traces, null);
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "AI 助手调用异常");
+            return new AiReply(null, $"调用失败：{ex.Message}", traces, null);
+        }
+    }
+
+    public async Task<(string? Text, string? Error)> ConfirmAsync(AiPending pending, CancellationToken ct)
+    {
+        try
+        {
+            if (pending.Kind == "node_toggle")
+            {
+                await ops.SetEntryStatusAsync(pending.EntryId, pending.Enable ? EntryStatus.Enabled : EntryStatus.Disabled, ct);
+                await ops.RecordAuditAsync("AI 助手", pending.Enable ? "启用节点" : "停用节点", "IpEntry", pending.EntryId,
+                    pending.EntryName, "由站内 AI 助手在用户确认后执行", ct);
+                return ($"已{(pending.Enable ? "启用" : "停用")}「{pending.EntryName}」，Xray 配置已同步。", null);
+            }
+
+            if (pending.Kind == "node_reset_usage")
+            {
+                await ops.ResetUsageAsync(new[] { pending.EntryId }, ct);
+                await ops.RecordAuditAsync("AI 助手", "清零用量", "IpEntry", pending.EntryId, pending.EntryName,
+                    "由站内 AI 助手在用户确认后执行", ct);
+                return ($"已把「{pending.EntryName}」的累计用量清零，配额重新开始算。", null);
+            }
+
+            return (null, "这个操作还不支持自动执行。");
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "AI 助手确认操作失败");
+            return (null, $"执行失败：{ex.Message}");
+        }
+    }
+
+    // ==== 与模型通信 ====
+
+    private sealed record ToolCall(string Id, string Name, string Args);
+
+    private async Task<(string? Content, List<ToolCall> Calls, bool ToolUnsupported)> SendAsync(
+        Cfg cfg, List<object> messages, bool withTools, CancellationToken ct)
+    {
+        var url = cfg.BaseUrl.TrimEnd('/') + "/chat/completions";
+        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey!.Trim());
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["model"] = cfg.Model!.Trim(),
+            ["temperature"] = 0.2,
+            ["messages"] = messages
+        };
+        if (withTools)
+        {
+            payload["tools"] = ToolsPayload;
+            payload["tool_choice"] = "auto";
+        }
+
+        req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(90));
+        using var resp = await http.SendAsync(req, cts.Token);
+        var body = await resp.Content.ReadAsStringAsync(cts.Token);
+
+        if (!resp.IsSuccessStatusCode)
+        {
+            if (withTools && (int)resp.StatusCode is 400 or 422 && body.Contains("tool", StringComparison.OrdinalIgnoreCase))
+                return (null, new List<ToolCall>(), true);
+            throw new InvalidOperationException($"接口返回 {(int)resp.StatusCode}：{Truncate(body, 180)}");
+        }
+
+        using var doc = JsonDocument.Parse(body);
+        var choice = doc.RootElement.GetProperty("choices")[0];
+        var msg = choice.GetProperty("message");
+        var content = msg.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+
+        var calls = new List<ToolCall>();
+        if (msg.TryGetProperty("tool_calls", out var tc) && tc.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in tc.EnumerateArray())
+            {
+                var fn = item.GetProperty("function");
+                calls.Add(new ToolCall(
+                    item.TryGetProperty("id", out var id) ? id.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N"),
+                    fn.GetProperty("name").GetString() ?? string.Empty,
+                    fn.TryGetProperty("arguments", out var a) ? a.GetString() ?? "{}" : "{}"));
+            }
+        }
+
+        return (content, calls, false);
+    }
+
+    private static object ToolMsg(string id, string content)
+        => new { role = "tool", tool_call_id = id, content };
+
+    // ==== 工具实现 ====
+
+    private async Task<(string Body, AiTrace? Trace)> RunToolAsync(ToolCall call, AiContext ctx, CancellationToken ct)
+    {
+        var args = ParseArgs(call.Args);
+        switch (call.Name)
+        {
+            case "node_list":
+            {
+                var list = await LoadNodesAsync(ct);
+                var trace = new AiTrace("node_list", "查了节点列表", $"{list.Count} 个节点");
+                return (JsonSerializer.Serialize(new { count = list.Count, nodes = list }), trace);
+            }
+            case "node_detail":
+            {
+                var (entry, nodes) = await ResolveNodeAsync(Arg(args, "node") ?? ctx.EntryId?.ToString(), ct);
+                if (entry is null) return (Err("没找到这个节点"), new AiTrace("node_detail", "查节点详情", "没找到"));
+                await using var db = await dbf.CreateDbContextAsync(ct);
+                var protos = await (from p in db.Protocols.AsNoTracking()
+                                    join ep in db.Set<IpEntryProtocol>().AsNoTracking() on p.Id equals ep.ProtocolId
+                                    where ep.IpEntryId == entry.Id
+                                    select new { p.DisplayName, p.InboundPort, p.Enabled }).ToListAsync(ct);
+                var days = await (from d in db.EntryTrafficDailies.AsNoTracking()
+                                  where d.IpEntryId == entry.Id && d.Date >= DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-7))
+                                  orderby d.Date
+                                  select new { date = d.Date.ToString("yyyy-MM-dd"), up = d.UplinkBytes, down = d.DownlinkBytes }).ToListAsync(ct);
+                var detail = new
+                {
+                    entry.Id, alias = NiceName(entry), status = StatusText(entry.Status), entry.Address, entry.Port,
+                    entry.SocksUser, socksPass = "（已脱敏）", entry.Remark, entry.GroupName, entry.RateLimitMbps,
+                    entry.AutoRemoveOnFailure, entry.AutoDisabledReason,
+                    quota = entry.QuotaBytes is { } qq ? GbText(qq) : "不限",
+                    used = GbText(entry.UsedBytes),
+                    remain = entry.QuotaBytes is { } qr ? GbText(Math.Max(0, qr - entry.UsedBytes)) : "不限",
+                    usedPercent = UsedPercent(entry),
+                    expiresAt = Local(entry.ExpiresAt), daysLeft = DaysLeft(entry.ExpiresAt),
+                    health = new { failures = entry.HealthFailures, lastAt = Local(entry.LastHealthAt), error = entry.HealthError },
+                    protocols = protos, last7Days = days
+                };
+                return (JsonSerializer.Serialize(detail), new AiTrace("node_detail", "查节点详情", $"#{entry.Id} {entry.Alias}"));
+            }
+            case "proxy_logs":
+            {
+                var limit = Math.Clamp(ArgInt(args, "limit") ?? 40, 5, 100);
+                var minutes = Math.Clamp(ArgInt(args, "minutes") ?? ctx.Minutes ?? 60, 1, 1440);
+                long? entryId = null;
+                var nodeText = Arg(args, "node");
+                if (!string.IsNullOrWhiteSpace(nodeText))
+                {
+                    var (entry, _) = await ResolveNodeAsync(nodeText, ct);
+                    if (entry is not null) entryId = entry.Id;
+                }
+                else if (ctx.EntryId is { } ctxId) entryId = ctxId;
+
+                var page = await logs.QueryAsync(new ProxyLogQuery(
+                    FromUtc: DateTime.UtcNow.AddMinutes(-minutes),
+                    EntryId: entryId,
+                    Category: NullIfEmpty(Arg(args, "category")),
+                    Level: NullIfEmpty(Arg(args, "level")),
+                    ClientIp: NullIfEmpty(Arg(args, "client")),
+                    Keyword: NullIfEmpty(Arg(args, "keyword")),
+                    Page: 1,
+                    PageSize: limit), ct);
+
+                var rows = page.Rows.Select(r => new
+                {
+                    at = r.CreatedAt.Add(PanelOffset).ToString("MM-dd HH:mm:ss"),
+                    node = r.EntryName ?? "未归属",
+                    category = ExitLink.Infrastructure.Xray.XrayLogParser.DescribeCategory(r.Category),
+                    level = r.Level,
+                    client = r.ClientIp is null ? null : $"{r.ClientIp}:{r.ClientPort}",
+                    target = r.TargetHost is null ? null : $"{r.TargetHost}:{r.TargetPort}",
+                    ms = r.ConnectMs,
+                    msg = Truncate(r.Message, 160)
+                }).ToList();
+
+                var trace = new AiTrace("proxy_logs", "查了代理日志", $"{page.Total} 条命中，取最近 {rows.Count} 条 / 近 {minutes} 分钟");
+                return (JsonSerializer.Serialize(new { total = page.Total, minutes, categories = page.CategoryCounts, rows }), trace);
+            }
+            case "online_now":
+            {
+                var snap = await online.GetSnapshotAsync(ct);
+                var nodes = await LoadNodesAsync(ct);
+                var rows = nodes.Select(n =>
+                {
+                    snap.Entries.TryGetValue(n.Id, out var e);
+                    return new
+                    {
+                        n.Id, alias = n.Alias, onlineIps = e?.OnlineIps.Count ?? 0,
+                        ips = e?.OnlineIps.Take(5).ToArray() ?? Array.Empty<string>(),
+                        upMb = Math.Round((e?.UplinkBytes ?? 0) / 1024d / 1024, 2),
+                        downMb = Math.Round((e?.DownlinkBytes ?? 0) / 1024d / 1024, 2)
+                    };
+                }).ToList();
+                var trace = new AiTrace("online_now", "查了在线情况", $"总在线 {snap.TotalOnlineIps} 个 IP");
+                return (JsonSerializer.Serialize(new { xrayReachable = snap.XrayReachable, totalOnlineIps = snap.TotalOnlineIps, sampledAt = snap.SampledAt.ToOffset(PanelOffset).ToString("HH:mm:ss"), nodes = rows }), trace);
+            }
+            case "site_status":
+            {
+                var st = await logs.GetStatusAsync(ct);
+                var cfg = await LoadConfigAsync(ct);
+                var nodes = await LoadNodesAsync(ct);
+                var body = new
+                {
+                    logEnabled = st.Enabled, level = st.LogLevel, retentionDays = st.RetentionDays,
+                    probeMinutes = st.ProbeMinutes, totalRows = st.TotalRows, rows24h = st.Rows24h,
+                    lastRowAt = Local(st.LastRowAt), nodes = nodes.Count,
+                    nodesEnabled = nodes.Count(x => x.Status == nameof(EntryStatus.Enabled)),
+                    aiModel = cfg.Model, serverTime = DateTime.UtcNow.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm:ss")
+                };
+                return (JsonSerializer.Serialize(body), new AiTrace("site_status", "查了站点状态", $"{nodes.Count} 节点 / 24h {st.Rows24h} 条日志"));
+            }
+            case "subscription_list":
+            {
+                var subs = await ops.ListSubscriptionsAsync(ct);
+                var rows = subs.Select(s => new
+                {
+                    s.Id, s.Name, s.Enabled, hits = s.Hits,
+                    node = s.EntryAlias ?? "-", lastUsedAt = Local(s.LastUsedAt)
+                }).ToList();
+                return (JsonSerializer.Serialize(new { count = rows.Count, items = rows }), new AiTrace("subscription_list", "查了订阅", $"{rows.Count} 条"));
+            }
+            case "probe_node":
+            {
+                var (entry, _) = await ResolveNodeAsync(Arg(args, "node") ?? ctx.EntryId?.ToString(), ct);
+                if (entry is null) return (Err("没找到这个节点"), new AiTrace("probe_node", "探测节点", "没找到"));
+                var outcome = await prober.ProbeAsync(entry.Id, ct);
+                if (outcome is null) return (Err("探测没跑起来"), new AiTrace("probe_node", "探测节点", "失败"));
+                var body = new
+                {
+                    entry.Id, entry.Alias, ok = outcome.Ok, latencyMs = outcome.LatencyMs,
+                    error = outcome.Error, at = outcome.At.Add(PanelOffset).ToString("HH:mm:ss")
+                };
+                return (JsonSerializer.Serialize(body),
+                    new AiTrace("probe_node", "探测了节点", $"#{entry.Id} {entry.Alias} → {(outcome.Ok ? $"{outcome.LatencyMs} ms" : "失败")}"));
+            }
+            default:
+                return (Err($"没有这个工具：{call.Name}"), null);
+        }
+    }
+
+    private async Task<(AiPending? Pending, string Note)> MakePendingAsync(ToolCall call, CancellationToken ct)
+    {
+        var args = ParseArgs(call.Args);
+        var (entry, _) = await ResolveNodeAsync(Arg(args, "node"), ct);
+        if (entry is null) return (null, Err("没找到这个节点"));
+
+        var name = NiceName(entry);
+        if (call.Name == "node_toggle")
+        {
+            var enable = ArgBool(args, "enable") ?? false;
+            var title = enable
+                ? $"需要你确认：启用「#{entry.Id} {name}」？"
+                : $"需要你确认：停用「#{entry.Id} {name}」？停用后这个节点的客户端会立刻连不上。";
+            return (new AiPending("node_toggle", entry.Id, name, enable, title), title);
+        }
+
+        var resetTitle = $"需要你确认：把「#{entry.Id} {name}」的累计用量清零？配额会重新开始算。";
+        return (new AiPending("node_reset_usage", entry.Id, name, true, resetTitle), resetTitle);
+    }
+
+    // ==== 数据装配 ====
+
+    private sealed record NodeRow(
+        long Id, string Alias, string Status, string Address, int Port, string? GroupName,
+        string Used, string Quota, string Remain, int? UsedPercent, string? ExpiresAt, int? DaysLeft,
+        int OnlineIps, string? Probe, string? AutoDisabled);
+
+    private async Task<List<NodeRow>> LoadNodesAsync(CancellationToken ct)
+    {
+        var entries = await ops.GetEntryOpsAsync(ct);
+        OnlineCountSnapshot? snap = null;
+        try { snap = await online.GetSnapshotAsync(ct); } catch (Exception ex) { log.LogDebug(ex, "AI 助手取在线快照失败"); }
+
+        return entries.Take(80).Select(e => new NodeRow(
+            e.Id, NiceName(e), StatusText(e.Status),
+            e.Address, e.Port, e.GroupName,
+            GbText(e.UsedBytes), e.QuotaBytes is { } q ? GbText(q) : "不限",
+            e.QuotaBytes is { } q2 ? GbText(Math.Max(0, q2 - e.UsedBytes)) : "不限",
+            UsedPercent(e), Local(e.ExpiresAt), DaysLeft(e.ExpiresAt),
+            snap is not null && snap.Entries.TryGetValue(e.Id, out var oe) ? oe.OnlineIpCount : 0,
+            e.LastHealthAt is null ? null : (e.HealthError is null ? "正常" : Truncate(e.HealthError, 40)),
+            e.AutoDisabledReason)).ToList();
+    }
+
+    private async Task<(EntryOpsInfo? Entry, IReadOnlyList<EntryOpsInfo> All)> ResolveNodeAsync(string? key, CancellationToken ct)
+    {
+        var all = await ops.GetEntryOpsAsync(ct);
+        if (string.IsNullOrWhiteSpace(key))
+            return (all.Count == 1 ? all[0] : null, all);
+
+        var k = key.Trim().TrimStart('#');
+        if (long.TryParse(k, out var id))
+        {
+            var byId = all.FirstOrDefault(x => x.Id == id);
+            if (byId is not null) return (byId, all);
+        }
+
+        var hit = all.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Alias) && x.Alias.Contains(k, StringComparison.OrdinalIgnoreCase))
+                  ?? all.FirstOrDefault(x => x.Address.Contains(k, StringComparison.OrdinalIgnoreCase))
+                  ?? all.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.GroupName) && x.GroupName.Contains(k, StringComparison.OrdinalIgnoreCase))
+                  ?? all.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Remark) && x.Remark.Contains(k, StringComparison.OrdinalIgnoreCase));
+        return (hit, all);
+    }
+
+    /// <summary>模型不支持工具时用的整站摘要，一次给全。</summary>
+    private async Task<string> DigestAsync(AiContext ctx, CancellationToken ct)
+    {
+        var sb = new StringBuilder();
+        var nodes = await LoadNodesAsync(ct);
+        var st = await logs.GetStatusAsync(ct);
+        sb.AppendLine($"站点时间 {DateTime.UtcNow.Add(PanelOffset):yyyy-MM-dd HH:mm:ss}（UTC+8），日志采集 {(st.Enabled ? "已开启" : "已关闭")}，级别 {st.LogLevel}，保留 {st.RetentionDays} 天，近 24h {st.Rows24h} 条。");
+        sb.AppendLine("节点：ID | 别名 | 状态 | 地址 | 已用/配额 GB | 剩余 GB | 到期 | 剩余天 | 在线 IP | 上次探测");
+        foreach (var n in nodes)
+            sb.AppendLine($"{n.Id} | {n.Alias} | {n.Status} | {n.Address}:{n.Port} | 已用 {n.Used} / 配额 {n.Quota} | 剩 {n.Remain} | 到期 {n.ExpiresAt ?? "长期"} | 剩 {n.DaysLeft?.ToString() ?? "-"} 天 | 在线 {n.OnlineIps} | {n.Probe ?? "-"}");
+
+        var page = await logs.QueryAsync(new ProxyLogQuery(FromUtc: DateTime.UtcNow.AddMinutes(-(ctx.Minutes ?? 60)),
+            EntryId: ctx.EntryId, Page: 1, PageSize: 40), ct);
+        sb.AppendLine($"最近 {ctx.Minutes ?? 60} 分钟日志（共 {page.Total} 条）：时间 | 节点 | 事件 | 客户端 | 目标 | 结论");
+        foreach (var r in page.Rows)
+            sb.AppendLine($"{r.CreatedAt.Add(PanelOffset):MM-dd HH:mm:ss} | {r.EntryName ?? "未归属"} | {r.Category} | {r.ClientIp}:{r.ClientPort} | {r.TargetHost}:{r.TargetPort} | {Truncate(r.Message, 120)}");
+        return sb.ToString();
+    }
+
+    private static string ContextLine(AiContext ctx)
+    {
+        var node = ctx.EntryId is { } id ? $"#{id} {ctx.EntryName}".Trim() : "全部节点";
+        var win = ctx.Minutes is { } m ? $"最近 {m} 分钟" : "未指定时间窗";
+        return $"界面上下文：当前焦点 {node}，{win}。用户没另外说的时候，日志类问题就按这个范围查。";
+    }
+
+    private async Task<Cfg> LoadConfigAsync(CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var g = await db.GatewayConfigs.AsNoTracking().FirstAsync(ct);
+        return new Cfg(g.AiBaseUrl, g.AiModel, g.AiApiKey);
+    }
+
+    private sealed record Cfg(string? BaseUrl, string? Model, string? ApiKey);
+
+    // ==== 小工具 ====
+
+    private static AiReply Fail(string message) => new(null, message, Array.Empty<AiTrace>(), null);
+
+    private static JsonElement ParseArgs(string json)
+    {
+        try { using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json); return doc.RootElement.Clone(); }
+        catch { using var doc = JsonDocument.Parse("{}"); return doc.RootElement.Clone(); }
+    }
+
+    private static string? Arg(JsonElement e, string name)
+    {
+        if (e.ValueKind != JsonValueKind.Object) return null;
+        if (!e.TryGetProperty(name, out var v)) return null;
+        return v.ValueKind switch
+        {
+            JsonValueKind.String => string.IsNullOrWhiteSpace(v.GetString()) ? null : v.GetString(),
+            JsonValueKind.Number => v.ToString(),
+            _ => null
+        };
+    }
+
+    private static int? ArgInt(JsonElement e, string name)
+    {
+        var s = Arg(e, name);
+        return int.TryParse(s, out var i) ? i : null;
+    }
+
+    private static bool? ArgBool(JsonElement e, string name)
+    {
+        if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty(name, out var v)) return null;
+        return v.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.String => bool.TryParse(v.GetString(), out var b) ? b : null,
+            _ => null
+        };
+    }
+
+    private static string Err(string message) => JsonSerializer.Serialize(new { error = message });
+
+    private static string? NullIfEmpty(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+
+    private static string StatusText(EntryStatus s) => s switch
+    {
+        EntryStatus.Enabled => "启用",
+        EntryStatus.Disabled => "停用",
+        _ => s.ToString()
+    };
+
+    private static string GbText(long bytes)
+    {
+        var gb = bytes / 1024d / 1024 / 1024;
+        return gb >= 1 ? gb.ToString("0.##") + " GB" : (bytes / 1024d / 1024).ToString("0.#") + " MB";
+    }
+
+    /// <summary>节点显示名：优先备注，去掉开头的 #，避免出现「#3 #3 美国自测」。</summary>
+    private static string NiceName(EntryOpsInfo e)
+    {
+        var name = !string.IsNullOrWhiteSpace(e.Remark) ? e.Remark!
+            : !string.IsNullOrWhiteSpace(e.Alias) ? e.Alias!
+            : e.Address;
+        // 面板里备注常写成「#3 美国自测」，回答时只留「美国自测」，避免与节点 ID 重复
+        return System.Text.RegularExpressions.Regex.Replace(name, @"^\s*#?\s*\d+\s*[\-·:：]?\s*", "").Trim();
+    }
+
+    private static int? UsedPercent(EntryOpsInfo e)
+        => e.QuotaBytes is { } q && q > 0 ? (int)Math.Round(e.UsedBytes * 100d / q) : null;
+
+    private static string? Local(DateTime? utc) => utc?.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm");
+
+    private static int? DaysLeft(DateTime? utc)
+        => utc is { } t ? (int)Math.Floor((t - DateTime.UtcNow).TotalDays) : null;
+
+    private static string Truncate(string? s, int max)
+        => string.IsNullOrEmpty(s) ? "" : (s.Length <= max ? s : s[..max]);
+}
