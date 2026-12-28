@@ -37,6 +37,7 @@ internal sealed class ProxyLogWorker(
     private bool _enabled = true;
     private int _retentionDays = 7;
     private int _probeMinutes = 10;
+    private string _logLevel = "info";
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -84,6 +85,7 @@ internal sealed class ProxyLogWorker(
             _enabled = gateway.ProxyLogEnabled;
             _retentionDays = Math.Clamp(gateway.ProxyLogRetentionDays, 1, 30);
             _probeMinutes = Math.Clamp(gateway.ProxyProbeMinutes, 0, 240);
+            _logLevel = string.Equals(gateway.ProxyLogLevel, "debug", StringComparison.OrdinalIgnoreCase) ? "debug" : "info";
             _configLoadedAt = now;
         }
 
@@ -168,6 +170,8 @@ internal sealed class ProxyLogWorker(
             if (string.IsNullOrWhiteSpace(line)) continue;
             var parsed = state.Source == "xray-access" ? XrayLogParser.ParseAccess(line) : XrayLogParser.ParseError(line);
             if (parsed is null) continue;
+            // 「出站连通」每个连接都会打一条，只有 debug 级别才收，info 下保持库干净。
+            if (parsed.Category == "dial.ok" && _logLevel != "debug") continue;
 
             var entryId = parsed.EntryId;
             if (entryId is null && parsed.TargetHost is { } th)

@@ -184,7 +184,10 @@ public record GatewayOpsSettings(
     int ProxyLogRetentionDays = 7,
     string ProxyLogLevel = "info",
     int ProxyProbeMinutes = 10,
-    bool PatrolEnabled = true);
+    bool PatrolEnabled = true,
+    string? AiBaseUrl = null,
+    string? AiModel = null,
+    string? AiApiKey = null);
 
 public record ProtocolPortInfo(long Id, ProtocolCode Code, string DisplayName, int Port, bool Enabled);
 
@@ -481,7 +484,7 @@ public sealed class OpsService(
             g.TelegramBotToken, g.TelegramChatId, g.ProxyCertDomain, g.CloudflareToken, g.PanelLanOnly,
             g.AlertExpiryDays, g.AlertQuotaPercent, g.ExpireGraceDays,
             g.ProxyLogEnabled, g.ProxyLogRetentionDays, g.ProxyLogLevel, g.ProxyProbeMinutes,
-            g.PatrolEnabled);
+            g.PatrolEnabled, g.AiBaseUrl, g.AiModel, g.AiApiKey);
     }
 
     public Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct)
@@ -510,6 +513,9 @@ public sealed class OpsService(
         g.ProxyLogLevel = string.Equals(settings.ProxyLogLevel, "debug", StringComparison.OrdinalIgnoreCase) ? "debug" : "info";
         g.ProxyProbeMinutes = Math.Clamp(settings.ProxyProbeMinutes, 0, 240);
         g.PatrolEnabled = settings.PatrolEnabled;
+        g.AiBaseUrl = Normalize(settings.AiBaseUrl, 255);
+        g.AiModel = Normalize(settings.AiModel, 128);
+        g.AiApiKey = Normalize(settings.AiApiKey, 255);
         g.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
         if (!audit) return;

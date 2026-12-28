@@ -28,17 +28,26 @@ public static partial class XrayLogParser
     [GeneratedRegex(@"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?\s*")]
     private static partial Regex TimePrefix();
 
-    [GeneratedRegex(@"^from\s+(?<client>\[[^\]]+\]:\d+|\S+?)\s+accepted\s+(?<net>tcp|udp):(?<target>\S+?)\s+\[(?<in>[^\]]*?)\s*(?:->|>>)\s*(?<out>[^\]]*?)\]$", RegexOptions.IgnoreCase)]
-    private static partial Regex AcceptedWithTags();
+    // Xray 26 的 access 行形如：from tcp:1.2.3.4:5678 accepted tcp:example.com:443 [inbound-vless >> out_3_vless]
+    // 老版本没有 tcp:/udp: 前缀，行尾也可能再挂别的字段，所以这里只锚开头、宽松抓，不要求整行匹配。
+    [GeneratedRegex(@"^from\s+(?<client>(?:tcp|udp):(?:\[[^\]]+\]:\d+|\S+?)|\[[^\]]+\]:\d+|\S+?)(?=\s+(?:accepted|rejected)\b)", RegexOptions.IgnoreCase)]
+    private static partial Regex ClientHead();
 
-    [GeneratedRegex(@"^from\s+(?<client>\[[^\]]+\]:\d+|\S+?)\s+accepted\s+(?<net>tcp|udp):(?<target>\S+?)\s*$", RegexOptions.IgnoreCase)]
-    private static partial Regex AcceptedPlain();
+    [GeneratedRegex(@"\baccepted\s+(?<net>tcp|udp):(?<target>[^\s\]]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex AcceptedTarget();
 
-    [GeneratedRegex(@"^from\s+(?<client>\[[^\]]+\]:\d+|\S+?)\s+rejected\s*(?<reason>.*?)\s*\[(?<in>[^\]]*)\]$", RegexOptions.IgnoreCase)]
-    private static partial Regex RejectedWithTag();
+    [GeneratedRegex(@"\brejected\b\s*(?<reason>[^\[]*)", RegexOptions.IgnoreCase)]
+    private static partial Regex RejectedReason();
 
-    [GeneratedRegex(@"^from\s+(?<client>\[[^\]]+\]:\d+|\S+?)\s+rejected\s*(?<reason>.*)$", RegexOptions.IgnoreCase)]
-    private static partial Regex RejectedPlain();
+    [GeneratedRegex(@"\[(?<in>[a-z0-9_\-\.]+)\s*(?:->|>>|=>)\s*(?<out>[a-z0-9_\-\.]+)\]", RegexOptions.IgnoreCase)]
+    private static partial Regex TagPairAny();
+
+    [GeneratedRegex(@"\[(?<in>[a-z0-9_\-\.]{2,})\]", RegexOptions.IgnoreCase)]
+    private static partial Regex SingleTagAny();
+
+    // 出站真正拨通的那一行：freedom / vless 都会打，带本地与远端 endpoint，正好补上「服务器 → 入口」这段。
+    [GeneratedRegex(@"connection opened to (?:tcp|udp):(?<target>[^,\s]+), local endpoint (?<local>[^,\s]+), remote endpoint (?<remote>\S+)", RegexOptions.IgnoreCase)]
+    private static partial Regex ConnectionOpened();
 
     [GeneratedRegex(@"out_(\d+)_")]
     private static partial Regex OutTag();
@@ -53,56 +62,64 @@ public static partial class XrayLogParser
     {
         var line = StripTime(rawLine);
         if (line.Length == 0) return null;
+
         if (line.StartsWith("from ", StringComparison.OrdinalIgnoreCase))
         {
-            var m = AcceptedWithTags().Match(line);
-            if (m.Success)
+            var head = ClientHead().Match(line);
+            SplitEndpoint(head.Success ? head.Groups["client"].Value : null, out var ip, out var port);
+
+            var accepted = AcceptedTarget().Match(line);
+            var pair = TagPairAny().Match(line);
+            string? inTag = pair.Success ? Tag(pair.Groups["in"].Value) : null;
+            string? outTag = pair.Success ? Tag(pair.Groups["out"].Value) : null;
+            if (inTag is null)
             {
-                SplitEndpoint(m.Groups["client"].Value, out var ip, out var port);
-                SplitEndpoint(m.Groups["target"].Value, out var host, out var targetPort);
-                var outTag = m.Groups["out"].Value.Trim();
-                return new ParsedXrayLine("xray-access", "tcp.accepted", "info", EntryIdFromTag(outTag),
-                    Tag(m.Groups["in"].Value), Tag(outTag), ip, port, host, targetPort, null,
-                    $"建立连接：{ip}:{port} → {host}:{targetPort}（{Tag(m.Groups["in"].Value)} → {outTag}）", rawLine);
+                var single = SingleTagAny().Match(line);
+                if (single.Success) inTag = Tag(single.Groups["in"].Value);
             }
 
-            m = AcceptedPlain().Match(line);
-            if (m.Success)
+            if (accepted.Success)
             {
-                SplitEndpoint(m.Groups["client"].Value, out var ip, out var port);
-                SplitEndpoint(m.Groups["target"].Value, out var host, out var targetPort);
-                return new ParsedXrayLine("xray-access", "tcp.accepted", "info", null, null, null, ip, port,
-                    host, targetPort, null, $"建立连接：{ip}:{port} → {host}:{targetPort}（未命中出站标签，可能走了直连/黑洞）", rawLine);
+                var net = accepted.Groups["net"].Value.ToLowerInvariant();
+                SplitEndpoint(accepted.Groups["target"].Value, out var host, out var targetPort);
+                var via = outTag is null ? "未命中出站标签（可能直连 / 黑洞）" : $"→ {outTag}";
+                var proto = net == "udp" ? "UDP" : "TCP";
+                var entry = EntryIdFromTag(outTag) ?? EntryIdFromTag(inTag);
+                return new ParsedXrayLine("xray-access", "tcp.accepted", "info", entry,
+                    inTag, outTag, ip, port, host, targetPort, null,
+                    $"建连：{ip}:{port} → {host}:{targetPort}（{proto} · {inTag ?? "?"} {via}）", line);
             }
 
-            m = RejectedWithTag().Match(line);
-            if (m.Success)
+            var rejected = RejectedReason().Match(line);
+            if (rejected.Success)
             {
-                SplitEndpoint(m.Groups["client"].Value, out var ip, out var port);
-                var reason = m.Groups["reason"].Value.Trim();
-                return new ParsedXrayLine("xray-access", CategoryFromReason(reason), "warn", null,
-                    Tag(m.Groups["in"].Value), null, ip, port, null, null, null,
-                    $"入库拒绝：{ip}:{port} 被 {Tag(m.Groups["in"].Value)} 拒绝（{Shorten(reason, 120)}）", rawLine);
-            }
-
-            m = RejectedPlain().Match(line);
-            if (m.Success)
-            {
-                SplitEndpoint(m.Groups["client"].Value, out var ip, out var port);
-                var reason = m.Groups["reason"].Value.Trim();
-                return new ParsedXrayLine("xray-access", CategoryFromReason(reason), "warn", null, null, null,
-                    ip, port, null, null, null, $"入库拒绝：{ip}:{port}（{Shorten(reason, 120)}）", rawLine);
+                var reason = rejected.Groups["reason"].Value.Trim();
+                return new ParsedXrayLine("xray-access", CategoryFromReason(reason), "warn",
+                    EntryIdFromTag(outTag) ?? EntryIdFromTag(inTag), inTag, outTag, ip, port, null, null, null,
+                    $"入站拒绝：{ip}:{port} 被 {inTag ?? "入口"} 拒绝（{Shorten(reason, 120)}）", line);
             }
         }
 
         return new ParsedXrayLine("xray-access", "other", "info", EntryIdFromTag(line), null, null, null, null,
-            null, null, null, Shorten(line, 200), rawLine);
+            null, null, null, Shorten(line, 200), line);
     }
 
     /// <summary>解析 Xray error 日志。返回 null 表示这条是纯噪音（监听、启动、重试进度），不值得入库。</summary>
     public static ParsedXrayLine? ParseError(string rawLine)
     {
         var line = StripTime(rawLine);
+        var opened = ConnectionOpened().Match(line);
+        if (opened.Success)
+        {
+            SplitEndpoint(opened.Groups["target"].Value, out var oh, out var op);
+            var single = SingleOutTag().Match(line);
+            var tag = single.Success ? single.Groups["tag"].Value : null;
+            return new ParsedXrayLine("xray-error", "dial.ok", "info", EntryIdFromTag(tag), null, tag,
+                null, null, oh, op, null,
+                $"出站已连通：{oh}:{op}（本机 {opened.Groups["local"].Value} → 远端 {opened.Groups["remote"].Value}）",
+                line);
+        }
+
         if (IsNoise(line)) return null;
 
         var detached = DetourTag().Match(line);
@@ -139,7 +156,27 @@ public static partial class XrayLogParser
 
         return new ParsedXrayLine("xray-error", category, level, EntryIdFromTag(outTag ?? line) ?? EntryIdFromTag(SingleOutTag().Match(line).Groups["tag"].Value), inTag, outTag,
             null, null, host, port, IsTlsRelated(line) ? Shorten(line, 150) : null,
-            Shorten(TrimPrefixes(line), 300), rawLine);
+            ErrorSummary(category, line, host, port), rawLine);
+    }
+
+    /// <summary>把故障原文压成一句人话（原文仍然保留在 Detail 里，详情面板可看全）。</summary>
+    private static string ErrorSummary(string category, string line, string? host, int? port)
+    {
+        var at = host is null ? "" : $"：{host}{(port is null ? "" : ":" + port)}";
+        return category switch
+        {
+            "conn.eof" => $"对端断开（EOF）：请求还没读完连接就断了{at}",
+            "conn.reset" => $"连接被对端重置（RST）{at}",
+            "dial.timeout" => $"拨号超时：{at.TrimStart('：')} 在时限内没连上",
+            "dial.refused" => $"拨号被拒：{at.TrimStart('：')} 主动拒绝连接",
+            "dial.failed" => $"拨号失败{at}",
+            "dns.failed" => $"DNS 解析失败{at}",
+            "tls.failed" => $"TLS 握手失败{at}",
+            "net.unreachable" => $"网络不可达{at}",
+            "auth.failed" => $"认证失败{at}",
+            "tcp.rejected" => $"入站拒绝{at}",
+            _ => Shorten(TrimPrefixes(line), 160)
+        };
     }
 
     [GeneratedRegex(@"taking detour \[(?<tag>[a-z0-9_\-]+)\]", RegexOptions.IgnoreCase)]
@@ -200,6 +237,7 @@ public static partial class XrayLogParser
         "panel.quota" => "配额拦截",
         "log.overflow" => "日志量过大截断",
         "route.detour" => "路由命中",
+        "dial.ok" => "出站连通",
         "other" => "其他",
         _ => category
     };

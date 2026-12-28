@@ -53,7 +53,9 @@ public record ProxyLogQuery(
     string? Level = null,
     string? Keyword = null,
     int Page = 1,
-    int PageSize = 50);
+    int PageSize = 50,
+    string? ClientIp = null,
+    bool OnlyFailed = false);
 
 public record ProxyLogPage(
     IReadOnlyList<ProxyLogRow> Rows,
@@ -79,6 +81,10 @@ public interface IProxyLogService
     Task<int> AddAsync(IReadOnlyList<ProxyLogIngest> rows, CancellationToken ct);
 
     Task<ProxyLogPage> QueryAsync(ProxyLogQuery query, CancellationToken ct);
+
+    /// <summary>拉一条连接周边的事件：同客户端端口，或同目标 ±window 秒。用于「连接详情」四段对齐。</summary>
+    Task<IReadOnlyList<ProxyLogRow>> GetRelatedAsync(string? clientIp, int? clientPort, string? targetHost,
+        int? targetPort, DateTime atUtc, int windowSeconds, CancellationToken ct);
 
     Task<ProxyLogStatus> GetStatusAsync(CancellationToken ct);
 
@@ -147,6 +153,25 @@ public class ProxyLogService(AppDbContext db) : IProxyLogService
             levels.ToDictionary(x => x.Key, x => x.Count));
     }
 
+    public async Task<IReadOnlyList<ProxyLogRow>> GetRelatedAsync(string? clientIp, int? clientPort,
+        string? targetHost, int? targetPort, DateTime atUtc, int windowSeconds, CancellationToken ct)
+    {
+        var from = atUtc.AddSeconds(-Math.Clamp(windowSeconds, 1, 600));
+        var to = atUtc.AddSeconds(Math.Clamp(windowSeconds, 1, 600));
+        var ip = string.IsNullOrWhiteSpace(clientIp) ? null : clientIp.Trim();
+
+        var q = db.ProxyLogEvents.AsNoTracking()
+            .Where(x => x.CreatedAt >= from && x.CreatedAt <= to)
+            .Where(x => (ip != null && x.ClientIp == ip && (clientPort == null || x.ClientPort == clientPort))
+                || (targetHost != null && x.TargetHost == targetHost && (targetPort == null || x.TargetPort == targetPort)));
+
+        return await q.OrderBy(x => x.Id).Take(200)
+            .Select(x => new ProxyLogRow(x.Id, x.CreatedAt, x.EntryId, x.EntryName, x.Source, x.Category,
+                x.Level, x.ClientIp, x.ClientPort, x.TargetHost, x.TargetPort, x.InboundTag, x.OutboundTag,
+                x.ConnectMs, x.TlsMs, x.TlsInfo, x.Message, x.Detail))
+            .ToListAsync(ct);
+    }
+
     public async Task<ProxyLogStatus> GetStatusAsync(CancellationToken ct)
     {
         var now = DateTime.UtcNow;
@@ -193,6 +218,17 @@ public class ProxyLogService(AppDbContext db) : IProxyLogService
             q = q.Where(x => x.Category == query.Category);
         if (!string.IsNullOrWhiteSpace(query.Level))
             q = q.Where(x => x.Level == query.Level);
+        if (!string.IsNullOrWhiteSpace(query.ClientIp))
+        {
+            var c = query.ClientIp.Trim();
+            q = q.Where(x => x.ClientIp != null && x.ClientIp.StartsWith(c));
+        }
+        if (query.OnlyFailed)
+            q = q.Where(x => x.Level == "error"
+                || x.Category == "tcp.rejected" || x.Category == "auth.failed" || x.Category == "dial.failed"
+                || x.Category == "dial.timeout" || x.Category == "dial.refused" || x.Category == "dns.failed"
+                || x.Category == "tls.failed" || x.Category == "conn.reset" || x.Category == "net.unreachable"
+                || x.Category == "conn.eof");
         if (!string.IsNullOrWhiteSpace(query.Keyword))
         {
             var k = query.Keyword.Trim();

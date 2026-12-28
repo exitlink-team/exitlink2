@@ -15,6 +15,7 @@
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
 @inject IDialogService Dialog
+@inject ExitLink.Web.Services.AiDiagnoseService Ai
 @implements IDisposable
 
 <PageTitle>代理日志 - ExitLink</PageTitle>
@@ -102,9 +103,13 @@
         <MudSelectItem T="int" Value="10080">最近 7 天</MudSelectItem>
         <MudSelectItem T="int" Value="0">全部（按保留期）</MudSelectItem>
     </MudSelect>
+    <MudTextField T="string" @bind-Value="_clientIp" @bind-Value:after="ReloadAsync" Immediate="true" Clearable="true"
+                  Placeholder="客户端 IP（可填前三位）" Variant="Variant.Outlined" Margin="Margin.Dense"
+                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Smartphone" Class="plog-filter-client" />
     <MudTextField T="string" @bind-Value="_keyword" @bind-Value:after="ReloadAsync" Immediate="true" Clearable="true"
                   Placeholder="搜 IP / 域名 / 消息 / 节点名" Variant="Variant.Outlined" Margin="Margin.Dense"
                   Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Class="plog-filter-key" />
+    <MudSwitch T="bool" Value="_onlyFailed" ValueChanged="OnOnlyFailedChanged" Color="Color.Error" Label="只看失败" Class="plog-filter-fail" />
     <MudButton Variant="Variant.Filled" Size="Size.Small" Color="Color.Primary" OnClick="ProbeNowAsync"
                StartIcon="@Icons.Material.Filled.WifiTethering" Disabled="_entryId is null" Class="plog-probe">
         立即探测
@@ -127,49 +132,126 @@
     </div>
 }
 
-<MudTable Items="_page?.Rows" Dense="true" Hover="true" Breakpoint="Breakpoint.None" Loading="_loading" Class="plog-table">
-    <HeaderContent>
-        <MudTh>时间</MudTh>
-        <MudTh>节点</MudTh>
-        <MudTh>事件</MudTh>
-        <MudTh>客户端</MudTh>
-        <MudTh>目标</MudTh>
-        <MudTh>耗时</MudTh>
-        <MudTh>结论</MudTh>
-        <MudTh></MudTh>
-    </HeaderContent>
-    <RowTemplate>
-        <MudTd DataLabel="时间" Class="plog-time">@context.CreatedAt.Add(PanelOffset).ToString("MM-dd HH:mm:ss")</MudTd>
-        <MudTd DataLabel="节点">
-            @if (context.EntryId is { } id)
-            {
-                <span class="plog-node">#@id</span>
-                <span class="plog-node-name">@context.EntryName</span>
-            }
-            else
-            {
-                <span class="mud-text-secondary">未归属</span>
-            }
-        </MudTd>
-        <MudTd DataLabel="事件">
-            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="@ChipColor(context.Level)">
-                @XrayLogParser.DescribeCategory(context.Category)
-            </MudChip>
-        </MudTd>
-        <MudTd DataLabel="客户端">@(context.ClientIp is null ? "-" : $"{context.ClientIp}:{context.ClientPort}")</MudTd>
-        <MudTd DataLabel="目标">@(context.TargetHost is null ? "-" : $"{context.TargetHost}:{context.TargetPort}")</MudTd>
-        <MudTd DataLabel="耗时" Class="plog-ms">@Ms(context)</MudTd>
-        <MudTd DataLabel="结论" Class="plog-msg">@context.Message</MudTd>
-        <MudTd>
-            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.OpenInNew" OnClick="() => ShowDetailAsync(context)" title="详情" />
-        </MudTd>
-    </RowTemplate>
-    <NoRecordsContent>
-        <MudText Typo="Typo.body2" Class="mud-text-secondary py-6">
-            这段时间没有日志。确认「运维设置」里代理日志采集是开的，并且 Xray 重启过（日志级别改动需要重启生效）。
-        </MudText>
-    </NoRecordsContent>
-    <PagerContent>
+@if (_page is not null)
+{
+    <div class="plog-table">
+        <table class="plog-grid">
+            <colgroup>
+                <col style="width:120px" /><col style="width:118px" /><col style="width:96px" />
+                <col style="width:196px" /><col style="width:200px" /><col style="width:168px" />
+                <col /><col style="width:30px" />
+            </colgroup>
+            <thead>
+                <tr>
+                    <th>时间</th><th>节点</th><th>事件</th><th>客户端</th><th>目标</th><th>耗时</th><th>结论</th><th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in _page.Rows)
+                {
+                    <tr class="plog-row @(_openId == row.Id ? "is-open" : "")" @onclick="() => ToggleRowAsync(row)">
+                        <td class="plog-time">@row.CreatedAt.Add(PanelOffset).ToString("MM-dd HH:mm:ss")</td>
+                        <td class="plog-node-cell">
+                            @if (row.EntryId is { } id)
+                            {
+                                <span class="plog-node">#@id</span><span class="plog-node-name">@row.EntryName</span>
+                            }
+                            else
+                            {
+                                <span class="mud-text-secondary">未归属</span>
+                            }
+                        </td>
+                        <td><MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="@ChipColor(row.Level)">@XrayLogParser.DescribeCategory(row.Category)</MudChip></td>
+                        <td class="plog-client">
+                            @if (row.ClientIp is null)
+                            {
+                                <span class="mud-text-secondary">-</span>
+                            }
+                            else
+                            {
+                                <div class="plog-client-ip">@row.ClientIp@if (row.ClientPort is { } p) {<span class="plog-port">:@p</span>}</div>
+                                <div class="plog-client-geo">@GeoText(row.ClientIp) · @Proto(row)</div>
+                            }
+                        </td>
+                        <td>@(row.TargetHost is null ? "-" : $"{row.TargetHost}:{row.TargetPort}")</td>
+                        <td class="plog-ms">@Ms(row)</td>
+                        <td class="plog-concl" title="@row.Message">@row.Message</td>
+                        <td class="plog-chev">@(_openId == row.Id ? "▾" : "▸")</td>
+                    </tr>
+                    @if (_openId == row.Id)
+                    {
+                        <tr class="plog-detail-row">
+                            <td colspan="8">
+                                @if (_relatedLoading)
+                                {
+                                    <MudText Typo="Typo.body2" Class="mud-text-secondary">正在拉这条连接周边的事件…</MudText>
+                                }
+                                else
+                                {
+                                    <div class="plog-det">
+                                        <div class="plog-det-head">
+                                            <b>连接详情</b>
+                                            <span>@DetailHeadline(row)</span>
+                                        </div>
+                                        <div class="plog-stages">
+                                            @foreach (var stage in StageCards(row))
+                                            {
+                                                <div class="plog-stage">
+                                                    <div class="plog-stage-title">@stage.Title</div>
+                                                    <div class="plog-stage-role">@stage.Role</div>
+                                                    @if (stage.Rows.Count == 0 && stage.Fallback is not null)
+                                                    {
+                                                        <div class="plog-ev">
+                                                            <span class="plog-ev-t">@row.CreatedAt.Add(PanelOffset).ToString("HH:mm:ss.fff")</span>
+                                                            <span class="plog-ev-m">@stage.Fallback</span>
+                                                            @if (!string.IsNullOrWhiteSpace(stage.FallbackDetail))
+                                                            {
+                                                                <div class="plog-ev-d">@stage.FallbackDetail</div>
+                                                            }
+                                                        </div>
+                                                    }
+                                                    else if (stage.Rows.Count == 0)
+                                                    {
+                                                        <div class="plog-stage-empty">这段没有可观测事件</div>
+                                                    }
+                                                    else
+                                                    {
+                                                        @foreach (var ev in stage.Rows.Take(6))
+                                                        {
+                                                            <div class="plog-ev">
+                                                                <span class="plog-ev-t">@ev.CreatedAt.Add(PanelOffset).ToString("HH:mm:ss.fff")</span>
+                                                                <span class="plog-ev-m">@ev.Message</span>
+                                                                @if (!string.IsNullOrWhiteSpace(ev.Detail))
+                                                                {
+                                                                    <div class="plog-ev-d">@ev.Detail</div>
+                                                                }
+                                                            </div>
+                                                        }
+                                                    }
+                                                    @if (stage.Note is not null)
+                                                    {
+                                                        <div class="plog-stage-note">@stage.Note</div>
+                                                    }
+                                                </div>
+                                            }
+                                        </div>
+                                        <div class="plog-det-foot">
+                                            关联口径：同一客户端端口，或同一目标 ±60 秒。加密隧道（VLESS / REALITY）只能看到元数据与字节数，看不到包体。
+                                        </div>
+                                    </div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+        @if ((_page?.Rows.Count ?? 0) == 0)
+        {
+            <MudText Typo="Typo.body2" Class="mud-text-secondary py-6">
+                这段时间没有日志。确认「运维设置」里代理日志采集是开的，并且 Xray 重启过（日志级别改动需要重启生效）。
+            </MudText>
+        }
         <div class="plog-pager">
             <span class="mud-text-secondary">共 @(_page?.Total ?? 0) 条</span>
             <MudPagination Count="_pageCount" Selected="_pageNo" SelectedChanged="OnPageChanged" Size="Size.Small" Color="Color.Primary" />
@@ -179,8 +261,8 @@
                 <MudSelectItem T="int" Value="200">200 条/页</MudSelectItem>
             </MudSelect>
         </div>
-    </PagerContent>
-</MudTable>
+    </div>
+}
 
 <MudExpansionPanels Class="mt-4 plog-help" Elevation="0">
     <MudExpansionPanel Text="日志怎么来的？排查时怎么用？">
@@ -203,6 +285,52 @@
         </MudText>
     </MudExpansionPanel>
 </MudExpansionPanels>
+
+@if (!_aiOpen)
+{
+    <MudFab Color="Color.Primary" Size="Size.Large" Class="plog-ai-fab" OnClick="OpenAiAsync"
+            StartIcon="@Icons.Material.Filled.AutoAwesome" title="AI 诊断" />
+}
+else
+{
+    <div class="plog-ai">
+        <div class="plog-ai-head">
+            <MudIcon Icon="@Icons.Material.Filled.AutoAwesome" Size="Size.Small" />
+            <b>AI 诊断</b>
+            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Close" OnClick="() => _aiOpen = false" Class="plog-ai-close" />
+        </div>
+        <div class="plog-ai-ctx">
+            <span class="plog-ai-tag">@(_entryId is { } id ? $"#{id}" : "全部节点")</span>
+            <span class="plog-ai-tag">@(_rangeMinutes <= 0 ? "保留期内" : $"最近 {_rangeMinutes} 分钟")</span>
+            <span class="plog-ai-tag">带 @((_related.Count > 0 ? _related.Count : _page?.Rows.Count ?? 0)) 条事件</span>
+        </div>
+        <div class="plog-ai-body">
+            @if (_aiBusy)
+            {
+                <div class="plog-ai-loading"><MudProgressCircular Size="Size.Small" Indeterminate="true" /> 正在分析……</div>
+            }
+            else if (_aiError is not null)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">@_aiError</MudAlert>
+            }
+            else if (_aiText is not null)
+            {
+                <div class="plog-ai-text">@_aiText</div>
+            }
+            else
+            {
+                <MudText Typo="Typo.body2" Class="mud-text-secondary">点一行展开连接后，让它分析这条线路这段日志；也可以在下面点名，例如「只看 ID3 在 16:20–16:25」。</MudText>
+            }
+        </div>
+        <div class="plog-ai-foot">
+            <MudTextField T="string" @bind-Value="_aiQuestion" Placeholder="问它点什么（可留空直接分析）" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" Class="plog-ai-input" OnKeyDown="OnAiKeyDown" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_aiBusy" OnClick="AskAiAsync">发送</MudButton>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="CopyDigestAsync">复制诊断包</MudButton>
+        </div>
+    </div>
+}
+
 
 @code {
     private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
@@ -233,6 +361,16 @@
     private string? _level;
     private int _rangeMinutes = 60;
     private string? _keyword;
+    private string? _clientIp;
+    private bool _onlyFailed;
+    private long? _openId;
+    private bool _relatedLoading;
+    private IReadOnlyList<ProxyLogRow> _related = [];
+    private bool _aiOpen;
+    private bool _aiBusy;
+    private string? _aiText;
+    private string? _aiError;
+    private string _aiQuestion = string.Empty;
     private int _pageNo = 1;
     private int _pageSize = 50;
     private bool _auto;
@@ -339,7 +477,8 @@
     private async Task LoadAsync()
     {
         _loading = true;
-        var query = new ProxyLogQuery(BuildFrom(), DateTime.UtcNow, _entryId, _category, _level, _keyword, _pageNo, _pageSize);
+        var query = new ProxyLogQuery(BuildFrom(), DateTime.UtcNow, _entryId, _category, _level, _keyword, _pageNo, _pageSize,
+            _clientIp, _onlyFailed);
         _page = await Logs.QueryAsync(query, CancellationToken.None);
         _status = await Logs.GetStatusAsync(CancellationToken.None);
         RefreshFileStatus();
@@ -403,6 +542,178 @@
     private static string Ms(ProxyLogRow row) => row.ConnectMs is null && row.TlsMs is null
         ? "-" : $"TCP {row.ConnectMs?.ToString() ?? "-"} / TLS {row.TlsMs?.ToString() ?? "-"} ms";
 
+    private async Task OnOnlyFailedChanged(bool value)
+    {
+        _onlyFailed = value;
+        await ReloadAsync();
+    }
+
+    /// <summary>点一行展开「连接详情」：同端口或同目标 ±60 秒的事件按四段排好。</summary>
+    private async Task ToggleRowAsync(ProxyLogRow row)
+    {
+        if (_openId == row.Id)
+        {
+            _openId = null;
+            _related = [];
+            return;
+        }
+
+        _openId = row.Id;
+        _relatedLoading = true;
+        _related = [];
+        StateHasChanged();
+        try
+        {
+            _related = await Logs.GetRelatedAsync(row.ClientIp, row.ClientPort, row.TargetHost, row.TargetPort,
+                row.CreatedAt, 60, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"拉取连接详情失败：{ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _relatedLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private static string Proto(ProxyLogRow row)
+        => row.Message.Contains("（UDP", StringComparison.Ordinal) || row.Category.StartsWith("probe", StringComparison.Ordinal)
+            ? "TCP" : row.Message.Contains("UDP", StringComparison.Ordinal) ? "UDP" : "TCP";
+
+    /// <summary>客户端归属：离线库只到国家/地区级；本机回环标成面板自测。</summary>
+    private static string ClientType(ProxyLogRow row)
+    {
+        if (row.ClientIp is null) return "未知";
+        if (row.ClientIp is "127.0.0.1" or "::1") return "面板自测";
+        return row.EntryId is null ? "未归属入站" : "客户端";
+    }
+
+    private static string GeoText(string? ip)
+    {
+        if (ip is null) return string.Empty;
+        if (ip is "127.0.0.1" or "::1") return "本机";
+        var code = ExitLink.Application.IpPool.IpCountryLookup.Find(ip);
+        return string.IsNullOrEmpty(code) ? "归属未知" : ExitLink.Web.Components.Shared.CountryCatalog.Text(code);
+    }
+
+    private string DetailHeadline(ProxyLogRow row)
+    {
+        var client = row.ClientIp is null ? "?" : $"{row.ClientIp}:{row.ClientPort}";
+        var target = row.TargetHost is null ? "?" : $"{row.TargetHost}:{row.TargetPort}";
+        return $" · {ClientType(row)} {client} → {target} · 共 {_related.Count} 条相关事件";
+    }
+
+    private sealed record StageCard(string Title, string Role, IReadOnlyList<ProxyLogRow> Rows, string? Note, string? Fallback = null, string? FallbackDetail = null);
+
+    /// <summary>把相关事件分到四段：① 客户端→服务器 ② 服务器→客户端 ③ 服务器→入口 ④ 入口→服务器。</summary>
+    private IReadOnlyList<StageCard> StageCards(ProxyLogRow row)
+    {
+        var rows = _related;
+        var s1 = rows.Where(x => x.Category == "tcp.accepted").ToList();
+        var s3 = rows.Where(x => x.Category is "route.detour" or "dial.ok").ToList();
+        var failures = rows.Where(x => x.Level is "error" or "warn"
+            && x.Category is not ("tcp.accepted" or "route.detour" or "dial.ok")).ToList();
+        var s4 = failures.Where(x => !x.Message.Contains("入站", StringComparison.Ordinal)
+            && !x.Message.Contains("证书", StringComparison.Ordinal)).ToList();
+        var s2 = failures.Where(x => x.Message.Contains("入站", StringComparison.Ordinal)).ToList();
+        var probes = rows.Where(x => x.Category.StartsWith("probe", StringComparison.Ordinal)).ToList();
+        if (s2.Count == 0) s2 = probes;
+
+        var client = row.ClientIp is null ? null : $"{row.ClientIp}:{row.ClientPort}";
+        var target = row.TargetHost is null ? null : $"{row.TargetHost}:{row.TargetPort}";
+        var inTag = row.InboundTag ?? "未记录 tag";
+        var outTag = row.OutboundTag ?? "未记录 tag";
+
+        return
+        [
+            new StageCard("① 客户端 → 服务器", $"入站 {inTag}", s1,
+                s1.Count == 0 ? null : "只有建连这一条：明文请求行需要 HTTP 入站才看得到",
+                s1.Count > 0 ? null : client is null ? null : $"{client} → 本机（{inTag}）已建连，access 行没被采集到",
+                s1.Count > 0 ? null : row.Detail),
+            new StageCard("② 服务器 → 客户端", "回程", s2,
+                "加密隧道，只能看到结果状态；探测行代表面板自测"),
+            new StageCard("③ 服务器 → 入口节点", $"出站 {outTag}", s3,
+                s3.Count == 0 ? "把日志级别切到 debug 才能看到每次拨号的本地/远端 endpoint" : null,
+                s3.Count > 0 || target is null ? null : $"本机 → {target}（{outTag}）",
+                s3.Count > 0 ? null : "这条连接的出站拨号日志缺失，可能是拨号瞬间失败或日志级别为 info"),
+            new StageCard("④ 入口节点 → 服务器", "回程", s4,
+                "失败会在这里出现：reset / timeout / TLS / EOF")
+        ];
+    }
+
+    private async Task OpenAiAsync()
+    {
+        _aiOpen = true;
+        if (_aiText is null && _aiError is null) await AnalyzeAsync(null);
+    }
+
+    private void BuildDiagnostics(out string prompt, out string digest)
+    {
+        var rows = _related.Count > 0 ? _related : (_page?.Rows ?? []);
+        var name = _entryId is { } id ? $"#{id}" : "全部节点";
+        var window = _rangeMinutes <= 0 ? "保留期内" : $"最近 {_rangeMinutes} 分钟";
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"线路：{name}；时间窗：{window}（北京时间 UTC+8）；筛选：事件={_category ?? "全部"}、级别={_level ?? "全部"}、关键字={_keyword ?? "无"}、客户端={_clientIp ?? "全部"}");
+        sb.AppendLine("字段：时间,节点,事件,级别,客户端,目标,耗时ms,结论");
+        foreach (var r in rows.Take(120))
+        {
+            sb.AppendLine($"{r.CreatedAt.Add(PanelOffset):MM-dd HH:mm:ss},{r.EntryId?.ToString() ?? "-"},{XrayLogParser.DescribeCategory(r.Category)},{r.Level}," +
+                $"{(r.ClientIp is null ? "-" : $"{r.ClientIp}:{r.ClientPort}")},{(r.TargetHost is null ? "-" : $"{r.TargetHost}:{r.TargetPort}")},{(r.ConnectMs?.ToString() ?? "-")},{r.Message}");
+        }
+        digest = sb.ToString();
+        prompt = (string.IsNullOrWhiteSpace(_aiQuestion)
+                ? $"请分析 {name} 在{window}的代理日志，判断断连/报错发生在哪一段。"
+                : _aiQuestion) + "\n\n日志摘要：\n" + digest;
+    }
+
+    private async Task AnalyzeAsync(string? question)
+    {
+        if (_aiBusy) return;
+        _aiBusy = true;
+        _aiError = null;
+        _aiText = null;
+        StateHasChanged();
+        BuildDiagnostics(out var prompt, out _);
+        try
+        {
+            var (text, error) = await Ai.DiagnoseAsync(prompt, CancellationToken.None);
+            _aiText = text;
+            _aiError = error;
+        }
+        finally
+        {
+            _aiBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task OnAiKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await AskAiAsync();
+    }
+
+    private async Task AskAiAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_aiQuestion)) return;
+        await AnalyzeAsync(_aiQuestion);
+    }
+
+    private async Task CopyDigestAsync()
+    {
+        BuildDiagnostics(out _, out var digest);
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", digest);
+            Snackbar.Add($"诊断包已复制（{digest.Length} 字符），可以直接贴给任意 AI", Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add("浏览器不允许写剪贴板，请手动选中文本复制", Severity.Warning);
+        }
+    }
+
     private async Task ShowDetailAsync(ProxyLogRow row)
     {
         var parameters = new DialogParameters { ["Row"] = row };
@@ -432,7 +743,8 @@
         var all = new List<ProxyLogRow>();
         for (var p = 1; p <= 4; p++)
         {
-            var page = await Logs.QueryAsync(new ProxyLogQuery(BuildFrom(), DateTime.UtcNow, _entryId, _category, _level, _keyword, p, 500), CancellationToken.None);
+            var page = await Logs.QueryAsync(new ProxyLogQuery(BuildFrom(), DateTime.UtcNow, _entryId, _category, _level, _keyword, p, 500,
+                _clientIp, _onlyFailed), CancellationToken.None);
             all.AddRange(page.Rows);
             if (page.Rows.Count < 500) break;
         }

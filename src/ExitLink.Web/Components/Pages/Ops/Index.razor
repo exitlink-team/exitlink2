@@ -172,6 +172,25 @@
                     </MudItem>
                 </MudGrid>
             </MudExpansionPanel>
+            <MudExpansionPanel Text="AI 诊断（日志页右下角浮窗）" Icon="@Icons.Material.Filled.AutoAwesome" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    填一个 OpenAI 兼容接口就能在「代理日志」页右下角让 AI 分析某条线路某段时间的包。留空则浮窗只提供「复制诊断包」，不联网。
+                </MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_aiBaseUrl" @bind-Value:after="SaveGatewayQuietAsync" Label="接口地址（Base URL）" Variant="Variant.Outlined"
+                                      HelperText="例：https://api.deepseek.com/v1 ；会自动拼 /chat/completions" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_aiModel" @bind-Value:after="SaveGatewayQuietAsync" Label="模型名" Variant="Variant.Outlined"
+                                      HelperText="例：deepseek-chat / qwen-plus / gpt-4o-mini" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_aiApiKey" @bind-Value:after="SaveGatewayQuietAsync" Label="API Key" Variant="Variant.Outlined"
+                                      InputType="InputType.Password" HelperText="只存在本机数据库，请求由面板服务端发出" />
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
         </MudExpansionPanels>
 
         <MudPaper Elevation="0" Class="ops-save-bar">
@@ -535,6 +554,9 @@
     private string? _certDomain;
     private string? _cfToken;
     private bool _patrolEnabled = true;
+    private string? _aiBaseUrl;
+    private string? _aiModel;
+    private string? _aiApiKey;
     private int _alertDays = 3;
     private int _alertQuotaPct = 80;
     private int _graceDays;
@@ -582,6 +604,9 @@
         _certDomain = gateway.ProxyCertDomain;
         _cfToken = gateway.CloudflareToken;
         _patrolEnabled = gateway.PatrolEnabled;
+        _aiBaseUrl = gateway.AiBaseUrl;
+        _aiModel = gateway.AiModel;
+        _aiApiKey = gateway.AiApiKey;
         _alertDays = gateway.AlertExpiryDays;
         _alertQuotaPct = gateway.AlertQuotaPercent;
         _graceDays = gateway.ExpireGraceDays;
@@ -625,7 +650,8 @@
         string.IsNullOrWhiteSpace(_certDomain) ? null : _certDomain,
         string.IsNullOrWhiteSpace(_cfToken) ? null : _cfToken, _lanOnly,
         _alertDays, _alertQuotaPct, _graceDays,
-        _proxyLogEnabled, _proxyLogDays, _proxyLogLevel, _proxyProbeMinutes, _patrolEnabled);
+        _proxyLogEnabled, _proxyLogDays, _proxyLogLevel, _proxyProbeMinutes, _patrolEnabled,
+        _aiBaseUrl, _aiModel, _aiApiKey);
 
     private async Task SaveGatewayAsync()
     {

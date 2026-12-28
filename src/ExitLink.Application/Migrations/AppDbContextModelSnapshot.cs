@@ -94,6 +94,15 @@ namespace ExitLink.Application.Migrations
                     b.Property<string>("AdminIpAllowList")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("AiApiKey")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AiBaseUrl")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AiModel")
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("AlertExpiryDays")
                         .HasColumnType("INTEGER");
 

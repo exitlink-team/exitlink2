@@ -137,6 +137,34 @@ public sealed class ProxyLogTests
     // 下面三条是 Xray 26.6.27 真实输出的日志行（本机跑 socks 入站抓的），用来锁格式：
     // 1) 客户端地址带 tcp: 前缀；2) 入/出站用 -> 分隔；3) 失败行也是 [Info] 级别，必须靠内容分类。
     [Fact]
+    public void AccessLine_UdpWithPrefixAndTrailingJunk_StillFillsClient()
+    {
+        var parsed = XrayLogParser.ParseAccess(
+            "2026/12/28 16:23:23.005 from udp:223.245.20.26:61728 accepted udp:stun.l.google.com:19302 [inbound-vless >> out_3_vless] session=7ff1 ttl=30");
+
+        Assert.NotNull(parsed);
+        Assert.Equal("tcp.accepted", parsed!.Category);
+        Assert.Equal("223.245.20.26", parsed.ClientIp);
+        Assert.Equal(61728, parsed.ClientPort);
+        Assert.Equal("stun.l.google.com", parsed.TargetHost);
+        Assert.Equal(19302, parsed.TargetPort);
+        Assert.Equal(3, parsed.EntryId);
+        Assert.Contains("UDP", parsed.Message);
+    }
+
+    [Fact]
+    public void ErrorLine_ConnectionOpened_ParsedAsOutboundOk()
+    {
+        var parsed = XrayLogParser.ParseError(
+            "2026/12/28 16:23:23.020 [Info] [282513614] proxy/freedom: connection opened to tcp:38.147.185.59:443, local endpoint 10.0.0.5:44120, remote endpoint 38.147.185.59:443");
+
+        Assert.NotNull(parsed);
+        Assert.Equal("dial.ok", parsed!.Category);
+        Assert.Equal("38.147.185.59", parsed.TargetHost);
+        Assert.Equal(443, parsed.TargetPort);
+    }
+
+    [Fact]
     public void RealXrayLine_Accepted_UsesArrowSeparatorAndTcpPrefix()
     {
         var parsed = XrayLogParser.ParseAccess(

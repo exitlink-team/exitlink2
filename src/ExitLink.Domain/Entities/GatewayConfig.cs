@@ -96,6 +96,15 @@ public class GatewayConfig
     /// <summary>到期后宽限多少天才自动删除节点。0 表示只停用、永不自动删。</summary>
     public int ExpireGraceDays { get; set; }
 
+    /// <summary>AI 诊断用的 OpenAI 兼容接口地址，例：https://api.deepseek.com/v1 。留空=不启用。</summary>
+    public string? AiBaseUrl { get; set; }
+
+    /// <summary>AI 模型名，例：deepseek-chat / qwen-plus。</summary>
+    public string? AiModel { get; set; }
+
+    /// <summary>AI 接口的 API Key（只存本机库）。</summary>
+    public string? AiApiKey { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
