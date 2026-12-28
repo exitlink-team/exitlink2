@@ -23,98 +23,155 @@
 
 <MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-4">
     <MudTabPanel Text="巡检与告警" Icon="@Icons.Material.Filled.MonitorHeart">
-        <MudText Typo="Typo.body2" Class="mb-3">
-            巡检器每 @Interval 秒直连一次节点的上游 SOCKS5 落地，「端口通 + 账号密码对」才算健康。
-            连续失败 @Threshold 次：开了「自动摘除」的节点自动下线，没开的只发告警、状态不动。
+        <MudText Typo="Typo.body2" Class="mud-text-secondary mb-3">
+            这一页的设置分 6 组，点标题展开/收起。改完统一点最下面的「保存运维设置」。
         </MudText>
-        <MudGrid>
-            <MudItem xs="12" md="6">
-                <MudTextField @bind-Value="_webhook" Label="告警 webhook 地址" Variant="Variant.Outlined"
-                              HelperText="POST JSON；企业微信 / 飞书机器人、自建网关都可以。留空=不推送" />
-            </MudItem>
-            <MudItem xs="12" md="6">
-                <MudTextField @bind-Value="_tgToken" Label="Telegram Bot Token" Variant="Variant.Outlined"
-                              HelperText="找 BotFather 建机器人拿 token；和下面的 Chat ID 都填了才推" />
-            </MudItem>
-            <MudItem xs="12" md="6">
-                <MudTextField @bind-Value="_tgChatId" Label="Telegram Chat ID" Variant="Variant.Outlined"
-                              HelperText="个人 id 是正数，群是负数（-100…）；先把机器人拉进群再发一条消息" />
-            </MudItem>
-            <MudItem xs="12" md="6">
-                <MudTextField @bind-Value="_certDomain" Label="HTTPS 入站证书域名" Variant="Variant.Outlined"
-                              HelperText="A 记录指向本机、Cloudflare 里改成「仅 DNS」，再配下面的 Token，就能签正式证书（DNS-01，不用开 80 端口）" />
-            </MudItem>
-            <MudItem xs="12" md="6">
-                <MudTextField @bind-Value="_cfToken" Label="Cloudflare API Token" Variant="Variant.Outlined"
-                              HelperText="权限只要 Zone → DNS → Edit；填了就每 6 小时自动续期" />
-            </MudItem>
-            <MudItem xs="12" md="6">
-                <MudTextField @bind-Value="_allowList" Label="面板 IP 白名单" Variant="Variant.Outlined" Lines="3"
-                              HelperText="逗号分隔，支持 1.2.3.4 和 10.0.0.0/8。留空=不限制（填错会把自己锁在门外，请先测一条）" />
-            </MudItem>
-            <MudItem xs="12" md="6">
-                <MudTextField @bind-Value="_publicHost" Label="对外访问地址（生成链接/订阅用）" Variant="Variant.Outlined"
-                              HelperText="留空自动取本机公网 IP；域名也可以填" />
-            </MudItem>
-            <MudItem xs="12" md="6">
-                <MudSwitch @bind-Value="_lanOnly" Color="Color.Warning" Label="面板只对内网开放" />
-                <MudText Typo="Typo.caption" Class="mud-text-secondary">
-                    开启后只有回环 / 10.x / 172.16-31.x / 192.168.x 来源（或白名单 IP）能打开管理页；订阅 /sub 与自测 /check 照旧公开。远程管理请走 VPN 或 SSH 隧道（ssh -L 5080:127.0.0.1:5080）。
+
+        <MudExpansionPanels MultiExpansion="true" Elevation="0" Class="ops-setting-groups">
+            <MudExpansionPanel Text="告警通道" Icon="@Icons.Material.Filled.NotificationsActive" Expanded="true" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    节点挂了、快到期、快超额都从这里推出去。webhook 和 Telegram 至少填一个，也可以都填。
                 </MudText>
-            </MudItem>
-            <MudItem xs="12" md="6">
-                <MudSwitch @bind-Value="_singlePort" Color="Color.Warning" Label="单端口多协议（实验）" />
-                <MudText Typo="Typo.caption" Class="mud-text-secondary">
-                    开启后 VLESS 走 TLS 443，非 VLESS 流量 fallback 到本机 HTTP 代理端口。会改动 Xray 启动配置，改完重启面板生效，建议先在测试机验证。
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_webhook" Label="告警 webhook 地址" Variant="Variant.Outlined"
+                                      HelperText="POST JSON；企业微信 / 飞书机器人、自建网关都可以。留空=不推送" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_tgToken" Label="Telegram Bot Token" Variant="Variant.Outlined"
+                                      HelperText="找 BotFather 建机器人拿 token；和 Chat ID 都填了才推" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_tgChatId" Label="Telegram Chat ID" Variant="Variant.Outlined"
+                                      HelperText="个人 id 是正数，群是负数（-100…）；先把机器人拉进群再发一条" />
+                    </MudItem>
+                    <MudItem xs="12">
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="SendTestAlertAsync"
+                                   StartIcon="@Icons.Material.Filled.Send">发一条测试告警</MudButton>
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+
+            <MudExpansionPanel Text="巡检与自动处置" Icon="@Icons.Material.Filled.MonitorHeart" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    巡检器每 @Interval 秒直连一次节点的上游 SOCKS5 落地，「端口通 + 账号密码对」才算健康；
+                    连续失败 @Threshold 次，开了「自动摘除」的节点自动下线，没开的只发告警、状态不动。
                 </MudText>
-            </MudItem>
-            <MudItem xs="12" md="4">
-                <MudNumericField @bind-Value="_alertDays" T="int" Label="到期前多少天提醒" Variant="Variant.Outlined"
-                                 Min="0" Max="60" HelperText="0=不提醒；提醒走下面的 webhook / Telegram，不改节点状态" />
-            </MudItem>
-            <MudItem xs="12" md="4">
-                <MudNumericField @bind-Value="_alertQuotaPct" T="int" Label="用量到多少百分比提醒" Variant="Variant.Outlined"
-                                 Min="0" Max="100" HelperText="0=不提醒；到 95% 以上会升级成警告级别" />
-            </MudItem>
-            <MudItem xs="12" md="4">
-                <MudNumericField @bind-Value="_graceDays" T="int" Label="到期后宽限几天自动删除" Variant="Variant.Outlined"
-                                 Min="0" Max="365" HelperText="0=只停用永不删除；填 3 就是到期停用 3 天后连节点一起删" />
-            </MudItem>
-            <MudItem xs="12" md="3">
-                <MudSwitch @bind-Value="_proxyLogEnabled" Color="Color.Primary" Label="开启代理日志采集" />
-                <MudText Typo="Typo.caption" Class="mud-text-secondary">
-                    采集 Xray 接入/错误日志并定时探测每个节点，入口在左侧「代理日志」。
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="4">
+                        <MudNumericField @bind-Value="_alertDays" T="int" Label="到期前多少天提醒" Variant="Variant.Outlined"
+                                         Min="0" Max="60" HelperText="0=不提醒；只发提醒，不改节点状态" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudNumericField @bind-Value="_alertQuotaPct" T="int" Label="用量到多少百分比提醒" Variant="Variant.Outlined"
+                                         Min="0" Max="100" HelperText="0=不提醒；到 95% 以上会升级成警告级别" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudNumericField @bind-Value="_graceDays" T="int" Label="到期后宽限几天自动删除" Variant="Variant.Outlined"
+                                         Min="0" Max="365" HelperText="0=只停用永不删除；填 3 就是到期停用 3 天后连节点一起删" />
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+
+            <MudExpansionPanel Text="HTTPS 入站证书" Icon="@Icons.Material.Filled.Lock" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    HTTPS 入站要正式证书才不被客户端报警。用 Cloudflare DNS-01 签，不需要开放 80 端口。
                 </MudText>
-            </MudItem>
-            <MudItem xs="12" md="3">
-                <MudNumericField @bind-Value="_proxyLogDays" T="int" Label="日志保留天数" Variant="Variant.Outlined"
-                                 Min="1" Max="30" HelperText="默认 7 天，过期自动删除" />
-            </MudItem>
-            <MudItem xs="12" md="3">
-                <MudSelect @bind-Value="_proxyLogLevel" T="string" Label="Xray 日志级别" Variant="Variant.Outlined"
-                           HelperText="info 记接入/拒绝；debug 更细但量大，改完需重启 Xray">
-                    <MudSelectItem T="string" Value="@("info")">info（推荐）</MudSelectItem>
-                    <MudSelectItem T="string" Value="@("debug")">debug（排查期临时开）</MudSelectItem>
-                </MudSelect>
-            </MudItem>
-            <MudItem xs="12" md="3">
-                <MudNumericField @bind-Value="_proxyProbeMinutes" T="int" Label="主动探测间隔（分钟）" Variant="Variant.Outlined"
-                                 Min="0" Max="240" HelperText="0=不探测；每轮对启用节点做 TCP / TLS 握手计时" />
-            </MudItem>
-        </MudGrid>
-        <div class="d-flex flex-wrap gap-2 mt-2">
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveGatewayAsync">保存运维设置</MudButton>
-            <MudButton Variant="Variant.Outlined" OnClick="SendTestAlertAsync">发送测试告警</MudButton>
-            <MudButton Variant="Variant.Outlined" OnClick="RenewCertificateAsync">立即签发 / 续期证书</MudButton>
-            <MudButton Variant="Variant.Outlined" Href="/ops/proxy-logs" StartIcon="@Icons.Material.Filled.ReceiptLong">打开代理日志</MudButton>
-            <MudButton Variant="Variant.Outlined" Href="/ops/tc-node.sh" StartIcon="@Icons.Material.Filled.Speed">
-                下载每节点限速脚本
-            </MudButton>
-        </div>
-        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">
-            限速脚本要在宿主机 root 执行（容器里没有 NET_ADMIN）：<code>sudo bash exitlink-node-bandwidth.sh</code>。
-            只整形上传方向；要整机下行额度用 scripts/tc-bandwidth.sh。节点改了限速值要重新下载脚本再跑一次。
-        </MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="6">
+                        <MudTextField @bind-Value="_certDomain" Label="HTTPS 入站证书域名" Variant="Variant.Outlined"
+                                      HelperText="A 记录指向本机、Cloudflare 里改成「仅 DNS」，再配下面的 Token" />
+                    </MudItem>
+                    <MudItem xs="12" md="6">
+                        <MudTextField @bind-Value="_cfToken" Label="Cloudflare API Token" Variant="Variant.Outlined"
+                                      HelperText="权限只要 Zone → DNS → Edit；填了就每 6 小时自动续期" />
+                    </MudItem>
+                    <MudItem xs="12">
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="RenewCertificateAsync"
+                                   StartIcon="@Icons.Material.Filled.VerifiedUser">立即签发 / 续期证书</MudButton>
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+
+            <MudExpansionPanel Text="面板安全与对外地址" Icon="@Icons.Material.Filled.Shield" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    决定「谁能打开面板」和「链接里写哪个地址」。白名单填错会把自己锁在门外，改完先在别的窗口验证一次。
+                </MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="6">
+                        <MudSwitch @bind-Value="_lanOnly" Color="Color.Warning" Label="面板只对内网开放" />
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                            开启后只有回环 / 10.x / 172.16-31.x / 192.168.x 来源（或白名单 IP）能打开管理页；订阅 /sub 与自测 /check 照旧公开。远程管理请走 VPN 或 SSH 隧道（ssh -L 5080:127.0.0.1:5080）。
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="12" md="6">
+                        <MudTextField @bind-Value="_publicHost" Label="对外访问地址（生成链接/订阅用）" Variant="Variant.Outlined"
+                                      HelperText="留空自动取本机公网 IP；域名也可以填" />
+                    </MudItem>
+                    <MudItem xs="12">
+                        <MudTextField @bind-Value="_allowList" Label="面板 IP 白名单" Variant="Variant.Outlined" Lines="3"
+                                      HelperText="逗号分隔，支持 1.2.3.4 和 10.0.0.0/8。留空=不限制" />
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+
+            <MudExpansionPanel Text="代理日志" Icon="@Icons.Material.Filled.ReceiptLong" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    采集 Xray 接入/错误日志，并对每个启用节点做 TCP / TLS 握手探测，用于排查「问题出在哪一段」。
+                </MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="3">
+                        <MudSwitch @bind-Value="_proxyLogEnabled" Color="Color.Primary" Label="开启采集" />
+                    </MudItem>
+                    <MudItem xs="12" md="3">
+                        <MudNumericField @bind-Value="_proxyLogDays" T="int" Label="日志保留天数" Variant="Variant.Outlined"
+                                         Min="1" Max="30" HelperText="默认 7 天，过期自动删除" />
+                    </MudItem>
+                    <MudItem xs="12" md="3">
+                        <MudSelect @bind-Value="_proxyLogLevel" T="string" Label="Xray 日志级别" Variant="Variant.Outlined"
+                                   HelperText="debug 更细但量大，改完需重启 Xray">
+                            <MudSelectItem T="string" Value="@("info")">info（推荐）</MudSelectItem>
+                            <MudSelectItem T="string" Value="@("debug")">debug（排查期临时开）</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" md="3">
+                        <MudNumericField @bind-Value="_proxyProbeMinutes" T="int" Label="主动探测间隔（分钟）" Variant="Variant.Outlined"
+                                         Min="0" Max="240" HelperText="0=不探测；每轮做 TCP / TLS 握手计时" />
+                    </MudItem>
+                    <MudItem xs="12">
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="/ops/proxy-logs"
+                                   StartIcon="@Icons.Material.Filled.OpenInNew">打开代理日志</MudButton>
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+
+            <MudExpansionPanel Text="入站协议与节点限速" Icon="@Icons.Material.Filled.Speed" Class="ops-setting-group">
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="6">
+                        <MudSwitch @bind-Value="_singlePort" Color="Color.Warning" Label="单端口多协议（实验）" />
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                            开启后 VLESS 走 TLS 443，非 VLESS 流量 fallback 到本机 HTTP 代理端口。会改动 Xray 启动配置，改完重启面板生效，建议先在测试机验证。
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="12" md="6">
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="/ops/tc-node.sh"
+                                   StartIcon="@Icons.Material.Filled.Download">下载每节点限速脚本</MudButton>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">
+                            在宿主机 root 执行（容器里没有 NET_ADMIN）：<code>sudo bash exitlink-node-bandwidth.sh</code>。
+                            只整形上传方向；要整机下行额度用 scripts/tc-bandwidth.sh。节点改了限速值要重新下载脚本再跑一次。
+                        </MudText>
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+        </MudExpansionPanels>
+
+        <MudPaper Elevation="0" Class="ops-save-bar">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveGatewayAsync"
+                       StartIcon="@Icons.Material.Filled.Save">保存运维设置</MudButton>
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                上面 6 组一起保存；日志级别改动要重启 Xray 才生效。
+            </MudText>
+        </MudPaper>
     </MudTabPanel>
 
     <MudTabPanel Text="节点运维" Icon="@Icons.Material.Filled.Tune">
