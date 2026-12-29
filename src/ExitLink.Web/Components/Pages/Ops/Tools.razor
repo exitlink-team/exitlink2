@@ -7,6 +7,7 @@
 @inject IDialogService Dialogs
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
+@inject NavigationManager Nav
 
 <PageTitle>工具箱 - ExitLink</PageTitle>
 
@@ -115,43 +116,86 @@
                 </div>
 
                 <div class="api-create">
-                    <MudTextField @bind-Value="_newTokenName" Label="令牌名字（例：计费脚本）" Variant="Variant.Outlined"
-                                  Immediate="true" />
+                    <div class="api-field api-field-name">
+                        <MudTextField @bind-Value="_newTokenName" Label="令牌名字（例：计费脚本）" Variant="Variant.Outlined"
+                                      Margin="Margin.Dense" Immediate="true" MaxLength="40" />
+                    </div>
+                    <div class="api-field api-field-days">
+                        <MudSelect T="int" @bind-Value="_newTokenDays" Label="有效期" Variant="Variant.Outlined"
+                                   Margin="Margin.Dense">
+                            <MudSelectItem T="int" Value="0">永久有效</MudSelectItem>
+                            <MudSelectItem T="int" Value="7">7 天</MudSelectItem>
+                            <MudSelectItem T="int" Value="30">30 天</MudSelectItem>
+                            <MudSelectItem T="int" Value="90">90 天</MudSelectItem>
+                        </MudSelect>
+                    </div>
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
                                Disabled="@string.IsNullOrWhiteSpace(_newTokenName)" OnClick="CreateTokenAsync">新建令牌</MudButton>
+                    <span class="api-scope"><MudIcon Icon="@Icons.Material.Filled.Visibility" Size="Size.Small" /> 只读</span>
                 </div>
 
                 @if (_newToken is not null)
                 {
-                    <MudAlert Severity="Severity.Success" Class="mt-3" Dense="true">
-                        新令牌（只显示这一次，复制走）：<code>@_newToken</code>
-                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="CopyTokenAsync">再复制一次</MudButton>
-                    </MudAlert>
+                    <div class="api-new">
+                        <div class="api-new-head">
+                            <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Small" Color="Color.Success" />
+                            <span>新令牌已生成，只显示这一次</span>
+                            <button class="api-new-close" @onclick="() => _newToken = null">知道了</button>
+                        </div>
+                        <div class="api-new-token">
+                            <code>@_newToken</code>
+                            <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" OnClick="CopyTokenAsync" />
+                        </div>
+                        <div class="api-new-hint">
+                            用法：<code>curl -H "Authorization: Bearer @Mask2(_newToken)" @BaseUrl/api/v1/summary</code>
+                            <button class="api-new-copy" @onclick="CopyCurlAsync">复制完整命令</button>
+                        </div>
+                    </div>
                 }
 
                 <table class="tool-table mt-3">
                     <thead>
-                        <tr><th>名字</th><th>令牌</th><th>状态</th><th>创建</th><th>最近使用</th><th>调用</th><th></th></tr>
+                        <tr><th>名字</th><th>令牌</th><th>到期</th><th>状态</th><th>最近使用</th><th>调用</th><th></th></tr>
                     </thead>
                     <tbody>
                         @foreach (var t in _tokens)
                         {
                             <tr>
-                                <td>@t.Name</td>
-                                <td><code>@Mask(t.Token)</code></td>
-                                <td>@(t.Enabled ? "启用" : "停用")</td>
-                                <td>@t.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd")</td>
+                                <td><b>@t.Name</b></td>
+                                <td>
+                                    <code class="api-mask">@Mask(t.Token)</code>
+                                    <MudTooltip Text="复制完整令牌">
+                                        <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small"
+                                                       Class="api-row-copy" OnClick="@(() => CopyRowAsync(t))" />
+                                    </MudTooltip>
+                                </td>
+                                <td>
+                                    @if (t.ExpiresAt is { } exp)
+                                    {
+                                        <span class="@(t.Expired ? "api-expired" : "")">@exp.ToLocalTime().ToString("yyyy-MM-dd")</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="api-forever">永久</span>
+                                    }
+                                </td>
+                                <td>
+                                    <span class="api-pill @(t.Expired ? "api-pill-off" : t.Enabled ? "api-pill-on" : "api-pill-off")">
+                                        @(t.Expired ? "已过期" : t.Enabled ? "启用" : "停用")
+                                    </span>
+                                </td>
                                 <td>@(t.LastUsedAt?.ToLocalTime().ToString("MM-dd HH:mm") ?? "—")</td>
                                 <td>@t.Calls</td>
                                 <td class="row-actions">
                                     <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => ToggleAsync(t))">@(t.Enabled ? "停用" : "启用")</MudButton>
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => RotateAsync(t))">轮换</MudButton>
                                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="@(() => DeleteAsync(t))">删除</MudButton>
                                 </td>
                             </tr>
                         }
                         @if (_tokens.Count == 0)
                         {
-                            <tr><td colspan="7" class="tool-empty">还没有令牌。上面填个名字新建一个。</td></tr>
+                            <tr><td colspan="7" class="tool-empty">还没有令牌。上面填个名字、选个有效期就能建。</td></tr>
                         }
                     </tbody>
                 </table>
@@ -171,6 +215,7 @@
 
     private string _pcapFilter = "tcp";
     private string _newTokenName = "";
+    private int _newTokenDays = 0;
     private string? _newToken;
     private IReadOnlyList<ApiTokenService.Row> _tokens = [];
 
@@ -232,7 +277,7 @@
     {
         try
         {
-            var row = await ApiTokens.CreateAsync(_newTokenName, CancellationToken.None);
+            var row = await ApiTokens.CreateAsync(_newTokenName, _newTokenDays is > 0 ? _newTokenDays : null, CancellationToken.None);
             _newToken = row.Token;
             _newTokenName = "";
             await LoadTokensAsync();
@@ -246,6 +291,36 @@
         if (_newToken is null) return;
         try { await JS.InvokeVoidAsync("exitlinkCopy", _newToken); Snackbar.Add("已复制", Severity.Success); }
         catch { Snackbar.Add("浏览器不让复制，手动选中上面的令牌文本", Severity.Warning); }
+    }
+
+    private string BaseUrl => new Uri(Nav.Uri).GetLeftPart(UriPartial.Authority);
+
+    private async Task CopyCurlAsync()
+    {
+        if (_newToken is null) return;
+        try { await JS.InvokeVoidAsync("exitlinkCopy", $"curl -H \"Authorization: Bearer {_newToken}\" {BaseUrl}/api/v1/summary"); Snackbar.Add("命令已复制", Severity.Success); }
+        catch { Snackbar.Add("浏览器不让复制，手动选中命令", Severity.Warning); }
+    }
+
+    private async Task CopyRowAsync(ApiTokenService.Row row)
+    {
+        try { await JS.InvokeVoidAsync("exitlinkCopy", row.Token); Snackbar.Add($"「{row.Name}」的令牌已复制", Severity.Success); }
+        catch { Snackbar.Add("浏览器不让复制，先轮换一次拿到明文", Severity.Warning); }
+    }
+
+    private async Task RotateAsync(ApiTokenService.Row row)
+    {
+        var ok = await Dialogs.ShowMessageBox("轮换令牌",
+            $"给「{row.Name}」换一个新值？旧值立刻失效，正在用它的脚本要改成新的。",
+            yesText: "轮换", cancelText: "取消");
+        if (ok != true) return;
+        try
+        {
+            _newToken = await ApiTokens.RotateAsync(row.Id, CancellationToken.None);
+            await LoadTokensAsync();
+            Snackbar.Add("已轮换，新令牌见上方绿色提示条", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
     }
 
     private async Task ToggleAsync(ApiTokenService.Row row)
@@ -265,4 +340,6 @@
     }
 
     private static string Mask(string token) => token.Length <= 12 ? token : token[..8] + "…" + token[^4..];
+
+    private static string Mask2(string token) => token.Length <= 16 ? token : token[..6] + "…" + token[^4..];
 }

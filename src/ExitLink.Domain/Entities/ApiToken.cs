@@ -7,6 +7,9 @@ public class ApiToken
     public string Name { get; set; } = string.Empty;
     public string Token { get; set; } = string.Empty;
     public bool Enabled { get; set; } = true;
+    /// <summary>到期时间（UTC），空表示永久。过期后接口直接 401，适合发给第三方脚本。</summary>
+    public DateTime? ExpiresAt { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LastUsedAt { get; set; }
     public long Calls { get; set; }

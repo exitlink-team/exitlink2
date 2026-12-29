@@ -8,28 +8,50 @@ namespace ExitLink.Web.Services;
 /// <summary>只读 API 令牌（v1.10 第三档）：给计费 / 客服脚本读节点和客户数据，不能改任何东西。</summary>
 public sealed class ApiTokenService(IDbContextFactory<AppDbContext> dbf)
 {
-    public sealed record Row(long Id, string Name, string Token, bool Enabled, DateTime CreatedAt, DateTime? LastUsedAt, long Calls);
+    public sealed record Row(long Id, string Name, string Token, bool Enabled, DateTime CreatedAt, DateTime? LastUsedAt, long Calls, DateTime? ExpiresAt)
+    {
+        public bool Expired => ExpiresAt is { } e && e <= DateTime.UtcNow;
+    }
 
     public async Task<IReadOnlyList<Row>> ListAsync(CancellationToken ct)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
         return await db.ApiTokens.AsNoTracking().OrderByDescending(t => t.Id)
-            .Select(t => new Row(t.Id, t.Name, t.Token, t.Enabled, t.CreatedAt, t.LastUsedAt, t.Calls))
+            .Select(t => new Row(t.Id, t.Name, t.Token, t.Enabled, t.CreatedAt, t.LastUsedAt, t.Calls, t.ExpiresAt))
             .ToListAsync(ct);
     }
 
-    /// <summary>新建令牌：返回明文，只在创建时显示一次。</summary>
-    public async Task<Row> CreateAsync(string name, CancellationToken ct)
+    /// <summary>新建令牌：返回明文，只在创建时显示一次。days 为空表示永久有效。</summary>
+    public async Task<Row> CreateAsync(string name, int? days, CancellationToken ct)
     {
         var clean = (name ?? "").Trim();
         if (clean.Length is 0 or > 40) throw new InvalidOperationException("名字写 1~40 个字");
         await using var db = await dbf.CreateDbContextAsync(ct);
-        var token = "ELK" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
-        var row = new ApiToken { Name = clean, Token = token, Enabled = true };
+        var row = new ApiToken
+        {
+            Name = clean,
+            Token = NewToken(),
+            Enabled = true,
+            ExpiresAt = days is { } d ? DateTime.UtcNow.AddDays(d) : null
+        };
         db.ApiTokens.Add(row);
         await db.SaveChangesAsync(ct);
-        return new Row(row.Id, row.Name, row.Token, row.Enabled, row.CreatedAt, null, 0);
+        return new Row(row.Id, row.Name, row.Token, row.Enabled, row.CreatedAt, null, 0, row.ExpiresAt);
     }
+
+    /// <summary>轮换：换一个新值，旧的立刻失效（名字、到期、调用次数保留）。</summary>
+    public async Task<string> RotateAsync(long id, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var row = await db.ApiTokens.FirstOrDefaultAsync(t => t.Id == id, ct)
+            ?? throw new InvalidOperationException("令牌不存在");
+        row.Token = NewToken();
+        row.LastUsedAt = null;
+        await db.SaveChangesAsync(ct);
+        return row.Token;
+    }
+
+    private static string NewToken() => "ELK" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
 
     public async Task SetEnabledAsync(long id, bool enabled, CancellationToken ct)
     {
@@ -53,6 +75,7 @@ public sealed class ApiTokenService(IDbContextFactory<AppDbContext> dbf)
         await using var db = await dbf.CreateDbContextAsync(ct);
         var token = await db.ApiTokens.FirstOrDefaultAsync(t => t.Token == raw && t.Enabled, ct);
         if (token is null) return null;
+        if (token.ExpiresAt is { } exp && exp <= DateTime.UtcNow) return null;
         token.Calls++;
         token.LastUsedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);

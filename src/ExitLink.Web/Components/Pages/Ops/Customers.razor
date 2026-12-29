@@ -127,16 +127,35 @@ else
                 </MudChip>
             </MudTd>
             <MudTd Style="text-align: right;">
-                <MudButtonGroup Size="Size.Small" Variant="Variant.Text">
-                    <MudButton OnClick="@(() => CopyAsync(context))" StartIcon="@Icons.Material.Filled.ContentCopy">复制</MudButton>
-                    <MudMenu Label="更多" Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ExpandMore">
-                        <MudMenuItem OnClick="@(() => EditAsync(context))">编辑名称 / 备注 / 额度</MudMenuItem>
-                        <MudMenuItem OnClick="@(() => AssignAsync(context))">分配节点</MudMenuItem>
-                        <MudMenuItem OnClick="@(() => ToggleAsync(context))">@(context.Enabled ? "停用" : "启用")</MudMenuItem>
-                        <MudMenuItem OnClick="@(() => RotateAsync(context))">重置自助地址</MudMenuItem>
-                        <MudMenuItem OnClick="@(() => DeleteAsync(context))" Icon="@Icons.Material.Filled.Delete">删除</MudMenuItem>
+                <div class="cust-actions">
+                    <MudTooltip Text="复制自助地址">
+                        <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small"
+                                       OnClick="@(() => CopyAsync(context))" />
+                    </MudTooltip>
+                    <MudMenu Class="cust-menu" Dense="true" MaxHeight="800"
+                             AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
+                        <ActivatorContent>
+                            <MudTooltip Text="更多操作">
+                                <MudIconButton Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small" />
+                            </MudTooltip>
+                        </ActivatorContent>
+                        <ChildContent>
+                            <MudMenuItem Icon="@Icons.Material.Filled.Badge" Class="cust-menu-item"
+                                         OnClick="@(() => EditAsync(context))">编辑名称 / 备注 / 额度</MudMenuItem>
+                            <MudMenuItem Icon="@Icons.Material.Filled.AccountTree" Class="cust-menu-item"
+                                         OnClick="@(() => AssignAsync(context))">分配节点</MudMenuItem>
+                            <MudMenuItem Icon="@(context.Enabled ? Icons.Material.Filled.PauseCircleOutline : Icons.Material.Filled.PlayCircleOutline)"
+                                         Class="cust-menu-item" OnClick="@(() => ToggleAsync(context))">
+                                @(context.Enabled ? "停用客户" : "启用客户")
+                            </MudMenuItem>
+                            <MudMenuItem Icon="@Icons.Material.Filled.Link" Class="cust-menu-item"
+                                         OnClick="@(() => RotateAsync(context))">重置自助地址</MudMenuItem>
+                            <MudDivider Class="cust-menu-div" />
+                            <MudMenuItem Icon="@Icons.Material.Filled.Delete" Class="cust-menu-item cust-menu-danger"
+                                         OnClick="@(() => DeleteAsync(context))">删除客户</MudMenuItem>
+                        </ChildContent>
                     </MudMenu>
-                </MudButtonGroup>
+                </div>
             </MudTd>
         </RowTemplate>
     </MudTable>
