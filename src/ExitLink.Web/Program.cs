@@ -164,7 +164,9 @@ builder.Services.AddScoped<ExitLink.Application.Ops.ICustomerService, ExitLink.A
 builder.Services.AddScoped<ExitLink.Application.Ops.IForecastService, ExitLink.Application.Ops.ForecastService>();
 builder.Services.AddScoped<TroubleshootReportService>();
 builder.Services.AddScoped<LineQualityService>();
+builder.Services.AddScoped<TroubleshootBundleService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IRenewalService, ExitLink.Application.Ops.RenewalService>();
+builder.Services.AddScoped<ExitLink.Application.Ops.IPlanService, ExitLink.Application.Ops.PlanService>();
 builder.Services.AddScoped<ExitLink.Application.Proxy.IProxyLogService, ExitLink.Application.Proxy.ProxyLogService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IAuditActor, ExitLink.Web.Services.HttpAuditActor>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IPanelNotificationService, ExitLink.Application.Ops.PanelNotificationService>();
@@ -206,6 +208,8 @@ builder.Services.AddHostedService<TrafficDailyWorker>();
 builder.Services.AddHostedService<GuardianWorker>();
 builder.Services.AddHostedService<BackupWorker>();
 builder.Services.AddHostedService<DigestWorker>();
+builder.Services.AddHostedService<UsageWebhookWorker>();
+builder.Services.AddHttpClient("usage-webhook");
 builder.Services.AddSingleton<ProxyLogWorker>();
 builder.Services.AddHttpClient<AiDiagnoseService>(c => c.Timeout = TimeSpan.FromSeconds(100));
 builder.Services.AddHttpClient<IAiAssistantService, AiAssistantService>(c => c.Timeout = TimeSpan.FromSeconds(100));

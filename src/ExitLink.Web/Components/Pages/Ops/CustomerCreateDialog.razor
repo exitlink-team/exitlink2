@@ -1,5 +1,6 @@
 @using ExitLink.Application.Ops
 @using MudBlazor
+@inject IPlanService Plans
 
 <MudDialog>
     <TitleContent>
@@ -16,6 +17,20 @@
                       Immediate="true" Class="mb-3" Error="@(_error is not null)" ErrorText="@_error" />
         <MudTextField @bind-Value="_note" Label="备注（联系方式等，可空）" Variant="Variant.Outlined"
                       MaxLength="256" Class="mb-3" />
+        @if (_plans.Count > 0)
+        {
+            <div class="d-flex gap-2 align-center mb-2">
+                <MudSelect T="long" Value="_planId" ValueChanged="ApplyPlanAsync" Label="套用套餐" Variant="Variant.Outlined"
+                           Margin="Margin.Dense" Class="fld-220" Clearable="true">
+                    <MudSelectItem T="long" Value="0">不套用</MudSelectItem>
+                    @foreach (var pl in _plans)
+                    {
+                        <MudSelectItem T="long" Value="pl.Id">@pl.Name（@pl.Days 天 / @(pl.QuotaGb == 0 ? "不限" : pl.QuotaGb + "GB")）</MudSelectItem>
+                    }
+                </MudSelect>
+                <span class="dlg-field-hint">选中会把额度、到期天数一起填好，之后仍可手改</span>
+            </div>
+        }
         <div class="d-flex gap-3 mb-1 flex-wrap">
             <MudNumericField @bind-Value="_quota" T="double?" Label="总额度 GB" HelperText="留空 = 不限"
                              Variant="Variant.Outlined" Min="0" HideSpinButtons="true" Class="cust-quota-field" />
@@ -109,7 +124,24 @@
 
     private bool _editing;
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
+    {
+        try { _plans = (await Plans.ListAsync(CancellationToken.None)).Where(p => p.Enabled).ToList(); } catch { }
+    }
+
+    private Task ApplyPlanAsync(long id)
+    {
+        _planId = id;
+        var plan = _plans.FirstOrDefault(p => p.Id == id);
+        if (plan is null) { _planName = null; return Task.CompletedTask; }
+        _planName = plan.Name;
+        _quota = plan.QuotaGb == 0 ? null : plan.QuotaGb;
+        _expiryDate = DateTime.UtcNow.AddHours(8).Date.AddDays(plan.Days);
+        _expiryTime = new TimeSpan(23, 59, 0);
+        return Task.CompletedTask;
+    }
+
+    protected override void OnParametersSet()
     {
         _editing = NameValue is not null;
         _name = NameValue;
@@ -160,6 +192,9 @@
     private string? _note;
     private double? _quota;
     private bool _selfService = true;
+    private List<PlanRow> _plans = [];
+    private long _planId;
+    private string? _planName;
     private int? _rateMbps;
     private int? _connLimit;
     private HashSet<long> _nodeIds = [];
@@ -188,6 +223,6 @@
         _busy = true;
         Dialog.Close(DialogResult.Ok(
             new CustomerCreateResult(name, _note, _quota, _selfService, _nodeIds.ToList(), BuildExpiryUtc(), _group,
-                _rateMbps, _connLimit)));
+                _rateMbps, _connLimit, _planName)));
     }
 }

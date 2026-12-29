@@ -79,6 +79,14 @@ namespace ExitLink.Application.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("AfterJson")
+                        .HasMaxLength(4000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("BeforeJson")
+                        .HasMaxLength(4000)
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
@@ -363,9 +371,50 @@ namespace ExitLink.Application.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("UsageWebhookHour")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("UsageWebhookLastAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UsageWebhookSecret")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UsageWebhookUrl")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.ToTable("GatewayConfig", (string)null);
+                });
+
+            modelBuilder.Entity("ExitLink.Domain.Entities.GroupSla", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("GroupName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<double>("TargetPercent")
+                        .HasColumnType("REAL");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("GroupName")
+                        .IsUnique();
+
+                    b.ToTable("GroupSla", (string)null);
                 });
 
             modelBuilder.Entity("ExitLink.Domain.Entities.IpEntry", b =>
@@ -644,6 +693,47 @@ namespace ExitLink.Application.Migrations
                     b.ToTable("PanelRole", (string)null);
                 });
 
+            modelBuilder.Entity("ExitLink.Domain.Entities.PlanTemplate", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Days")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal>("Price")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("QuotaGb")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("PlanTemplate", (string)null);
+                });
+
             modelBuilder.Entity("ExitLink.Domain.Entities.Protocol", b =>
                 {
                     b.Property<long>("Id")
@@ -903,6 +993,10 @@ namespace ExitLink.Application.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("TEXT")
                         .HasDefaultValue("admin");
+
+                    b.Property<string>("ScopeCustomers")
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
 
                     b.Property<bool>("TotpEnabled")
                         .HasColumnType("INTEGER");

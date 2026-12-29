@@ -33,6 +33,8 @@
                       Immediate="true" DebounceInterval="350" OnDebounceIntervalElapsed="ReloadAsync" Class="cust-search" />
         <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh"
                    OnClick="LoadAsync">刷新</MudButton>
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.LocalOffer"
+                   OnClick="OpenPlansAsync">套餐</MudButton>
         <MudButton Variant="Variant.Outlined" Color="Color.Warning" Size="Size.Small"
                    StartIcon="@Icons.Material.Filled.Autorenew" OnClick="OpenRenewalsAsync"
                    Class="@(_renewPending > 0 ? "cust-renew-hot" : "")">续费申请 @(_renewPending > 0 ? $"({_renewPending})" : "")</MudButton>
@@ -185,6 +187,10 @@ else
                             </MudMenuItem>
                             <MudMenuItem Icon="@Icons.Material.Filled.Link" Class="cust-menu-item"
                                          OnClick="@(() => RotateAsync(context))">重置自助地址</MudMenuItem>
+                            <MudMenuItem Icon="@Icons.Material.Filled.Description" Class="cust-menu-item"
+                                         Href="@BundleUrl(context)" Target="_blank">导出排障证据包（近 30 分钟）</MudMenuItem>
+                            <MudMenuItem Icon="@Icons.Material.Filled.Timer" Class="cust-menu-item"
+                                         Href="@BundleUrl(context, 180)" Target="_blank">导出排障证据包（近 3 小时）</MudMenuItem>
                             <MudDivider Class="cust-menu-div" />
                             <MudMenuItem Icon="@Icons.Material.Filled.Delete" Class="cust-menu-item cust-menu-danger"
                                          OnClick="@(() => DeleteAsync(context))">删除客户</MudMenuItem>
@@ -276,6 +282,15 @@ else
 
     private int _renewPending;
 
+    private async Task OpenPlansAsync()
+    {
+        var dlg = await Dialogs.ShowAsync<PlansDialog>("套餐模板", new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        await dlg.Result;
+    }
+
+    private string BundleUrl(CustomerRow c, int minutes = 30)
+        => $"{Nav.BaseUri.TrimEnd('/')}/ops/customers/{c.Id}/bundle?minutes={minutes}";
+
     private async Task OpenRenewalsAsync()
     {
         var dlg = await Dialogs.ShowAsync<RenewalRequestsDialog>("续费申请",
@@ -299,11 +314,27 @@ else
             new DialogParameters { ["Count"] = _selected.Count, ["Names"] = string.Join("、", _selected.Select(x => x.Name).Take(3)) },
             new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
         var res = await dlg.Result;
-        if (res is not { Canceled: false, Data: int days }) return;
+        if (res is not { Canceled: false, Data: CustomerRenewResult rr }) return;
+        var days = rr.Days;
         try
         {
             var n = await CustomersSvc.BatchRenewAsync(_selected.Select(x => x.Id).ToList(), days, CancellationToken.None);
-            await Ops.RecordAuditAsync("页面", "批量续费", "customer", null, $"{n} 个客户", $"统一顺延 {days} 天", CancellationToken.None);
+            if (rr.QuotaGb > 0)
+            {
+                var quotaBytes = (long)rr.QuotaGb * 1024 * 1024 * 1024;
+                foreach (var row in _selected)
+                    await CustomersSvc.SetPlanAsync(row.Id, rr.PlanName, quotaBytes, rr.Days, CancellationToken.None);
+                await CustomersSvc.BatchEditAsync(new CustomerBatchEdit(_selected.Select(x => x.Id).ToList(),
+                    true, quotaBytes, false, null), CancellationToken.None);
+            }
+            else if (!string.IsNullOrWhiteSpace(rr.PlanName))
+            {
+                foreach (var row in _selected)
+                    await CustomersSvc.SetPlanAsync(row.Id, rr.PlanName, null, rr.Days, CancellationToken.None);
+            }
+            await Ops.RecordAuditAsync("页面", "批量续费", "customer", null, $"{n} 个客户",
+                $"统一顺延 {days} 天" + (rr.QuotaGb > 0 ? $"，配额改为 {rr.QuotaGb} GB" : "") + (rr.PlanName is null ? "" : $"，套餐 {rr.PlanName}"),
+                CancellationToken.None);
             Snackbar.Add($"已给 {n} 个客户续 {days} 天", Severity.Success);
             _selected.Clear();
             await LoadAsync();
@@ -327,6 +358,8 @@ else
                 r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null,
                 r.SelfServiceEnabled, r.NodeIds, r.ExpiresAtUtc, r.GroupName), CancellationToken.None);
             await CustomersSvc.SetLimitsAsync(row.Id, r.RateLimitMbps, r.ConnLimit, CancellationToken.None);
+            if (!string.IsNullOrWhiteSpace(r.PlanName))
+                await CustomersSvc.SetPlanAsync(row.Id, r.PlanName, r.QuotaGb is { } pg ? (long)(pg * 1024 * 1024 * 1024) : null, null, CancellationToken.None);
             await Ops.RecordAuditAsync("页面", "新建客户", "customer", row.Id, row.Name,
                 r.NodeIds.Count > 0 ? $"初始节点 {r.NodeIds.Count} 个" : null, CancellationToken.None);
             Snackbar.Add(r.SelfServiceEnabled
@@ -496,6 +529,8 @@ else
             r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null, c.Enabled, r.ExpiresAtUtc, r.GroupName, CancellationToken.None);
         await CustomersSvc.SetSelfServiceAsync(c.Id, r.SelfServiceEnabled, CancellationToken.None);
         await CustomersSvc.SetLimitsAsync(c.Id, r.RateLimitMbps, r.ConnLimit, CancellationToken.None);
+        if (!string.IsNullOrWhiteSpace(r.PlanName))
+            await CustomersSvc.SetPlanAsync(c.Id, r.PlanName, r.QuotaGb is { } pg2 ? (long)(pg2 * 1024 * 1024 * 1024) : null, null, CancellationToken.None);
         await Ops.RecordAuditAsync("页面", "编辑客户", "customer", c.Id, r.Name, null, CancellationToken.None);
         Snackbar.Add("已保存", Severity.Success);
         await LoadAsync();

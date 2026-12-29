@@ -1,0 +1,128 @@
+@using ExitLink.Application.Ops
+@using MudBlazor
+@inject IPlanService Plans
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.LocalOffer" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">套餐模板</div>
+                <div class="dlg-sub">续费时选一个套餐，天数和流量自动带出来；价格只记给自己看</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="plan-list">
+            @foreach (var p in _rows)
+            {
+                <div class="plan-row @(p.Enabled ? "" : "is-off")">
+                    <div class="plan-main">
+                        <div class="plan-name">@p.Name
+                            @if (!p.Enabled) { <span class="plan-tag">已停用</span> }
+                            @if (p.Customers > 0) { <span class="plan-tag">@p.Customers 个客户在用</span> }
+                        </div>
+                        <div class="plan-meta">
+                            @p.Days 天 · @(p.QuotaGb == 0 ? "不限量" : p.QuotaGb + " GB")
+                            @if (p.Price > 0) { <span> · ¥@p.Price.ToString("0.##")</span> }
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(p.Note)) { <div class="plan-note">@p.Note</div> }
+                    </div>
+                    <div class="plan-acts">
+                        <button class="role-icon" title="编辑" @onclick="() => Edit(p)"><MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" /></button>
+                        <button class="role-icon role-icon-danger" title="删除" @onclick="() => RemoveAsync(p)"><MudIcon Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" /></button>
+                    </div>
+                </div>
+            }
+            @if (_rows.Count == 0)
+            {
+                <div class="dlg-empty">还没有套餐。下面直接加一个，例：100G / 30 天 / ¥39。</div>
+            }
+        </div>
+
+        <div class="plan-edit">
+            <div class="dlg-field-label">@(_editId > 0 ? "编辑套餐" : "新增套餐")</div>
+            <div class="d-flex gap-2 flex-wrap mb-2">
+                <MudTextField @bind-Value="_name" T="string" Label="套餐名" Variant="Variant.Outlined" Margin="Margin.Dense"
+                              Class="fld-180" MaxLength="64" />
+                <MudNumericField @bind-Value="_days" T="int" Label="天数" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                 HideSpinButtons="true" Class="fld-100" Min="1" />
+                <MudNumericField @bind-Value="_quotaGb" T="int" Label="流量 GB" HelperText="0 = 不限量" Variant="Variant.Outlined"
+                                 Margin="Margin.Dense" HideSpinButtons="true" Class="fld-110" Min="0" />
+                <MudNumericField @bind-Value="_price" T="decimal" Label="价格 ¥" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                 HideSpinButtons="true" Class="fld-110" Min="0" />
+            </div>
+            <div class="d-flex gap-2 flex-wrap align-center">
+                <MudTextField @bind-Value="_note" T="string" Label="备注（可空）" Variant="Variant.Outlined" Margin="Margin.Dense"
+                              Class="fld-320" MaxLength="256" />
+                <MudSwitch T="bool" Value="_enabled" ValueChanged="v => _enabled = v" Label="启用" Color="Color.Primary" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="SaveAsync" Disabled="_busy">
+                    @(_editId > 0 ? "保存修改" : "添加套餐")
+                </MudButton>
+                @if (_editId > 0)
+                {
+                    <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="ResetEdit">取消编辑</MudButton>
+                }
+            </div>
+            @if (_error is not null) { <div class="dlg-hint dlg-hint-error">@_error</div> }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="() => Dialog.Close()">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    private List<PlanRow> _rows = [];
+    private long _editId;
+    private string? _name;
+    private int _days = 30;
+    private int _quotaGb = 100;
+    private decimal _price;
+    private string? _note;
+    private bool _enabled = true;
+    private bool _busy;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync() => await ReloadAsync();
+
+    private async Task ReloadAsync() => _rows = (await Plans.ListAsync(CancellationToken.None)).ToList();
+
+    private void Edit(PlanRow p)
+    {
+        _editId = p.Id; _name = p.Name; _days = p.Days; _quotaGb = p.QuotaGb; _price = p.Price; _note = p.Note; _enabled = p.Enabled;
+        _error = null;
+    }
+
+    private void ResetEdit()
+    {
+        _editId = 0; _name = null; _days = 30; _quotaGb = 100; _price = 0; _note = null; _enabled = true; _error = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            await Plans.SaveAsync(_editId, _name ?? "", _days, _quotaGb, _price, _note, _enabled, CancellationToken.None);
+            Snackbar.Add(_editId > 0 ? "套餐已更新" : "套餐已添加", Severity.Success);
+            ResetEdit();
+            await ReloadAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private async Task RemoveAsync(PlanRow p)
+    {
+        var ok = await DialogService.ShowMessageBox("删除套餐", $"删除「{p.Name}」？已经在用的客户会保留套餐名，不影响用量和到期。",
+            yesText: "删除", cancelText: "取消");
+        if (ok != true) return;
+        await Plans.DeleteAsync(p.Id, CancellationToken.None);
+        await ReloadAsync();
+    }
+
+    [Inject] private IDialogService DialogService { get; set; } = default!;
+}

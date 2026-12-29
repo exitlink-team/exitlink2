@@ -106,6 +106,31 @@ else
                 </div>
             </div>
         </MudPaper>
+
+        <MudPaper Elevation="0" Class="ui-card">
+            <div class="ui-card-head">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Webhook" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">用量 webhook（对接客户自己的系统）</div>
+                    <div class="ui-sub">每天到点把每个客户的用量推一条 JSON；带 HMAC-SHA256 签名，对方验签即用</div>
+                </div>
+            </div>
+            <div class="d-flex gap-3 flex-wrap mt-2">
+                <MudTextField @bind-Value="_usageUrl" Label="回调地址" Placeholder="https://example.com/exitlink/usage"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-320" OnBlur="SaveAsync" />
+                <MudNumericField @bind-Value="_usageHour" T="int" Label="每天几点推（北京时间）" Variant="Variant.Outlined"
+                                 Margin="Margin.Dense" HideSpinButtons="true" Class="fld-160" Min="0" Max="23" OnBlur="SaveAsync" />
+            </div>
+            <div class="d-flex gap-3 flex-wrap mt-2 align-center">
+                <MudTextField @bind-Value="_usageSecret" Label="签名密钥" InputType="InputType.Password"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-320" OnBlur="SaveAsync" />
+                <span class="ui-hint">请求头 X-ExitLink-Signature = HMAC-SHA256(报文, 密钥)，留空则不带签名</span>
+            </div>
+            <div class="ui-hint mt-2">
+                字段：event、at、customer.id / name / group / used_bytes / quota_bytes / percent / expires_at / nodes / nodes_enabled / plan。
+                未配地址时不推送。
+            </div>
+        </MudPaper>
     </div>
 }
 
@@ -116,6 +141,7 @@ else
     private bool _backupEnabled = true; private int _backupHour = 4; private int _backupKeep = 7; private string? _backupPassword;
     private int _silence = 30; private bool _remind = true;
     private DateTime? _maintUntil;
+    private string? _usageUrl; private string? _usageSecret; private int _usageHour = 6;
     private string _mailNote = ""; private string _backupNote = "";
 
     private async Task OnSslAsync(bool v) { _smtpSsl = v; await SaveAsync(); }
@@ -136,6 +162,7 @@ else
         _backupPassword = cfg.BackupPassword;
         _silence = cfg.AlertSilenceMinutes; _remind = cfg.CustomerExpiryRemind;
         _maintUntil = cfg.MaintenanceUntil?.AddHours(8);
+        _usageUrl = cfg.UsageWebhookUrl; _usageSecret = cfg.UsageWebhookSecret; _usageHour = cfg.UsageWebhookHour;
     }
 
     private async Task SaveAsync()
@@ -156,6 +183,9 @@ else
         cfg.BackupPassword = string.IsNullOrWhiteSpace(_backupPassword) ? null : _backupPassword;
         cfg.AlertSilenceMinutes = Math.Clamp(_silence, 0, 1440);
         cfg.CustomerExpiryRemind = _remind;
+        cfg.UsageWebhookUrl = string.IsNullOrWhiteSpace(_usageUrl) ? null : _usageUrl.Trim();
+        cfg.UsageWebhookSecret = string.IsNullOrWhiteSpace(_usageSecret) ? null : _usageSecret;
+        cfg.UsageWebhookHour = Math.Clamp(_usageHour, 0, 23);
         cfg.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
         _cfg = cfg;

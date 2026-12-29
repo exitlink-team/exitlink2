@@ -91,6 +91,9 @@ public interface ICustomerService
     /// <summary>单独设一个客户的到期时间（UTC），传 null 表示改成长期。</summary>
     Task<bool> SetExpiryAsync(long id, DateTime? expiresAt, CancellationToken ct);
 
+    /// <summary>客户套用的套餐名与流量额（续费/新建时记一笔，纯展示用）。</summary>
+    Task<bool> SetPlanAsync(long id, string? planName, long? planQuotaBytes, int? planDays, CancellationToken ct);
+
     /// <summary>客户级限速（Mbps）与并发上限，传 null 表示取消限制。</summary>
     Task<bool> SetLimitsAsync(long id, int? rateMbps, int? connLimit, CancellationToken ct);
 
@@ -308,6 +311,19 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
             .Select(g => new { Id = g.Key, Total = g.Sum(x => (long)(x.UplinkBytes + x.DownlinkBytes)), Days = g.Count() })
             .ToListAsync(ct);
         return rows.ToDictionary(r => r.Id, r => r.Days == 0 ? 0d : (double)r.Total / days);
+    }
+
+    public async Task<bool> SetPlanAsync(long id, string? planName, long? planQuotaBytes, int? planDays, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var customer = await db.Customers.FirstOrDefaultAsync(c => c.Id == id, ct);
+        if (customer is null) return false;
+        customer.PlanName = string.IsNullOrWhiteSpace(planName) ? null : planName.Trim();
+        customer.PlanQuotaBytes = planQuotaBytes;
+        customer.PlanDays = planDays;
+        customer.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return true;
     }
 
     public async Task<bool> SetLimitsAsync(long id, int? rateMbps, int? connLimit, CancellationToken ct)

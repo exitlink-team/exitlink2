@@ -57,6 +57,16 @@ public static class OpsEndpoints
             return Results.Redirect("/ops?import=" + Uri.EscapeDataString(status));
         }).DisableAntiforgery();
 
+        // 客户证据包：点一下就下载一份 markdown，直接发客户或丢给 AI 分析
+        group.MapGet("/customers/{id:long}/bundle", async (long id, int? minutes,
+            ExitLink.Web.Services.TroubleshootBundleService bundle, CancellationToken ct) =>
+        {
+            var built = await bundle.BuildCustomerAsync(id, minutes ?? 30, ct);
+            return built is { } b
+                ? Results.File(System.Text.Encoding.UTF8.GetBytes(b.Markdown), "text/markdown; charset=utf-8", b.FileName)
+                : Results.NotFound();
+        });
+
         // 单节点限速脚本：面板只负责生成，宿主机 root 自己执行（容器里没有 NET_ADMIN）。
         group.MapGet("/tc-node.sh", async (IOpsService ops, CancellationToken ct) =>
         {

@@ -150,6 +150,17 @@ public class GatewayConfig
     /// <summary>465 端口用 SSL，587 一般用 STARTTLS。</summary>
     public bool SmtpSsl { get; set; } = true;
 
+    /// <summary>用量 webhook：每天推一次每个客户的用量 JSON（给客户自己的系统对接）。留空 = 不推。</summary>
+    public string? UsageWebhookUrl { get; set; }
+
+    /// <summary>用量 webhook 签名密钥：请求头 X-ExitLink-Signature = HMAC-SHA256(body, 密钥)。</summary>
+    public string? UsageWebhookSecret { get; set; }
+
+    /// <summary>用量 webhook 推送时间（北京时间 0~23），默认 6 点。</summary>
+    public int UsageWebhookHour { get; set; } = 6;
+
+    public DateTime? UsageWebhookLastAt { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

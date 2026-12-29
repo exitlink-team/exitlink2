@@ -25,6 +25,12 @@ public class SystemUser
 
     public bool TotpEnabled { get; set; }
 
+    /// <summary>
+    /// 客户范围：逗号分隔的客户 ID。空 = 全部客户（管理员/客服总号）。
+    /// 分销、渠道、二级账号填了自己的客户后，客户列表只显示这些。
+    /// </summary>
+    public string? ScopeCustomers { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

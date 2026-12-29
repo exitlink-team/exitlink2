@@ -20,6 +20,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<NodeSpeedSample> NodeSpeedSamples => Set<NodeSpeedSample>();
     public DbSet<PanelRole> Roles => Set<PanelRole>();
     public DbSet<RenewalRequest> RenewalRequests => Set<RenewalRequest>();
+    public DbSet<PlanTemplate> PlanTemplates => Set<PlanTemplate>();
+    public DbSet<GroupSla> GroupSlas => Set<GroupSla>();
 
     /// <summary>禁止使用旧版或其他应用的数据库。连接打开后、启用 WAL 和迁移前检查。</summary>
     public async Task EnsureCompatibleDatabaseAsync(CancellationToken ct = default)
@@ -54,6 +56,23 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.PasswordHash).IsRequired();
             e.Property(x => x.Role).IsRequired().HasMaxLength(32).HasDefaultValue("admin");
             e.Property(x => x.Enabled).HasDefaultValue(true);
+            e.Property(x => x.ScopeCustomers).HasMaxLength(1000);
+        });
+
+        b.Entity<PlanTemplate>(e =>
+        {
+            e.ToTable("PlanTemplate");
+            e.HasIndex(x => x.Name).IsUnique();
+            e.Property(x => x.Name).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Note).HasMaxLength(256);
+        });
+
+        b.Entity<GroupSla>(e =>
+        {
+            e.ToTable("GroupSla");
+            e.HasIndex(x => x.GroupName).IsUnique();
+            e.Property(x => x.GroupName).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Note).HasMaxLength(256);
         });
 
         b.Entity<RenewalRequest>(e =>
@@ -214,6 +233,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.TargetType).HasMaxLength(32);
             e.Property(x => x.TargetName).HasMaxLength(128);
             e.Property(x => x.Detail).HasMaxLength(1024);
+            e.Property(x => x.BeforeJson).HasMaxLength(4000);
+            e.Property(x => x.AfterJson).HasMaxLength(4000);
             e.HasIndex(x => x.CreatedAt);
             e.HasIndex(x => new { x.TargetType, x.TargetId });
         });

@@ -1,0 +1,83 @@
+@using ExitLink.Application.Data
+@using Microsoft.EntityFrameworkCore
+@using MudBlazor
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject NavigationManager Nav
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.Search" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">全站搜索</div>
+                <div class="dlg-sub">客户名 / 自助 token / 节点地址 / 备注，回车直接开</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudTextField @bind-Value="_q" id="exitlink-search-input" T="string" Placeholder="搜客户、节点、IP、备注…"
+                      Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" DebounceInterval="220"
+                      OnDebounceIntervalElapsed="SearchAsync" Adornment="Adornment.Start"
+                      AdornmentIcon="@Icons.Material.Filled.Search" AutoFocus="true" />
+        @if (_q.Length > 0 && _hits.Count == 0)
+        {
+            <div class="dlg-empty">没找到。试试客户名的一部分、节点 IP，或者自助地址里的那串 token。</div>
+        }
+        <div class="search-hits">
+            @foreach (var h in _hits)
+            {
+                <a class="search-hit" href="@h.Url" @onclick="() => Dialog.Close()">
+                    <span class="search-kind">@h.Kind</span>
+                    <span class="search-body">
+                        <span class="search-title">@h.Title</span>
+                        <span class="search-sub">@h.Sub</span>
+                    </span>
+                </a>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <span class="dlg-field-hint">Ctrl / ⌘ + K 随时打开</span>
+        <MudButton Variant="Variant.Text" OnClick="() => Dialog.Close()">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    private sealed record Hit(string Kind, string Title, string Sub, string Url);
+    private string _q = "";
+    private List<Hit> _hits = [];
+
+    private async Task SearchAsync()
+    {
+        var term = (_q ?? "").Trim();
+        _hits = [];
+        if (term.Length < 1) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var like = $"%{term}%";
+
+        var customers = await db.Customers.AsNoTracking()
+            .Where(c => EF.Functions.Like(c.Name, like) || EF.Functions.Like(c.Token, like)
+                || (c.Note != null && EF.Functions.Like(c.Note, like)))
+            .OrderBy(c => c.Id).Take(8).ToListAsync();
+        foreach (var c in customers)
+            _hits.Add(new Hit("客户", c.Name,
+                $"{(c.GroupName ?? "未分组")} · 自助 /me/{c.Token[..Math.Min(8, c.Token.Length)]}…", "/ops/customers"));
+
+        var nodes = await db.IpEntries.AsNoTracking()
+            .Where(e => EF.Functions.Like(e.Address, like)
+                || (e.Remark != null && EF.Functions.Like(e.Remark, like))
+                || (e.Carrier != null && EF.Functions.Like(e.Carrier, like)))
+            .OrderBy(e => e.Id).Take(8).ToListAsync();
+        foreach (var n in nodes)
+            _hits.Add(new Hit("节点", $"#{n.Id} {n.Remark ?? n.Address}",
+                $"{n.Address}:{n.Port} · {n.Carrier ?? "运营商未标注"}", "/ip-pool"));
+
+        var logs = await db.ProxyLogEvents.AsNoTracking()
+            .Where(e => EF.Functions.Like(e.ClientIp!, like) || EF.Functions.Like(e.TargetHost!, like))
+            .OrderByDescending(e => e.Id).Take(5).ToListAsync();
+        foreach (var l in logs)
+            _hits.Add(new Hit("日志", $"{l.Category} · {l.ClientIp}",
+                $"{l.CreatedAt.AddHours(8):MM-dd HH:mm} → {l.TargetHost}", "/ops/proxy-logs"));
+    }
+}

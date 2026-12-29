@@ -6,6 +6,8 @@
 @inject ExitLink.Application.Security.IUserAdminService UserAdmin
 @inject AuthenticationStateProvider AuthState
 @inject NavigationManager Nav
+@inject IDialogService SearchDialogs
+@inject IJSRuntime SearchJS
 @using ExitLink.Application.Security
 @using System.Reflection
 @using System.Security.Claims
@@ -30,6 +32,12 @@
                     else { @Updates.Current }
                 </a>
                 <MudSpacer />
+                <button type="button" id="exitlink-search-btn" class="app-search-btn" title="全站搜索（Ctrl / ⌘ + K）"
+                        @onclick="OpenSearchAsync">
+                    <MudIcon Icon="@Icons.Material.Filled.Search" Style="font-size:18px" />
+                    <span class="app-search-hint">搜索</span>
+                    <kbd class="app-search-kbd">Ctrl K</kbd>
+                </button>
                 <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" Dense="true" Class="app-notice"
                          AriaLabel="通知">
                     <ActivatorContent>
@@ -140,6 +148,19 @@
             await LoadNoticesAsync();
             StateHasChanged();
         }), null, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(20));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await SearchJS.InvokeVoidAsync("exitlinkBindHotkey"); } catch { }
+    }
+
+    private async Task OpenSearchAsync()
+    {
+        var dlg = await SearchDialogs.ShowAsync<ExitLink.Web.Components.Pages.GlobalSearchDialog>("全站搜索",
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dlg.Result;
     }
 
     private async Task LoadIdentityAsync()

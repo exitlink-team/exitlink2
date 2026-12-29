@@ -26,5 +26,11 @@ public class AuditLog
     /// <summary>改了什么，人话描述。</summary>
     public string? Detail { get; set; }
 
+    /// <summary>改动前的快照（JSON）。有快照的审计记录可以一键回滚。</summary>
+    public string? BeforeJson { get; set; }
+
+    /// <summary>改动后的快照（JSON），回滚后再回滚一次会用到。</summary>
+    public string? AfterJson { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }

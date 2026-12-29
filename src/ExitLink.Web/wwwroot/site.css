@@ -3443,3 +3443,30 @@ a.ip-pool-probe-ms:hover {
 .me-renew-sub { font-size: 12.5px; color: #6d788d; margin-top: 2px; }
 .lq-name-cell { font-weight: 600; color: #17233d; }
 .lq-num { text-align: left; font-variant-numeric: tabular-nums; }
+/* ==== 套餐模板 ==== */
+.plan-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.plan-row { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    border: 1px solid #e8edf5; border-radius: 12px; padding: 10px 12px; background: #fcfdff; }
+.plan-row.is-off { opacity: .62; }
+.plan-name { font-size: 13.5px; font-weight: 650; color: #17233d; display: flex; align-items: center; gap: 6px; }
+.plan-tag { font-size: 11px; font-weight: 500; color: #6b7a90; background: #eef2f8; padding: 1px 7px; border-radius: 999px; }
+.plan-meta { font-size: 12.5px; color: #4a5568; margin-top: 3px; }
+.plan-note { font-size: 11.5px; color: #8b95a8; margin-top: 2px; }
+.plan-acts { display: flex; gap: 2px; }
+.plan-edit { border-top: 1px dashed #e8edf5; padding-top: 12px; }
+/* ==== 全站搜索 ==== */
+.search-hits { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-height: 340px; overflow: auto; }
+.search-hit { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 10px;
+    border: 1px solid #e8edf5; background: #fcfdff; text-decoration: none; color: inherit; }
+.search-hit:hover { border-color: #bcd2f7; background: #f4f8ff; }
+.search-kind { font-size: 11px; color: #2f6fed; background: #eef4ff; border-radius: 6px; padding: 2px 7px; flex: 0 0 auto; }
+.search-body { display: flex; flex-direction: column; min-width: 0; }
+.search-title { font-size: 13px; font-weight: 600; color: #17233d; }
+.search-sub { font-size: 11.5px; color: #8b95a8; }
+/* ==== 顶栏搜索 ==== */
+.app-search-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px;
+    margin-right: 8px; border: 1px solid #e3e9f3; border-radius: 10px; background: #fff; color: #6b7a90;
+    cursor: pointer; transition: all .15s ease; }
+.app-search-btn:hover { border-color: #bcd2f7; color: #2f6fed; background: #f4f8ff; }
+.app-search-hint { font-size: 12.5px; }
+.app-search-kbd { font-size: 10.5px; color: #97a1b3; border: 1px solid #e3e9f3; border-radius: 5px; padding: 1px 5px; }
