@@ -1,0 +1,59 @@
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">批量分配节点</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary mb-2">
+            勾上的节点会挂到 @CustomerName 名下；一个节点只能归一个客户，标了「现属 某人」的会从这个客户名下转过来（原来的客户就少这一个节点）。
+        </MudText>
+        <div style="max-height:46vh;overflow:auto">
+            @foreach (var option in Options)
+            {
+                <div class="d-flex align-center gap-2 py-1">
+                    <MudCheckBox T="bool" Value="@_selected.Contains(option.Id)"
+                                 ValueChanged="@((bool v) => Toggle(option.Id, v))" Dense="true" Color="Color.Primary" />
+                    <span>@option.Label</span>
+                    @if (option.CustomerId is { })
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">
+                            现属 @(option.OwnerName ?? "其他客户")
+                        </MudChip>
+                    }
+                </div>
+            }
+        </div>
+        @if (Count != 1)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">
+                分配节点一次只能选一个客户（一个节点只能归一个客户），当前勾了 @Count 个。
+            </MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Submit"
+                   Disabled="@(_selected.Count == 0 || Count != 1)">
+            挂到这个客户
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public List<CustomerNodeOption> Options { get; set; } = [];
+    [Parameter] public int Count { get; set; }
+    [Parameter] public string CustomerName { get; set; } = "该客户";
+
+    private HashSet<long> _selected = [];
+
+    private void Toggle(long id, bool on)
+    {
+        if (on) _selected.Add(id); else _selected.Remove(id);
+    }
+
+    private void Cancel() => Dialog.Cancel();
+
+    private void Submit() => Dialog.Close(DialogResult.Ok(_selected.ToList()));
+}

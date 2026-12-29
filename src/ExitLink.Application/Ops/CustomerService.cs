@@ -13,6 +13,7 @@ public sealed record CustomerRow(
     string? Note,
     string Token,
     bool Enabled,
+    bool SelfServiceEnabled,
     long? QuotaBytes,
     int NodeCount,
     int EnabledNodes,
@@ -31,13 +32,33 @@ public sealed record CustomerNodeRow(
     double AvgDailyBytes,
     double? DaysLeft);
 
+/// <summary>新建客户的入参：额度、是否发自助地址、建的时候顺手挂上哪几个节点。</summary>
+public sealed record CustomerCreateRequest(
+    string Name,
+    string? Note,
+    long? QuotaBytes,
+    bool SelfServiceEnabled,
+    IReadOnlyCollection<long> NodeIds);
+
+/// <summary>批量改配额/到期：ChangeXxx 为 false 表示这一项不动；配额传 0 表示改成不限。</summary>
+public sealed record CustomerBatchEdit(
+    IReadOnlyCollection<long> Ids,
+    bool ChangeQuota,
+    long? QuotaBytes,
+    bool ChangeExpiry,
+    DateTime? ExpiresAt);
+
 public interface ICustomerService
 {
     Task<IReadOnlyList<CustomerRow>> ListAsync(CancellationToken ct);
     Task<CustomerRow?> GetAsync(long id, CancellationToken ct);
+    Task<CustomerRow> CreateAsync(CustomerCreateRequest request, CancellationToken ct);
     Task<CustomerRow> CreateAsync(string name, string? note, long? quotaBytes, CancellationToken ct);
     Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, CancellationToken ct);
     Task<bool> DeleteAsync(long id, CancellationToken ct);
+
+    /// <summary>开/关自助地址（关掉后 /me/{Token} 直接 404）。</summary>
+    Task<bool> SetSelfServiceAsync(long id, bool enabled, CancellationToken ct);
 
     /// <summary>换一个自助页 token，旧地址立刻失效；返回新 token。</summary>
     Task<string?> RotateTokenAsync(long id, CancellationToken ct);
@@ -47,6 +68,15 @@ public interface ICustomerService
 
     /// <summary>把节点批量挂到客户名下（编辑对话框里多选时用）。</summary>
     Task AssignNodesAsync(IReadOnlyCollection<long> entryIds, long? customerId, CancellationToken ct);
+
+    /// <summary>批量改配额与到期，返回实际改到的条数。</summary>
+    Task<int> BatchEditAsync(CustomerBatchEdit edit, CancellationToken ct);
+
+    /// <summary>批量启停，返回实际改到的条数。</summary>
+    Task<int> BatchSetEnabledAsync(IReadOnlyCollection<long> ids, bool enabled, CancellationToken ct);
+
+    /// <summary>批量删除；节点只解除归属，不会被删。</summary>
+    Task<int> BatchDeleteAsync(IReadOnlyCollection<long> ids, CancellationToken ct);
 }
 
 public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICustomerService
@@ -72,10 +102,11 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
         {
             var mine = nodes.Where(n => n.CustomerId == c.Id).ToArray();
             var used = mine.Sum(n => usage.GetValueOrDefault(n.Id));
-            var expires = mine.Where(n => n.ExpiresAt is not null).Select(n => n.ExpiresAt).Min();
+            var nodeExpires = mine.Where(n => n.ExpiresAt is not null).Select(n => n.ExpiresAt).Min();
+            var expires = new[] { c.ExpiresAt, nodeExpires }.Where(x => x is not null).Min();
             var quota = c.QuotaBytes ?? (mine.Length > 0 && mine.All(n => n.QuotaBytes is not null)
                 ? mine.Sum(n => n.QuotaBytes!.Value) : null);
-            return new CustomerRow(c.Id, c.Name, c.Note, c.Token, c.Enabled, quota,
+            return new CustomerRow(c.Id, c.Name, c.Note, c.Token, c.Enabled, c.SelfServiceEnabled, quota,
                 mine.Length, mine.Count(n => n.Status == EntryStatus.Enabled), used, expires, c.CreatedAt);
         }).ToList();
     }
@@ -83,9 +114,14 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
     public async Task<CustomerRow?> GetAsync(long id, CancellationToken ct)
         => (await ListAsync(ct)).FirstOrDefault(c => c.Id == id);
 
-    public async Task<CustomerRow> CreateAsync(string name, string? note, long? quotaBytes, CancellationToken ct)
+    public Task<CustomerRow> CreateAsync(string name, string? note, long? quotaBytes, CancellationToken ct)
+        => CreateAsync(new CustomerCreateRequest(name, note, quotaBytes, true, []), ct);
+
+    public async Task<CustomerRow> CreateAsync(CustomerCreateRequest request, CancellationToken ct)
     {
-        name = name.Trim();
+        var name = (request.Name ?? "").Trim();
+        var note = request.Note;
+        var quotaBytes = request.QuotaBytes;
         if (name.Length == 0) throw new InvalidOperationException("客户名不能为空");
         if (name.Length > 64) throw new InvalidOperationException("客户名最多 64 个字");
 
@@ -93,11 +129,29 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
         if (await db.Customers.AnyAsync(c => c.Name == name, ct))
             throw new InvalidOperationException($"已经有叫「{name}」的客户了");
 
-        var customer = new Customer { Name = name, Note = note?.Trim(), QuotaBytes = quotaBytes, Token = NewToken() };
+        var customer = new Customer
+        {
+            Name = name,
+            Note = note?.Trim(),
+            QuotaBytes = quotaBytes,
+            SelfServiceEnabled = request.SelfServiceEnabled,
+            Token = NewToken()
+        };
         db.Customers.Add(customer);
         await db.SaveChangesAsync(ct);
+
+        // 建的时候顺手挂节点：一次落库，省得再回列表里一个个分。
+        var assigned = 0;
+        var nodeIds = request.NodeIds.Distinct().ToArray();
+        if (nodeIds.Length > 0)
+        {
+            assigned = await db.IpEntries.Where(e => nodeIds.Contains(e.Id))
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.CustomerId, (long?)customer.Id)
+                    .SetProperty(e => e.UpdatedAt, DateTime.UtcNow), ct);
+        }
+
         return new CustomerRow(customer.Id, customer.Name, customer.Note, customer.Token, customer.Enabled,
-            customer.QuotaBytes, 0, 0, 0, null, customer.CreatedAt);
+            customer.SelfServiceEnabled, customer.QuotaBytes, assigned, assigned, 0, null, customer.CreatedAt);
     }
 
     public async Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, CancellationToken ct)
@@ -130,6 +184,14 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
         db.Customers.Remove(customer);
         await db.SaveChangesAsync(ct);
         return true;
+    }
+
+    public async Task<bool> SetSelfServiceAsync(long id, bool enabled, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        return await db.Customers.Where(c => c.Id == id)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.SelfServiceEnabled, enabled)
+                .SetProperty(c => c.UpdatedAt, DateTime.UtcNow), ct) > 0;
     }
 
     public async Task<string?> RotateTokenAsync(long id, CancellationToken ct)
@@ -212,6 +274,44 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
             .Select(g => new { Id = g.Key, Total = g.Sum(x => (long)(x.UplinkBytes + x.DownlinkBytes)), Days = g.Count() })
             .ToListAsync(ct);
         return rows.ToDictionary(r => r.Id, r => r.Days == 0 ? 0d : (double)r.Total / days);
+    }
+
+    public async Task<int> BatchEditAsync(CustomerBatchEdit edit, CancellationToken ct)
+    {
+        var ids = edit.Ids.Distinct().ToArray();
+        if (ids.Length == 0) return 0;
+        if (!edit.ChangeQuota && !edit.ChangeExpiry) return 0;
+
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var customers = await db.Customers.Where(c => ids.Contains(c.Id)).ToListAsync(ct);
+        foreach (var customer in customers)
+        {
+            if (edit.ChangeQuota) customer.QuotaBytes = edit.QuotaBytes;
+            if (edit.ChangeExpiry) customer.ExpiresAt = edit.ExpiresAt;
+            customer.UpdatedAt = DateTime.UtcNow;
+        }
+        await db.SaveChangesAsync(ct);
+        return customers.Count;
+    }
+
+    public async Task<int> BatchSetEnabledAsync(IReadOnlyCollection<long> ids, bool enabled, CancellationToken ct)
+    {
+        var list = ids.Distinct().ToArray();
+        if (list.Length == 0) return 0;
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        return await db.Customers.Where(c => list.Contains(c.Id))
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.Enabled, enabled)
+                .SetProperty(c => c.UpdatedAt, DateTime.UtcNow), ct);
+    }
+
+    public async Task<int> BatchDeleteAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
+    {
+        var list = ids.Distinct().ToArray();
+        if (list.Length == 0) return 0;
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        await db.IpEntries.Where(e => e.CustomerId != null && list.Contains(e.CustomerId.Value))
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.CustomerId, (long?)null), ct);
+        return await db.Customers.Where(c => list.Contains(c.Id)).ExecuteDeleteAsync(ct);
     }
 
     private static string NewToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();

@@ -1,0 +1,106 @@
+@using ExitLink.Application.Ops
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.PersonAdd" Size="Size.Small" />
+            <MudText Typo="Typo.h6">@Heading</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudTextField @bind-Value="_name" Label="客户名" Required="true" Variant="Variant.Outlined" MaxLength="64"
+                      Immediate="true" Class="mb-3" Error="@(_error is not null)" ErrorText="@_error" />
+        <MudTextField @bind-Value="_note" Label="备注（联系方式等，可空）" Variant="Variant.Outlined"
+                      MaxLength="256" Class="mb-3" />
+        <MudNumericField @bind-Value="_quota" T="double?" Label="总额度 GB（可空，留空表示不限制）"
+                         Variant="Variant.Outlined" Min="0" HideSpinButtons="true" Class="mb-3" />
+        @if (!_editing)
+        {
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">初始分配节点（可空，之后也能再改）</MudText>
+        <div style="max-height:22vh;overflow:auto" class="mb-1">
+            @if (Nodes.Count == 0)
+            {
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">还没有节点，建完客户后到「出口节点」页添加。</MudText>
+            }
+            @foreach (var node in Nodes)
+            {
+                <div class="d-flex align-center gap-2 py-1">
+                    <MudCheckBox T="bool" Value="@_nodeIds.Contains(node.Id)"
+                                 ValueChanged="@((bool v) => ToggleNode(node.Id, v))" Dense="true" Color="Color.Primary" />
+                    <span style="font-size:13px">@node.Label</span>
+                    @if (node.CustomerId is { })
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">现属 @(node.OwnerName ?? "其他客户")</MudChip>
+                    }
+                </div>
+            }
+        </div>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary mb-3">
+            选中的节点会挂到这个客户名下，用量就从这些节点里统计。
+        </MudText>
+        }
+        <MudSwitch @bind-Value="_selfService" T="bool" Color="Color.Primary" Label="生成自助地址" LabelPlacement="Placement.End" />
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+            关掉就不发 /me/… 地址，客户只能走订阅链接；之后可以在列表里重新开。
+        </MudText>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Submit" Disabled="_busy">@SubmitText</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public List<CustomerNodeOption> Nodes { get; set; } = [];
+    [Parameter] public string Heading { get; set; } = "新增客户";
+    [Parameter] public string SubmitText { get; set; } = "创建客户";
+    [Parameter] public string? NameValue { get; set; }
+    [Parameter] public string? NoteValue { get; set; }
+    [Parameter] public double? QuotaValue { get; set; }
+    [Parameter] public bool? SelfService { get; set; }
+
+    private bool _editing;
+
+    protected override void OnInitialized()
+    {
+        _editing = NameValue is not null;
+        _name = NameValue;
+        _note = NoteValue;
+        _quota = QuotaValue;
+        if (SelfService is { } s) _selfService = s;
+    }
+
+    private string? _name;
+    private string? _note;
+    private double? _quota;
+    private bool _selfService = true;
+    private HashSet<long> _nodeIds = [];
+
+    private void ToggleNode(long id, bool on)
+    {
+        if (on) _nodeIds.Add(id); else _nodeIds.Remove(id);
+    }
+    private bool _busy;
+    private string? _error;
+
+    private static string OwnerSuffix(CustomerNodeOption node)
+        => node.CustomerId is null ? "" : $"（现属 {node.OwnerName ?? "其他客户"}）";
+
+    private void Cancel() => Dialog.Cancel();
+
+    private void Submit()
+    {
+        var name = (_name ?? "").Trim();
+        if (name.Length == 0)
+        {
+            _error = "客户名不能为空";
+            return;
+        }
+        _error = null;
+        _busy = true;
+        Dialog.Close(DialogResult.Ok(
+            new CustomerCreateResult(name, _note, _quota, _selfService, _nodeIds.ToList())));
+    }
+}

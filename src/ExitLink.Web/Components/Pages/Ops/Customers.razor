@@ -22,19 +22,47 @@
             把节点分给客户，每个客户一个自助地址（看用量、到期、剩下的天数）。自助页只读，不暴露入口密码。
         </MudText>
     </div>
-    <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh"
-               OnClick="LoadAsync">刷新</MudButton>
+    <div class="d-flex align-center gap-2">
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh"
+                   OnClick="LoadAsync">刷新</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.PersonAdd" OnClick="CreateAsync">新增客户</MudButton>
+    </div>
 </div>
 
-<MudPaper Elevation="0" Class="pa-4 mb-3">
-    <div class="d-flex flex-wrap gap-2 align-center">
-        <MudTextField @bind-Value="_newName" Label="客户名" Variant="Variant.Outlined" MaxLength="64" Class="flex-grow-1" />
-        <MudTextField @bind-Value="_newNote" Label="备注（联系方式等，可空）" Variant="Variant.Outlined" MaxLength="256" Class="flex-grow-1" />
-        <MudNumericField @bind-Value="_newQuota" T="double?" Label="总配额 GB（可空）" Variant="Variant.Outlined" Min="0" Style="max-width:170px" />
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PersonAdd"
-                   OnClick="CreateAsync" Disabled="_busy">新增客户</MudButton>
+@if (_rows.Count > 0)
+{
+    <div class="cust-bar">
+        <span class="cust-count">
+            @if (_selected.Count == 0)
+            {
+                <span class="cust-hint">勾选左侧方框即可批量处理</span>
+            }
+            else
+            {
+                <span>已选 <b>@_selected.Count</b> 个客户</span>
+            }
+        </span>
+        <span class="cust-total">共 @_rows.Count 个客户</span>
+        <span class="cust-sep"></span>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(_selected.Count == 0)"
+                   OnClick="BatchQuotaAsync">批量设置配额 / 到期</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(_selected.Count != 1)"
+                   Title="一个节点只能归一个客户，所以这条一次只处理一个客户：请只勾一个"
+                   OnClick="BatchAssignAsync">分配节点</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(_selected.Count == 0)"
+                   OnClick="() => BatchEnabledAsync(true)">批量启用</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(_selected.Count == 0)"
+                   OnClick="() => BatchEnabledAsync(false)">批量停用</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" Disabled="@(_selected.Count == 0)"
+                   OnClick="BatchDeleteAsync">批量删除</MudButton>
+        <span style="flex:1"></span>
+        @if (_selected.Count > 0)
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearSelection">取消选择</MudButton>
+        }
     </div>
-</MudPaper>
+}
 
 @if (_loading)
 {
@@ -46,13 +74,14 @@ else if (_rows.Count == 0)
         <MudIcon Icon="@Icons.Material.Filled.Groups" Size="Size.Large" />
         <MudText Typo="Typo.body1">还没有客户</MudText>
         <MudText Typo="Typo.caption" Class="mud-text-secondary">
-            上面填个名字就能建；建完在「分配节点」里把节点勾给这个客户。
+            点右上角「新增客户」建一个；建的时候就能直接挑节点。
         </MudText>
     </MudPaper>
 }
 else
 {
-    <MudTable Items="_rows" Elevation="0" Dense="true" Hover="true" Class="app-table">
+    <MudTable Items="_rows" Elevation="0" Dense="true" Hover="true" Class="app-table"
+              MultiSelection="true" @bind-SelectedItems="_selected" RowClassFunc="@RowClass">
         <HeaderContent>
             <MudTh>客户</MudTh>
             <MudTh>节点</MudTh>
@@ -83,7 +112,14 @@ else
             </MudTd>
             <MudTd>@(context.ExpiresAt is { } e ? e.Add(Hours8).ToString("yyyy-MM-dd HH:mm") : "长期")</MudTd>
             <MudTd>
-                <code class="plog-code">/me/@context.Token</code>
+                @if (context.SelfServiceEnabled)
+                {
+                    <code class="plog-code">/me/@context.Token</code>
+                }
+                else
+                {
+                    <span class="mud-text-secondary">未开启</span>
+                }
             </MudTd>
             <MudTd>
                 <MudChip T="string" Size="Size.Small" Color="@(context.Enabled ? Color.Success : Color.Default)">
@@ -94,6 +130,7 @@ else
                 <MudButtonGroup Size="Size.Small" Variant="Variant.Text">
                     <MudButton OnClick="@(() => CopyAsync(context))" StartIcon="@Icons.Material.Filled.ContentCopy">复制</MudButton>
                     <MudMenu Label="更多" Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ExpandMore">
+                        <MudMenuItem OnClick="@(() => EditAsync(context))">编辑名称 / 备注 / 额度</MudMenuItem>
                         <MudMenuItem OnClick="@(() => AssignAsync(context))">分配节点</MudMenuItem>
                         <MudMenuItem OnClick="@(() => ToggleAsync(context))">@(context.Enabled ? "停用" : "启用")</MudMenuItem>
                         <MudMenuItem OnClick="@(() => RotateAsync(context))">重置自助地址</MudMenuItem>
@@ -147,9 +184,7 @@ else
     private bool _busy;
     private List<CustomerRow> _rows = [];
     private List<ForecastRow> _forecast = [];
-    private string? _newName;
-    private string? _newNote;
-    private double? _newQuota;
+    private HashSet<CustomerRow> _selected = [];
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
@@ -167,19 +202,160 @@ else
 
     private async Task CreateAsync()
     {
-        var name = (_newName ?? "").Trim();
-        if (name.Length == 0) { Snackbar.Add("先填客户名", Severity.Warning); return; }
-        _busy = true;
+        var nodes = await LoadNodeOptionsAsync();
+        var parameters = new DialogParameters { ["Nodes"] = nodes };
+        var dialog = await Dialogs.ShowAsync<CustomerCreateDialog>("新增客户", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is not { Canceled: false, Data: CustomerCreateResult r }) return;
+
         try
         {
-            var row = await CustomersSvc.CreateAsync(name, _newNote, _newQuota is { } g ? (long)(g * 1024 * 1024 * 1024) : null, CancellationToken.None);
-            await Ops.RecordAuditAsync("页面", "新建客户", "customer", row.Id, row.Name, null, CancellationToken.None);
-            _newName = _newNote = null; _newQuota = null;
-            Snackbar.Add($"已建客户「{row.Name}」，自助地址 /me/{row.Token}", Severity.Success);
+            var row = await CustomersSvc.CreateAsync(new CustomerCreateRequest(
+                r.Name, r.Note,
+                r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null,
+                r.SelfServiceEnabled, r.NodeIds), CancellationToken.None);
+            await Ops.RecordAuditAsync("页面", "新建客户", "customer", row.Id, row.Name,
+                r.NodeIds.Count > 0 ? $"初始节点 {r.NodeIds.Count} 个" : null, CancellationToken.None);
+            Snackbar.Add(r.SelfServiceEnabled
+                ? $"已建客户「{row.Name}」，自助地址 /me/{row.Token}"
+                : $"已建客户「{row.Name}」（未开启自助地址）", Severity.Success);
+            _selected.Clear();
             await LoadAsync();
         }
         catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
-        finally { _busy = false; }
+    }
+
+    private async Task<List<CustomerNodeOption>> LoadNodeOptionsAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var nodes = await db.IpEntries.AsNoTracking().OrderBy(e => e.Id)
+            .Select(e => new { e.Id, e.Remark, e.Address, e.Port, e.CustomerId })
+            .ToListAsync();
+        var names = await db.Customers.AsNoTracking().ToDictionaryAsync(c => c.Id, c => c.Name);
+        return nodes.Select(n => new CustomerNodeOption(n.Id,
+            $"#{n.Id} {(string.IsNullOrWhiteSpace(n.Remark) ? n.Address + ":" + n.Port : n.Remark)}",
+            n.CustomerId,
+            n.CustomerId is { } cid && names.TryGetValue(cid, out var nm) ? nm : null)).ToList();
+    }
+
+    private string RowClass(CustomerRow row, int index)
+        => _selected.Any(c => c.Id == row.Id) ? "cust-row-sel" : string.Empty;
+
+    private void ClearSelection() => _selected.Clear();
+
+    private async Task BatchQuotaAsync()
+    {
+        var ids = _selected.Select(c => c.Id).ToArray();
+        if (ids.Length == 0) return;
+
+        var parameters = new DialogParameters { ["Count"] = ids.Length };
+        var dialog = await Dialogs.ShowAsync<CustomerBatchQuotaDialog>("批量设置", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is not { Canceled: false, Data: CustomerBatchQuotaResult r }) return;
+        if (!r.ChangeQuota && !r.ChangeExpiry) return;
+
+        try
+        {
+            var changed = await CustomersSvc.BatchEditAsync(new CustomerBatchEdit(
+                ids,
+                r.ChangeQuota,
+                r.ChangeQuota ? (r.QuotaGb is { } g && g > 0 ? (long)(g * 1024 * 1024 * 1024) : null) : null,
+                r.ChangeExpiry,
+                r.ChangeExpiry ? r.ExpiresAt : null), CancellationToken.None);
+            await Ops.RecordAuditAsync("页面", "批量改客户配额/到期", "customer", null, $"{changed} 个客户",
+                $"配额 {(r.ChangeQuota ? (r.QuotaGb is { } g2 ? g2 + " GB" : "不限") : "不动")}；" +
+                $"到期 {(r.ChangeExpiry ? (r.ExpiresAt is { } e ? e.AddHours(8).ToString("yyyy-MM-dd") : "清空") : "不动")}",
+                CancellationToken.None);
+            Snackbar.Add($"已更新 {changed} 个客户", Severity.Success);
+            _selected.Clear();
+            await LoadAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task BatchAssignAsync()
+    {
+        if (_selected.Count == 0) return;
+        var nodes = await LoadNodeOptionsAsync();
+        var target = _selected.First();
+        var parameters = new DialogParameters
+        {
+            ["Options"] = nodes,
+            ["Count"] = _selected.Count,
+            ["CustomerName"] = target?.Name ?? "该客户",
+        };
+        var dialog = await Dialogs.ShowAsync<CustomerBatchAssignDialog>("分配节点", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is not { Canceled: false, Data: List<long> nodeIds } || nodeIds.Count == 0) return;
+
+        var customer = _selected.First();
+        try
+        {
+            await CustomersSvc.AssignNodesAsync(nodeIds, customer.Id, CancellationToken.None);
+            await Ops.RecordAuditAsync("页面", "批量分配节点", "customer", customer.Id, customer.Name,
+                $"{nodeIds.Count} 个节点", CancellationToken.None);
+            Snackbar.Add($"{nodeIds.Count} 个节点已挂到「{customer.Name}」名下", Severity.Success);
+            _selected.Clear();
+            await LoadAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task BatchEnabledAsync(bool enabled)
+    {
+        var ids = _selected.Select(c => c.Id).ToArray();
+        if (ids.Length == 0) return;
+        var changed = await CustomersSvc.BatchSetEnabledAsync(ids, enabled, CancellationToken.None);
+        await Ops.RecordAuditAsync("页面", enabled ? "批量启用客户" : "批量停用客户", "customer", null,
+            $"{changed} 个客户", null, CancellationToken.None);
+        Snackbar.Add($"已{(enabled ? "启用" : "停用")} {changed} 个客户", Severity.Success);
+        _selected.Clear();
+        await LoadAsync();
+    }
+
+    private async Task BatchDeleteAsync()
+    {
+        var picked = _selected.ToArray();
+        if (picked.Length == 0) return;
+        var names = string.Join("、", picked.Take(4).Select(c => c.Name));
+        if (picked.Length > 4) names += $" 等 {picked.Length} 个";
+        var confirm = await Dialogs.ShowMessageBox("批量删除客户",
+            $"删除 {picked.Length} 个客户（{names}）？节点不会被删，只是不再归这些客户。",
+            yesText: "删除", cancelText: "取消");
+        if (confirm != true) return;
+
+        var changed = await CustomersSvc.BatchDeleteAsync(picked.Select(c => c.Id).ToArray(), CancellationToken.None);
+        await Ops.RecordAuditAsync("页面", "批量删除客户", "customer", null, $"{changed} 个客户", null, CancellationToken.None);
+        Snackbar.Add($"已删除 {changed} 个客户", Severity.Success);
+        _selected.Clear();
+        await LoadAsync();
+    }
+
+    private async Task EditAsync(CustomerRow c)
+    {
+        var parameters = new DialogParameters
+        {
+            ["Heading"] = $"编辑「{c.Name}」",
+            ["NameValue"] = c.Name,
+            ["NoteValue"] = c.Note,
+            ["QuotaValue"] = c.QuotaBytes is { } q ? q / 1024d / 1024 / 1024 : (double?)null,
+            ["SelfService"] = c.SelfServiceEnabled,
+            ["SubmitText"] = "保存"
+        };
+        var dialog = await Dialogs.ShowAsync<CustomerCreateDialog>("编辑客户", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is not { Canceled: false, Data: CustomerCreateResult r }) return;
+
+        await CustomersSvc.UpdateAsync(c.Id, r.Name, r.Note,
+            r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null, c.Enabled, CancellationToken.None);
+        await CustomersSvc.SetSelfServiceAsync(c.Id, r.SelfServiceEnabled, CancellationToken.None);
+        await Ops.RecordAuditAsync("页面", "编辑客户", "customer", c.Id, r.Name, null, CancellationToken.None);
+        Snackbar.Add("已保存", Severity.Success);
+        await LoadAsync();
     }
 
     private string SelfUrl(CustomerRow c) => $"{Nav.BaseUri.TrimEnd('/')}/me/{c.Token}";

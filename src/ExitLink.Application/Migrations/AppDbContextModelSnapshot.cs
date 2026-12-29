@@ -109,6 +109,9 @@ namespace ExitLink.Application.Migrations
                     b.Property<bool>("Enabled")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -120,6 +123,11 @@ namespace ExitLink.Application.Migrations
 
                     b.Property<long?>("QuotaBytes")
                         .HasColumnType("INTEGER");
+
+                    b.Property<bool>("SelfServiceEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(true);
 
                     b.Property<string>("Token")
                         .IsRequired()

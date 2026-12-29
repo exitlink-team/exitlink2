@@ -628,7 +628,7 @@ public sealed class OpsService(
         if (sub is null)
         {
             var customer = await db.Customers.AsNoTracking().FirstOrDefaultAsync(c => c.Token == token, ct);
-            if (customer is null || !customer.Enabled) return null;
+            if (customer is null || !customer.Enabled || !customer.SelfServiceEnabled) return null;
 
             var mine = await db.IpEntries.AsNoTracking()
                 .Where(e => e.CustomerId == customer.Id && e.Status == EntryStatus.Enabled)
@@ -642,7 +642,8 @@ public sealed class OpsService(
                 customer.Name, customer.Token, customer.Enabled, mine.Count, mineUp, mineDown,
                 customer.QuotaBytes ?? (mine.Count > 0 && mine.All(n => n.QuotaBytes is not null)
                     ? mine.Sum(n => n.QuotaBytes!.Value) : null),
-                mine.Count == 0 ? null : mine.Min(n => n.ExpiresAt),
+                new[] { customer.ExpiresAt, mine.Count == 0 ? null : mine.Min(n => n.ExpiresAt) }
+                    .Where(x => x is not null).Min(),
                 customer.UpdatedAt,
                 mine.Select(n => LinkAliasName(n.Remark, n.Address, OutboundMode.Socks5Landing)).ToList());
         }

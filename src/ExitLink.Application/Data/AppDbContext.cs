@@ -154,6 +154,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.Name).IsRequired().HasMaxLength(64);
             e.Property(x => x.Note).HasMaxLength(256);
             e.Property(x => x.Token).IsRequired().HasMaxLength(64);
+            e.Property(x => x.SelfServiceEnabled).HasDefaultValue(true);
         });
 
         b.Entity<ApiToken>(e =>

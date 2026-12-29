@@ -15,8 +15,14 @@ public class Customer
 
     public bool Enabled { get; set; } = true;
 
+    /// <summary>是否发自助地址；关掉后 /me/{Token} 直接 404，适合只走订阅链接的客户。</summary>
+    public bool SelfServiceEnabled { get; set; } = true;
+
     /// <summary>该客户的总配额（字节，所有节点合计），空表示按节点各自算。</summary>
     public long? QuotaBytes { get; set; }
+
+    /// <summary>客户级到期日（整单到期），空表示只看各节点的到期。批量设到期写这里。</summary>
+    public DateTime? ExpiresAt { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
