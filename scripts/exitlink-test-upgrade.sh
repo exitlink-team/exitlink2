@@ -38,7 +38,15 @@ for arg in "$@"; do
 done
 [[ $MODE == tag && -z $TARGET_TAG ]] && die '--tag 后面要跟测试版号，例如 --tag v1.10.0-test.1'
 
-[[ $(id -u) -eq 0 ]] || die '请用 root 运行（sudo bash exitlink-test-upgrade.sh）'
+# 不是 root 就自己 sudo 重跑一次，别让用户卡在这句提示上；真起不来再报错并带上实际 uid 方便排查。
+UID_NOW=$(id -u 2>/dev/null || echo '?')
+if [[ $UID_NOW != 0 ]]; then
+    if command -v sudo >/dev/null 2>&1 && { sudo -n true 2>/dev/null || [[ -t 0 ]]; }; then
+        say "当前不是 root（uid=$UID_NOW），用 sudo 重跑一次"
+        exec sudo -E bash "$0" "$@"
+    fi
+    die "请用 root 运行（当前 uid=$UID_NOW；试 sudo bash $0）"
+fi
 command -v curl >/dev/null 2>&1 || die '缺 curl，先装：apt-get update && apt-get install -y curl ca-certificates（CentOS 用 yum）'
 
 # ---------------- 本机现状 ----------------
