@@ -72,7 +72,8 @@ public sealed class PacketCaptureService(ILogger<PacketCaptureService> log)
             }
             catch (Exception ex)
             {
-                _job = job with { Done = true, Error = $"服务器上没有 tcpdump（{ex.GetType().Name}），先装：apt-get install -y tcpdump 或 yum install -y tcpdump" };
+                log.LogWarning(ex, "启动 tcpdump 失败");
+                _job = job with { Done = true, Error = "服务器上没有 tcpdump（或没有执行权限），先装：apt-get install -y tcpdump / yum install -y tcpdump" };
             }
 
             return _job;
