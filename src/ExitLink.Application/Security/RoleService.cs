@@ -76,14 +76,17 @@ public sealed class RoleService(IDbContextFactory<AppDbContext> dbf) : IRoleServ
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
         await EnsureDefaultsAsync(db, ct);
-        var user = string.IsNullOrWhiteSpace(username) ? null : await db.Users.FirstOrDefaultAsync(u => u.Username == username, ct);
-        var roleName = user?.Role ?? PermissionCatalog.AdminRole;
+        var user = string.IsNullOrWhiteSpace(username)
+            ? null
+            : await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == username, ct);
+        // 找不到账号就按「没有任何权限」处理，绝不再回退成 admin——回退成 admin 等于谁都能看全站。
+        if (user is null) return (string.Empty, []);
+        var roleName = string.IsNullOrWhiteSpace(user.Role) ? PermissionCatalog.AdminRole : user.Role.Trim();
         if (roleName.Equals(PermissionCatalog.AdminRole, StringComparison.OrdinalIgnoreCase))
             return (roleName, PermissionCatalog.Parse(PermissionCatalog.AllKeys));
-        var role = await db.Roles.FirstOrDefaultAsync(r => r.Name == roleName, ct);
-        return role is null
-            ? (PermissionCatalog.AdminRole, PermissionCatalog.Parse(PermissionCatalog.AllKeys))
-            : (roleName, PermissionCatalog.Parse(role.Permissions));
+        var role = await db.Roles.AsNoTracking().FirstOrDefaultAsync(r => r.Name == roleName, ct);
+        // 角色被删/改名对不上时同样按无权处理，宁可让管理员去修，也不能放开全站。
+        return role is null ? (roleName, []) : (roleName, PermissionCatalog.Parse(role.Permissions));
     }
 
     public async Task<List<string>> NamesAsync(CancellationToken ct)

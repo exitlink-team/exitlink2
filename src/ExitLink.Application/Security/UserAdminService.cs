@@ -12,7 +12,7 @@ public interface IUserAdminService
 {
     Task<List<UserRow>> ListAsync(string? me, CancellationToken ct);
     Task CreateAsync(string name, string password, string role, CancellationToken ct);
-    Task SetRoleAsync(long id, string role, CancellationToken ct);
+    Task SetRoleAsync(long id, string role, string? me, CancellationToken ct);
     Task ResetPasswordAsync(long id, string password, CancellationToken ct);
     Task SetEnabledAsync(long id, bool enabled, CancellationToken ct);
     Task DeleteAsync(long id, string? me, CancellationToken ct);
@@ -47,10 +47,13 @@ public sealed class UserAdminService(
         await db.SaveChangesAsync(ct);
     }
 
-    public async Task SetRoleAsync(long id, string role, CancellationToken ct)
+    public async Task SetRoleAsync(long id, string role, string? me, CancellationToken ct)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct) ?? throw new InvalidOperationException("账号不存在");
+        // 自己的角色不能自己改：既防手滑给自己提权，也防把自己锁在门外。
+        if (!string.IsNullOrWhiteSpace(me) && string.Equals(user.Username, me, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("不能改自己的角色，让另一个管理员来改");
         if (!await db.Roles.AnyAsync(r => r.Name == role, ct)) throw new InvalidOperationException("没有这个角色");
         if (user.Username == "admin" && role != PermissionCatalog.AdminRole)
             throw new InvalidOperationException("初始 admin 账号必须保留管理员角色，另建一个账号给其他人");

@@ -97,18 +97,20 @@
         </AuthorizeView>
     </MudAppBar>
 
-    <MudDrawer Open="true" Elevation="0" ClipMode="DrawerClipMode.Always"
-               Variant="DrawerVariant.Persistent" Class="app-shell-drawer">
-        <NavMenu />
-    </MudDrawer>
+    <CascadingValue Value="_perms" IsFixed="false">
+        <MudDrawer Open="true" Elevation="0" ClipMode="DrawerClipMode.Always"
+                   Variant="DrawerVariant.Persistent" Class="app-shell-drawer">
+            <NavMenu />
+        </MudDrawer>
 
-    <MudMainContent Class="app-main-content">
-        <MudContainer MaxWidth="MaxWidth.False" Class="app-content pa-4">
-            <CascadingValue Value="Updates.Check">
-                @Body
-            </CascadingValue>
-        </MudContainer>
-    </MudMainContent>
+        <MudMainContent Class="app-main-content">
+            <MudContainer MaxWidth="MaxWidth.False" Class="app-content pa-4">
+                <CascadingValue Value="Updates.Check">
+                    @Body
+                </CascadingValue>
+            </MudContainer>
+        </MudMainContent>
+    </CascadingValue>
 </MudLayout>
 
 <AiAssistant />
@@ -169,11 +171,32 @@
 
     private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
     {
-        _ = InvokeAsync(() =>
+        _ = InvokeAsync(async () =>
         {
-            GuardNav(e.Location);
+            // 每次换页都重新读一次角色权限：管理员刚改完权限，正在用的人下一次点菜单就生效，
+            // 不用等退出重登。
+            await RefreshPermsAsync(e.Location);
             StateHasChanged();
         });
+    }
+
+    /// <summary>按当前登录名重新解析角色与板块权限；变化了才刷新界面。</summary>
+    private async Task RefreshPermsAsync(string? uri = null)
+    {
+        try
+        {
+            var state = await AuthState.GetAuthenticationStateAsync();
+            var me = state.User.Identity?.Name ?? "";
+            if (me.Length == 0) return;
+            var (role, perms) = await RoleGate.ResolveAsync(me, CancellationToken.None);
+            var changed = _perms is null || !_perms.SetEquals(perms) || _myRole != role;
+            _me = me;
+            _myRole = role;
+            _perms = perms;
+            if (changed) StateHasChanged();
+            GuardNav(uri ?? Nav.Uri);
+        }
+        catch { /* 库忙/未登录：保留上一轮权限，不放开也不误踢 */ }
     }
 
     private async Task LoadNoticesAsync()

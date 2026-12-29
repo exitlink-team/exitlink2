@@ -52,19 +52,8 @@
 </MudNavMenu>
 
 @code {
-    private HashSet<string>? _perms;
+    /// <summary>由 MainLayout 级联下来，换页时随权限变化刷新；null 表示还没解析出来，只显示仪表盘。</summary>
+    [CascadingParameter] private HashSet<string>? Perms { get; set; }
 
-    protected override async Task OnParametersSetAsync()
-    {
-        if (_perms is not null) return;
-        try
-        {
-            var state = await AuthState.GetAuthenticationStateAsync();
-            if (state.User.Identity?.Name is { Length: > 0 } name)
-                (_, _perms) = await RoleGate.ResolveAsync(name, CancellationToken.None);
-        }
-        catch { /* 未登录时全部按无权处理，登录后再显现 */ }
-    }
-
-    private bool Can(string key) => _perms is null ? key == "dashboard" : _perms.Contains(key);
+    private bool Can(string key) => Perms?.Contains(key) == true;
 }

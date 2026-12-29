@@ -108,7 +108,8 @@ else
                         <td>
                             <MudSelect T="string" Value="u.Role" ValueChanged="@(v => SetRoleAsync(u, v))" Dense="true"
                                        Variant="Variant.Outlined" Margin="Margin.Dense" Class="role-select"
-                                       Disabled="@(u.Name == "admin")">
+                                       Disabled="@(u.IsMe)"
+                                       title="@(u.IsMe ? "自己的角色不能自己改，让另一个管理员来改" : "换角色")">
                                 @foreach (var r in _roleNames)
                                 {
                                     <MudSelectItem T="string" Value="@r">@r</MudSelectItem>
@@ -157,13 +158,18 @@ else
                             <span class="role-users">@r.Users 个账号</span>
                         </div>
                         <div class="role-tools">
-                            <button class="role-icon" title="@(r.IsSystem ? "内置角色，只能看不能改" : "编辑名称和备注")"
-                                    disabled="@r.IsSystem" @onclick="@(() => EditRoleAsync(r))">
+                            <button class="role-icon"
+                                    title="@(r.IsSystem ? "内置角色，只能看不能改"
+                                             : IsMyRole(r) ? "这是你自己在用的角色，不能自己改，换个管理员账号来改"
+                                             : "编辑名称和备注")"
+                                    disabled="@(r.IsSystem || IsMyRole(r))" @onclick="@(() => EditRoleAsync(r))">
                                 <MudIcon Icon="@Icons.Material.Filled.EditNote" Size="Size.Small" />
                             </button>
                             @if (!r.IsSystem)
                             {
-                                <button class="role-icon role-icon-danger" title="删除角色" @onclick="@(() => DeleteRoleAsync(r))">
+                                <button class="role-icon role-icon-danger"
+                                        title="@(IsMyRole(r) ? "这是你自己在用的角色，不能删" : "删除角色")"
+                                        disabled="@IsMyRole(r)" @onclick="@(() => DeleteRoleAsync(r))">
                                     <MudIcon Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" />
                                 </button>
                             }
@@ -175,8 +181,9 @@ else
                         {
                             var on = r.Perms.Contains(item.Key);
                             <button type="button" class="perm-chip @(on ? "on" : "")"
-                                    disabled="@(r.Name == PermissionCatalog.AdminRole)"
-                                    title="@item.Hint" @onclick="@(() => TogglePermAsync(r, item.Key, !on))">
+                                    disabled="@(r.Name == PermissionCatalog.AdminRole || IsMyRole(r))"
+                                    title="@(IsMyRole(r) ? "这是你自己的角色，权限不能自己改" : item.Hint)"
+                                    @onclick="@(() => TogglePermAsync(r, item.Key, !on))">
                                 <span class="perm-dot"></span>@item.Label
                             </button>
                         }
@@ -262,7 +269,7 @@ else
         if (u.Role == role) return;
         try
         {
-            await UserSvc.SetRoleAsync(u.Id, role, CancellationToken.None);
+            await UserSvc.SetRoleAsync(u.Id, role, _me, CancellationToken.None);
             Snackbar.Add($"「{u.Name}」现在是 {role}", Severity.Success);
             await LoadAsync();
         }
@@ -309,8 +316,12 @@ else
         catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
     }
 
+    /// <summary>这个角色是不是「我」当前在用的——自己不能给自己改角色/权限。</summary>
+    private bool IsMyRole(RoleRow role) => string.Equals(role.Name, _myRole, StringComparison.OrdinalIgnoreCase);
+
     private async Task TogglePermAsync(RoleRow role, string key, bool on)
     {
+        if (IsMyRole(role)) { Snackbar.Add("不能改自己角色的权限，换一个管理员账号来改", Severity.Warning); return; }
         var perms = role.Perms.ToHashSet();
         if (on) perms.Add(key); else perms.Remove(key);
         try

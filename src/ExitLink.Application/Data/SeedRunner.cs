@@ -19,7 +19,8 @@ public sealed class SeedRunner(AppDbContext db, ILogger<SeedRunner> log, Default
         var protocols = await db.Protocols.CountAsync(ct);
         if (users == 0 && gateways == 0 && protocols == 0 && !await db.IpEntries.AnyAsync(ct))
             return false;
-        if (users != 1 || gateways != 1 || (protocols != 3 && protocols != 5))
+        // v1.10 起支持多账号，users 可能大于 1；只要没有账号才算缺数据。
+        if (users < 1 || gateways != 1 || (protocols != 3 && protocols != 5))
             throw new InvalidOperationException("初始化数据不完整，请检查数据库或从备份恢复。");
 
         // 3 = 旧版（VLESS/VMess/SOCKS）安装：补上 HTTP/HTTPS 协议行，并把新入站并进已保存的模板。
