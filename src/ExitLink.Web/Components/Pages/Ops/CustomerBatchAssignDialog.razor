@@ -2,41 +2,51 @@
 
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">批量分配节点</MudText>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.Dns" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">分配节点</div>
+                <div class="dlg-sub">勾上的节点会挂到 <b>@CustomerName</b> 名下</div>
+            </div>
+        </div>
     </TitleContent>
     <DialogContent>
-        <MudText Typo="Typo.body2" Class="mud-text-secondary mb-2">
-            勾上的节点会挂到 @CustomerName 名下；一个节点只能归一个客户，标了「现属 某人」的会从这个客户名下转过来（原来的客户就少这一个节点）。
-        </MudText>
-        <div style="max-height:46vh;overflow:auto">
-            @foreach (var option in Options)
-            {
-                <div class="d-flex align-center gap-2 py-1">
-                    <MudCheckBox T="bool" Value="@_selected.Contains(option.Id)"
-                                 ValueChanged="@((bool v) => Toggle(option.Id, v))" Dense="true" Color="Color.Primary" />
-                    <span>@option.Label</span>
-                    @if (option.CustomerId is { })
-                    {
-                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">
-                            现属 @(option.OwnerName ?? "其他客户")
-                        </MudChip>
-                    }
-                </div>
-            }
-        </div>
-        @if (Count != 1)
+        @if (Options.Count == 0)
         {
-            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">
-                分配节点一次只能选一个客户（一个节点只能归一个客户），当前勾了 @Count 个。
-            </MudAlert>
+            <div class="dlg-empty">还没有任何节点，先到「出口节点」页添加。</div>
         }
+        else
+        {
+            <div class="node-list">
+                @foreach (var option in Options)
+                {
+                    <div class="node-row @(_selected.Contains(option.Id) ? "node-row-on" : "")"
+                         @onclick="@(() => Toggle(option.Id, !_selected.Contains(option.Id)))">
+                        <MudCheckBox T="bool" Value="@_selected.Contains(option.Id)" Dense="true" Color="Color.Primary"
+                                     ValueChanged="@((bool v) => Toggle(option.Id, v))" />
+                        <span class="node-name">@option.Label</span>
+                        @if (option.CustomerId is { })
+                        {
+                            <span class="node-tag node-tag-warn">现属 @(option.OwnerName ?? "其他客户")</span>
+                        }
+                        else
+                        {
+                            <span class="node-tag">未分配</span>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        <div class="dlg-hint">一个节点只能归一个客户，标了「现属」的会从原客户名下转过来（原客户就少这一个节点）。</div>
     </DialogContent>
     <DialogActions>
-        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Submit"
-                   Disabled="@(_selected.Count == 0 || Count != 1)">
-            挂到这个客户
-        </MudButton>
+        <div class="dlg-actions">
+            <span class="dlg-count">已选 <b>@_selected.Count</b> 个节点</span>
+            <span style="flex:1"></span>
+            <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Submit"
+                       Disabled="@(_selected.Count == 0 || Count != 1)">挂到这个客户</MudButton>
+        </div>
     </DialogActions>
 </MudDialog>
 

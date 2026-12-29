@@ -398,13 +398,7 @@ else
 
     private async Task AssignAsync(CustomerRow c)
     {
-        await using var db = await DbFactory.CreateDbContextAsync();
-        var nodes = await db.IpEntries.AsNoTracking().OrderBy(e => e.Id)
-            .Select(e => new { e.Id, e.Remark, e.Address, e.Port, e.CustomerId })
-            .ToListAsync();
-        var options = nodes.Select(n => new CustomerNodeOption(n.Id,
-            $"#{n.Id} {(string.IsNullOrWhiteSpace(n.Remark) ? n.Address + ":" + n.Port : n.Remark)}",
-            n.CustomerId)).ToList();
+        var options = await LoadNodeOptionsAsync();
         var parameters = new DialogParameters
         {
             ["Options"] = options,

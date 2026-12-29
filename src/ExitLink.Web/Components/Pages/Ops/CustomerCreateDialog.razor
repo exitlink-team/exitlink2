@@ -3,9 +3,12 @@
 
 <MudDialog>
     <TitleContent>
-        <div class="d-flex align-center gap-2">
-            <MudIcon Icon="@Icons.Material.Filled.PersonAdd" Size="Size.Small" />
-            <MudText Typo="Typo.h6">@Heading</MudText>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.PersonAdd" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">@Heading</div>
+                <div class="dlg-sub">一个客户对应一个自助地址，用量按分配到的节点统计</div>
+            </div>
         </div>
     </TitleContent>
     <DialogContent>
@@ -18,32 +21,35 @@
         @if (!_editing)
         {
         <MudText Typo="Typo.caption" Class="mud-text-secondary">初始分配节点（可空，之后也能再改）</MudText>
-        <div style="max-height:22vh;overflow:auto" class="mb-1">
+        <div class="node-list mb-2">
             @if (Nodes.Count == 0)
             {
-                <MudText Typo="Typo.caption" Class="mud-text-secondary">还没有节点，建完客户后到「出口节点」页添加。</MudText>
+                <div class="dlg-empty">还没有节点，建完客户后到「出口节点」页添加。</div>
             }
             @foreach (var node in Nodes)
             {
-                <div class="d-flex align-center gap-2 py-1">
-                    <MudCheckBox T="bool" Value="@_nodeIds.Contains(node.Id)"
-                                 ValueChanged="@((bool v) => ToggleNode(node.Id, v))" Dense="true" Color="Color.Primary" />
-                    <span style="font-size:13px">@node.Label</span>
+                <div class="node-row @(_nodeIds.Contains(node.Id) ? "node-row-on" : "")"
+                     @onclick="@(() => ToggleNode(node.Id, !_nodeIds.Contains(node.Id)))">
+                    <MudCheckBox T="bool" Value="@_nodeIds.Contains(node.Id)" Dense="true" Color="Color.Primary"
+                                 ValueChanged="@((bool v) => ToggleNode(node.Id, v))" />
+                    <span class="node-name">@node.Label</span>
                     @if (node.CustomerId is { })
                     {
-                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">现属 @(node.OwnerName ?? "其他客户")</MudChip>
+                        <span class="node-tag node-tag-warn">现属 @(node.OwnerName ?? "其他客户")</span>
+                    }
+                    else
+                    {
+                        <span class="node-tag">未分配</span>
                     }
                 </div>
             }
         </div>
-        <MudText Typo="Typo.caption" Class="mud-text-secondary mb-3">
-            选中的节点会挂到这个客户名下，用量就从这些节点里统计。
-        </MudText>
+        <div class="dlg-hint mb-3">选中的节点会挂到这个客户名下，用量就从这些节点里统计。</div>
         }
-        <MudSwitch @bind-Value="_selfService" T="bool" Color="Color.Primary" Label="生成自助地址" LabelPlacement="Placement.End" />
-        <MudText Typo="Typo.caption" Class="mud-text-secondary">
-            关掉就不发 /me/… 地址，客户只能走订阅链接；之后可以在列表里重新开。
-        </MudText>
+        <div class="dlg-switch">
+            <MudSwitch @bind-Value="_selfService" T="bool" Color="Color.Primary" Label="生成自助地址" LabelPlacement="Placement.End" />
+            <div class="dlg-hint" style="margin:0">关掉就不发 /me/… 地址，客户只能走订阅链接；之后可以在列表里重新开。</div>
+        </div>
     </DialogContent>
     <DialogActions>
         <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
