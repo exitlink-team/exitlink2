@@ -171,16 +171,40 @@ internal sealed class GuardianWorker(
                     if (entry.HealthFailures >= FailureThreshold)
                     {
                         var removed = false;
+                        Domain.Entities.IpEntry? switchedTo = null;
                         if (entry.AutoRemoveOnFailure)
                         {
-                            await DisableAsync(entry, $"上游连续失败 {entry.HealthFailures} 次：{entry.HealthError}", ct);
+                            // 配了备用节点：主节点判死时先把备用顶上去，再下线主节点，客户不中断。
+                            if (entry.BackupEntryId is { } backupId && backupId != entry.Id)
+                            {
+                                var backup = await db.IpEntries.FirstOrDefaultAsync(e => e.Id == backupId, ct);
+                                if (backup is { Status: EntryStatus.Disabled })
+                                {
+                                    await SetStatusAsync(backup, EntryStatus.Enabled, ct);
+                                    backup.HealthFailures = 0;
+                                    backup.HealthError = null;
+                                    backup.AutoDisabledReason = null;
+                                    backup.LastProbeOk = null;
+                                    backup.UpdatedAt = DateTime.UtcNow;
+                                    switchedTo = backup;
+                                }
+                            }
+
+                            await DisableAsync(entry,
+                                switchedTo is null
+                                    ? $"上游连续失败 {entry.HealthFailures} 次：{entry.HealthError}"
+                                    : $"上游连续失败 {entry.HealthFailures} 次，已切备用 #{switchedTo.Id}", ct);
                             removed = true;
                         }
 
-                        await AlertAsync(target, new AlertEvent(removed ? "entry-removed" : "entry-unhealthy",
-                            removed ? "上游异常，节点已自动摘除" : "上游异常（节点未摘除）",
+                        var failoverNote = switchedTo is null
+                            ? ""
+                            : $"已自动启用备用节点 {Alias(switchedTo)}（{switchedTo.Address}:{switchedTo.Port}），主节点下线。";
+                        await AlertAsync(target, new AlertEvent(
+                            switchedTo is null ? (removed ? "entry-removed" : "entry-unhealthy") : "entry-failover",
+                            switchedTo is null ? (removed ? "上游异常，节点已自动摘除" : "上游异常（节点未摘除）") : "上游异常，已切到备用节点",
                             $"节点 {Alias(entry)} → {entry.Address}:{entry.Port} 连续 {entry.HealthFailures} 次失败：{entry.HealthError}。" +
-                            (removed ? "该节点开了自动摘除，已从入口下线。" : "该节点没开自动摘除，只在告警，状态未改动。"),
+                            (removed ? failoverNote + "该节点开了自动摘除，已从入口下线。" : "该节点没开自动摘除，只在告警，状态未改动。"),
                             removed ? AlertLevel.Critical : AlertLevel.Warning, entry.Id),
                             HealthAlertWindow, db, ct);
                         changed = true;
@@ -262,6 +286,15 @@ internal sealed class GuardianWorker(
                     days <= 2 ? AlertLevel.Critical : AlertLevel.Warning), QuotaAlertWindow, db, ct);
             }
         }
+    }
+
+    private async Task SetStatusAsync(Domain.Entities.IpEntry entry, EntryStatus status, CancellationToken ct)
+    {
+        using var scope = scopes.CreateScope();
+        var entries = scope.ServiceProvider.GetRequiredService<IIpEntryService>();
+        await entries.ChangeStatusAsync(entry.Id, status, ct);
+        entry.Status = status;
+        log.LogInformation("节点 {Id}({Alias}) 状态改为 {Status}", entry.Id, Alias(entry), status);
     }
 
     private async Task DisableAsync(Domain.Entities.IpEntry entry, string reason, CancellationToken ct)

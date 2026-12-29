@@ -285,7 +285,8 @@ public sealed class OpsService(
     public async Task<SubscriptionPayload?> BuildPayloadAsync(string token, SubscriptionFormat format, CancellationToken ct)
     {
         var sub = await db.Subscriptions.FirstOrDefaultAsync(s => s.Token == token && s.Enabled, ct);
-        if (sub is null) return null;
+        // 客户自助页的 /sub/{客户token} 也要能直接用：按该客户名下启用的节点生成。
+        if (sub is null) return await BuildCustomerPayloadAsync(token, format, ct);
 
         var query = db.IpEntries.AsNoTracking()
             .Where(e => e.Status == EntryStatus.Enabled)
@@ -315,7 +316,62 @@ public sealed class OpsService(
         if (nodes.Count == 0)
             return new SubscriptionPayload(string.Empty, "text/plain; charset=utf-8", "exitlink.txt", 0, up, down, quota, expires);
 
-        var share = await entries.BuildLinkShareInfosAsync(ids, ct);
+        // 个别节点入站账号没写完时不能让整条订阅 500：能出几条出几条。
+        IReadOnlyList<IpEntryLinkShareInfo> share;
+        try { share = await entries.BuildLinkShareInfosAsync(ids, ct); }
+        catch { share = Array.Empty<IpEntryLinkShareInfo>(); }
+        var lines = new List<string>();
+        foreach (var info in share)
+        {
+            var source = format == SubscriptionFormat.Rocket ? info.RocketLinks : info.Links;
+            lines.AddRange(source.Where(kv => format != SubscriptionFormat.Rocket || IsHttpLike(kv.Key)).Select(kv => kv.Value));
+        }
+
+        var body = string.Join('\n', lines.Where(l => !string.IsNullOrWhiteSpace(l)));
+        if (format == SubscriptionFormat.Plain)
+            return new SubscriptionPayload(body, "text/plain; charset=utf-8", "exitlink.txt", nodes.Count, up, down, quota, expires);
+
+        var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(body));
+        return new SubscriptionPayload(encoded, "text/plain; charset=utf-8", "exitlink.txt", nodes.Count, up, down, quota, expires);
+    }
+
+    /// <summary>客户 token 的订阅：客户名下所有启用节点，配额取客户总配额（没设就用节点配额之和）。</summary>
+    private async Task<SubscriptionPayload?> BuildCustomerPayloadAsync(string token, SubscriptionFormat format, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(token) || token.Length > 64) return null;
+        var customer = await db.Customers.FirstOrDefaultAsync(c => c.Token == token, ct);
+        if (customer is null || !customer.Enabled || !customer.SelfServiceEnabled) return null;
+
+        var nodes = await db.IpEntries.AsNoTracking()
+            .Where(e => e.CustomerId == customer.Id && e.Status == EntryStatus.Enabled)
+            .Include(e => e.Protocols).ThenInclude(p => p.Protocol)
+            .AsSplitQuery()
+            .OrderBy(e => e.Id)
+            .ToListAsync(ct);
+
+        var ids = nodes.Select(n => n.Id).ToArray();
+        var usage = await DailyTotalsAsync(ids, ct);
+        var up = ids.Sum(id => usage.GetValueOrDefault(id).Up);
+        var down = ids.Sum(id => usage.GetValueOrDefault(id).Down);
+        var quota = customer.QuotaBytes ?? (nodes.Count > 0 && nodes.All(n => n.QuotaBytes is not null)
+            ? nodes.Sum(n => n.QuotaBytes!.Value) : (long?)null);
+        var expires = new[] { customer.ExpiresAt, nodes.Count == 0 ? null : nodes.Min(n => n.ExpiresAt) }
+            .Where(x => x is not null).Min();
+
+        if (format == SubscriptionFormat.Clash)
+        {
+            var gateway = await db.GatewayConfigs.AsNoTracking().FirstAsync(ct);
+            return new SubscriptionPayload(RenderClash(nodes, gateway), "text/yaml; charset=utf-8",
+                $"exitlink-{customer.Name}.yaml", nodes.Count, up, down, quota, expires);
+        }
+
+        if (nodes.Count == 0)
+            return new SubscriptionPayload(string.Empty, "text/plain; charset=utf-8", "exitlink.txt", 0, up, down, quota, expires);
+
+        // 个别节点入站账号没写完时不能让整条订阅 500：能出几条出几条。
+        IReadOnlyList<IpEntryLinkShareInfo> share;
+        try { share = await entries.BuildLinkShareInfosAsync(ids, ct); }
+        catch { share = Array.Empty<IpEntryLinkShareInfo>(); }
         var lines = new List<string>();
         foreach (var info in share)
         {

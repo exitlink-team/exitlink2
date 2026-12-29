@@ -133,6 +133,7 @@ builder.Services.AddSingleton<IPasswordHasher<SystemUser>, PasswordHasher<System
 builder.Services.AddSingleton<IPasswordHasherService, PasswordHasherService>();
 builder.Services.AddSingleton<IOnlineSnapshotService, OnlineSnapshotService>();
 builder.Services.AddSingleton<NodeProbeService>();
+builder.Services.AddScoped<BackupService>();
 builder.Services.AddSingleton<TrafficHistory>();
 builder.Services.AddSingleton<MonitoringService>();
 builder.Services.AddSingleton<XrayTrafficSnapshotProvider>();

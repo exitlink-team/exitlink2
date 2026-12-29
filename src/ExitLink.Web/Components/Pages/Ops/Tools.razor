@@ -1,0 +1,116 @@
+@page "/ops/tools"
+@attribute [Authorize]
+@using ExitLink.Web.Services
+@inject BackupService Backup
+@inject ISnackbar Snackbar
+
+<PageTitle>工具箱 - ExitLink</PageTitle>
+
+<section class="app-page">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">运维中心</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">工具箱</MudText>
+            <div class="app-page-subtitle">加密备份 / 30 秒抓包 / 只读 API 令牌。都在服务器本机执行，不需要额外装组件。</div>
+        </div>
+    </div>
+
+    <MudGrid Spacing="3">
+        <MudItem xs="12" md="7">
+            <MudPaper Class="app-panel" Elevation="0">
+                <div class="tool-head">
+                    <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.Shield" /></div>
+                    <div>
+                        <div class="app-section-title">加密备份 / 恢复</div>
+                        <div class="app-section-note">把网关设置、节点、客户、流量、订阅、令牌打成一个加密包；换机器或误删都能整包拉回来。</div>
+                    </div>
+                </div>
+
+                <MudTextField @bind-Value="_backupPassword" Label="备份口令（至少 8 位）" Variant="Variant.Outlined"
+                              InputType="InputType.Password" Immediate="true" Class="mt-3" />
+                <div class="tool-actions">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Download"
+                               Disabled="@_busy" OnClick="ExportAsync">生成备份包</MudButton>
+                    @if (_backupBytes is not null)
+                    {
+                        <a class="tool-link" href="@($"data:application/octet-stream;base64,{Convert.ToBase64String(_backupBytes)}")"
+                           download="exitlink-backup.elbk">下载 exitlink-backup.elbk（@(_backupBytes.Length / 1024) KB）</a>
+                    }
+                </div>
+
+                <MudDivider Class="my-4" />
+
+                <div class="app-section-title">从备份恢复</div>
+                <div class="app-section-note">恢复会覆盖同名节点 / 客户 / 令牌；勾了「先清空」就是整套替换（慎用）。</div>
+                <MudFileUpload T="IBrowserFile" FilesChanged="OnBackupPicked" Accept=".elbk,.bin" Class="mt-2">
+                    <ActivatorContent>
+                        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.UploadFile" Color="Color.Default">
+                            选择备份文件（.elbk）
+                        </MudButton>
+                    </ActivatorContent>
+                </MudFileUpload>
+                <MudTextField @bind-Value="_restorePassword" Label="备份口令" Variant="Variant.Outlined"
+                              InputType="InputType.Password" Immediate="true" Class="mt-3" />
+                <MudCheckBox @bind-Value="_wipeBeforeRestore" Label="恢复前先清空现有节点、客户、流量、令牌" Color="Color.Error" />
+                <div class="tool-actions">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Warning" StartIcon="@Icons.Material.Filled.Restore"
+                               Disabled="@(_busy || _restoreFile is null)" OnClick="RestoreAsync">开始恢复</MudButton>
+                    @if (_restoreFile is not null) { <span class="tool-hint">已选：@_restoreFile.Name（@(_restoreFile.Size / 1024) KB）</span> }
+                </div>
+                @if (_restoreResult is not null)
+                {
+                    <MudAlert Severity="Severity.Success" Class="mt-3" Dense="true">@_restoreResult</MudAlert>
+                }
+            </MudPaper>
+        </MudItem>
+
+    </MudGrid>
+</section>
+
+@code {
+    private string _backupPassword = "";
+    private byte[]? _backupBytes;
+    private IBrowserFile? _restoreFile;
+    private string _restorePassword = "";
+    private bool _wipeBeforeRestore;
+    private string? _restoreResult;
+    private bool _busy;
+
+    private async Task ExportAsync()
+    {
+        _busy = true;
+        try
+        {
+            _backupBytes = await Backup.ExportAsync(_backupPassword, CancellationToken.None);
+            Snackbar.Add($"备份包已生成（{_backupBytes.Length / 1024} KB），点右边链接下载", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally { _busy = false; }
+    }
+
+    private void OnBackupPicked(IBrowserFile file) => _restoreFile = file;
+
+    private async Task RestoreAsync()
+    {
+        if (_restoreFile is null) return;
+        _busy = true;
+        _restoreResult = null;
+        try
+        {
+            using var ms = new MemoryStream();
+            await _restoreFile.OpenReadStream(32 * 1024 * 1024).CopyToAsync(ms);
+            var result = await Backup.ImportAsync(ms.ToArray(), _restorePassword, _wipeBeforeRestore, CancellationToken.None);
+            _restoreResult = $"恢复完成：备份版本 {result.Version}（导出时间 {result.ExportedAt.ToLocalTime():yyyy-MM-dd HH:mm}），" +
+                             $"节点 {result.Entries} 个、客户 {result.Customers} 个、流量记录 {result.TrafficRows} 条。节点已标记待下发。";
+            Snackbar.Add("恢复完成，刷新页看看", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally { _busy = false; }
+    }
+}

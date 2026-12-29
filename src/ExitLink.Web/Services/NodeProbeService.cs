@@ -55,6 +55,16 @@ public sealed class NodeProbeService(
             entry.HealthError = Shorten(outcome.Error);
         }
 
+        // 供 24 小时曲线用的轻量采样（测速成功时另写一条带 Mbps 的）
+        db.NodeSpeedSamples.Add(new NodeSpeedSample
+        {
+            IpEntryId = entry.Id,
+            At = outcome.At,
+            Ok = outcome.Ok,
+            LatencyMs = outcome.Ok ? outcome.LatencyMs : null,
+            Error = Shorten(outcome.Error)
+        });
+
         await db.SaveChangesAsync(ct);
         return outcome;
     }
@@ -85,6 +95,17 @@ public sealed class NodeProbeService(
         {
             sw.Stop();
             return new Outcome(entry.Id, false, (int)sw.ElapsedMilliseconds, $"网络不可达（{ex.SocketErrorCode}）", at);
+        }
+        catch (EndOfStreamException)
+        {
+            sw.Stop();
+            return new Outcome(entry.Id, false, (int)sw.ElapsedMilliseconds,
+                "上游握手没走完就断开（端口不对、账号密码不对，或者那台不是 SOCKS5）", at);
+        }
+        catch (IOException ex)
+        {
+            sw.Stop();
+            return new Outcome(entry.Id, false, (int)sw.ElapsedMilliseconds, $"连接被上游断开（{ex.Message}）", at);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -165,21 +186,43 @@ public sealed class NodeProbeService(
         var (targetHost, targetPort) = SplitTarget(SocksTarget);
         if (targetPort == 0) return (false, "检测目标配置不对（Ops:ProbeSocksTarget）");
 
-        using var tcp = new TcpClient();
-        await tcp.ConnectAsync(entry.Address, entry.Port, ct);
+        var (ok, error, tcp, _) = await OpenSocksAsync(entry, targetHost, targetPort, ct);
+        using (tcp)
+        {
+            return (ok, error);
+        }
+    }
+
+    /// <summary>
+    /// 打通一条「经该节点 SOCKS5 出去」的 TCP 连接并返回流（v1.10 服务器侧测速复用同一套握手）。
+    /// 返回的 TcpClient 由调用方负责释放。
+    /// </summary>
+    public async Task<(bool Ok, string? Error, TcpClient? Client, Stream? Stream)> OpenSocksAsync(
+        IpEntry entry, string targetHost, int targetPort, CancellationToken ct)
+    {
+        var tcp = new TcpClient();
+        try
+        {
+            await tcp.ConnectAsync(entry.Address, entry.Port, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            tcp.Dispose();
+            return (false, $"连不上上游 {entry.Address}:{entry.Port}（{ex.GetType().Name}）", null, null);
+        }
         var stream = tcp.GetStream();
 
         // 1. 握手：同时提供「免认证」「用户名密码」两种方式，由上游挑
         await stream.WriteAsync(new byte[] { 0x05, 0x02, 0x00, 0x02 }, ct);
         var greeting = new byte[2];
         await stream.ReadExactlyAsync(greeting, ct);
-        if (greeting[0] != 0x05) return (false, $"上游不是 SOCKS5（返回 0x{greeting[0]:X2}）");
-        if (greeting[1] == 0xFF) return (false, "上游拒绝了所有认证方式");
+        if (greeting[0] != 0x05) { tcp.Dispose(); return (false, $"上游不是 SOCKS5（返回 0x{greeting[0]:X2}）", null, null); }
+        if (greeting[1] == 0xFF) { tcp.Dispose(); return (false, "上游拒绝了所有认证方式", null, null); }
 
         if (greeting[1] == 0x02)
         {
             if (string.IsNullOrEmpty(entry.SocksUser))
-                return (false, "上游要求账号密码，但节点上没填");
+            { tcp.Dispose(); return (false, "上游要求账号密码，但节点上没填", null, null); }
 
             var user = Encoding.UTF8.GetBytes(entry.SocksUser);
             var pass = Encoding.UTF8.GetBytes(entry.SocksPass);
@@ -192,12 +235,13 @@ public sealed class NodeProbeService(
             await stream.WriteAsync(auth, ct);
             var reply = new byte[2];
             await stream.ReadExactlyAsync(reply, ct);
-            if (reply[1] != 0x00) return (false, "上游账号或密码不对（SOCKS5 认证失败）");
+            if (reply[1] != 0x00) { tcp.Dispose(); return (false, "上游账号或密码不对（SOCKS5 认证失败）", null, null); }
         }
         else if (greeting[1] == 0x01)
         {
             // GSSAPI 之类，面板不支持
-            return (false, "上游要求不支持的认证方式（非免认证/账号密码）");
+            tcp.Dispose();
+            return (false, "上游要求不支持的认证方式（非免认证/账号密码）", null, null);
         }
 
         // 2. CONNECT 到检测目标，验证「能真的出去」
@@ -215,7 +259,7 @@ public sealed class NodeProbeService(
 
         var head = new byte[4];
         await stream.ReadExactlyAsync(head, ct);
-        if (head[0] != 0x05) return (false, "上游应答格式不对（不是 SOCKS5）");
+        if (head[0] != 0x05) { tcp.Dispose(); return (false, "上游应答格式不对（不是 SOCKS5）", null, null); }
 
         // 把剩余地址字段读掉，避免留下半包（长度按 ATYP 决定）
         var skip = head[3] switch
@@ -237,19 +281,21 @@ public sealed class NodeProbeService(
             try { await stream.ReadExactlyAsync(tail, ct); } catch (Exception) { /* 读不掉不影响结论 */ }
         }
 
-        return head[1] switch
+        if (head[1] == 0x00) return (true, null, tcp, stream);
+
+        tcp.Dispose();
+        return (false, head[1] switch
         {
-            0x00 => (true, null),
-            0x01 => (false, "上游自身出错（SOCKS5 general failure）"),
-            0x02 => (false, "上游不允许该连接（connection not allowed）"),
-            0x03 => (false, "上游网络不可达"),
-            0x04 => (false, "上游连不到检测目标（host unreachable）"),
-            0x05 => (false, "上游连不到检测目标（connection refused）"),
-            0x06 => (false, "上游解析不了域名（TTL expired / DNS 失败）"),
-            0x07 => (false, "上游不支持该命令"),
-            0x08 => (false, "上游不支持该地址类型"),
-            _ => (false, $"上游返回未知错误码 0x{head[1]:X2}")
-        };
+            0x01 => "上游自身出错（SOCKS5 general failure）",
+            0x02 => "上游不允许该连接（connection not allowed）",
+            0x03 => "上游网络不可达",
+            0x04 => "上游连不到检测目标（host unreachable）",
+            0x05 => "上游连不到检测目标（connection refused）",
+            0x06 => "上游解析不了域名（TTL expired / DNS 失败）",
+            0x07 => "上游不支持该命令",
+            0x08 => "上游不支持该地址类型",
+            _ => $"上游返回未知错误码 0x{head[1]:X2}"
+        }, null, null);
     }
 
     private static (string Host, int Port) SplitTarget(string target)

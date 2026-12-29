@@ -43,7 +43,10 @@ internal sealed class SubscriptionResult(string content, string contentType, str
         http.Response.ContentType = contentType;
         http.Response.Headers["Subscription-Userinfo"] = userinfo;
         http.Response.Headers["Profile-Update-Interval"] = "6";
-        http.Response.Headers["Content-Disposition"] = $"inline; filename=\"{fileName}\"";
+        // 文件名可能带中文（客户名），HTTP 头只允许 ASCII，不然 Kestrel 直接 500。
+        var safeName = new string(fileName.Select(ch => ch <= 0x7e && ch > 0x20 ? ch : '-').ToArray()).Trim('-');
+        if (string.IsNullOrWhiteSpace(safeName)) safeName = "exitlink.txt";
+        http.Response.Headers["Content-Disposition"] = $"inline; filename=\"{safeName}\"";
         http.Response.Headers.CacheControl = "no-store";
         return http.Response.WriteAsync(content);
     }

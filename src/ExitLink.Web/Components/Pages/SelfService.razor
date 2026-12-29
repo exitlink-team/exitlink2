@@ -3,10 +3,12 @@
 @layout EmptyLayout
 @using ExitLink.Application.Ops
 @using QRCoder
+@using MudBlazor
 @inject IOpsService Ops
 @inject NavigationManager Nav
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
+@inject IDialogService Dialogs
 
 <PageTitle>我的流量 · ExitLink</PageTitle>
 
@@ -94,8 +96,10 @@
             <div class="me-actions">
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CopySubAsync"
                            StartIcon="@Icons.Material.Filled.ContentCopy">复制订阅地址</MudButton>
-                <MudButton Variant="Variant.Outlined" Href="@SubUrl">下载通用订阅</MudButton>
-                <MudButton Variant="Variant.Outlined" Href="@(SubUrl + "/clash")">Clash 配置</MudButton>
+                <MudButton Variant="Variant.Outlined" Href="@SubUrl" Target="_blank"
+                           StartIcon="@Icons.Material.Filled.Download">通用订阅</MudButton>
+                <MudButton Variant="Variant.Outlined" Href="@(SubUrl + "/clash")" Target="_blank"
+                           StartIcon="@Icons.Material.Filled.Link">Clash 配置</MudButton>
             </div>
 
             <div class="me-qr">
@@ -170,14 +174,29 @@
 
     private async Task CopySubAsync()
     {
+        var ok = false;
         try
         {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", SubUrl);
-            Snackbar.Add("订阅地址已复制", Severity.Success);
+            ok = await JS.InvokeAsync<bool>("exitlinkCopy", SubUrl);
         }
         catch
         {
-            Snackbar.Add("浏览器不让复制，手动选中下面的二维码吧", Severity.Warning);
+            ok = false;
+        }
+
+        if (ok)
+        {
+            Snackbar.Add("订阅地址已复制", Severity.Success);
+            return;
+        }
+
+        // 复制被浏览器拦下时，直接把地址摊开让人手动选，不给一句看不懂的提示。
+        var again = await Dialogs.ShowAsync<ExitLink.Web.Components.Pages.Ops.CopyTextDialog>(
+            "手动复制", new DialogParameters { ["Text"] = SubUrl, ["CanRetry"] = true },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if ((await again.Result) is { Canceled: false } && true)
+        {
+            await CopySubAsync();
         }
     }
 
