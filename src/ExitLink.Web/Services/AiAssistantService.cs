@@ -44,6 +44,8 @@ internal sealed class AiAssistantService(
     IProxyLogService logs,
     IOnlineSnapshotService online,
     NodeProbeService prober,
+    NodeSpeedTestService speedTest,
+    ICustomerService customers,
     ILogger<AiAssistantService> log) : IAiAssistantService
 {
     private const int MaxRounds = 5;
@@ -101,6 +103,22 @@ internal sealed class AiAssistantService(
                 type = "object",
                 properties = new { node = new { type = "string", description = "节点 ID 或别名关键字" } },
                 required = new[] { "node" }
+            }),
+        Tool("speed_test", "服务器侧测速：从服务器经这个节点下载测速文件，返回真实带宽（Mbps）与延迟。用户问「速度多少」「带宽够不够」「卡不卡」时用。",
+            new
+            {
+                type = "object",
+                properties = new { node = new { type = "string", description = "节点 ID 或别名关键字" } },
+                required = new[] { "node" }
+            }),
+        Tool("customer_list", "客户列表：名称、节点数、已用流量、配额、到期、是否开了自助页。用户问「哪个客户快用完了」「客户情况」时用。",
+            new { type = "object", properties = new { }, required = Array.Empty<string>() }),
+        Tool("traffic_today", "今日流量排行：每个节点今天的上行 / 下行 / 合计，以及全站合计。用户问「今天跑了多少」「哪个节点最费流量」时用。",
+            new
+            {
+                type = "object",
+                properties = new { top = new { type = "integer", description = "只看前几名，默认 10" } },
+                required = Array.Empty<string>()
             }),
         Tool("node_toggle", "启用 / 停用节点。属于写操作，调用后界面会弹确认，不要在执行前就说已经改好。",
             new
@@ -396,6 +414,55 @@ internal sealed class AiAssistantService(
                     aiModel = cfg.Model, serverTime = DateTime.UtcNow.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm:ss")
                 };
                 return (JsonSerializer.Serialize(body), new AiTrace("site_status", "查了站点状态", $"{nodes.Count} 节点 / 24h {st.Rows24h} 条日志"));
+            }
+            case "speed_test":
+            {
+                var (entry, _) = await ResolveNodeAsync(Arg(args, "node") ?? ctx.EntryId?.ToString(), ct);
+                if (entry is null) return (Err("没找到这个节点"), new AiTrace("speed_test", "服务器侧测速", "没找到"));
+                var outcome = await speedTest.TestAsync(entry.Id, ct);
+                if (outcome is null) return (Err("测速没跑起来"), new AiTrace("speed_test", "服务器侧测速", "失败"));
+                var body = new
+                {
+                    entry.Id, entry.Alias, ok = outcome.Ok,
+                    mbps = outcome.Mbps, mb = Math.Round(outcome.Bytes / 1024d / 1024, 1),
+                    seconds = Math.Round(outcome.Seconds, 1), connectMs = outcome.LatencyMs,
+                    error = outcome.Error, at = outcome.At.Add(PanelOffset).ToString("HH:mm:ss")
+                };
+                var note = outcome.Ok ? $"{outcome.Mbps:0.0} Mbps" : (outcome.Error ?? "失败");
+                return (JsonSerializer.Serialize(body), new AiTrace("speed_test", "给节点测了速", $"#{entry.Id} {entry.Alias} → {note}"));
+            }
+            case "customer_list":
+            {
+                var rows = (await customers.ListAsync(ct)).Take(50).Select(c => new
+                {
+                    c.Id, c.Name, nodes = c.NodeCount, enabledNodes = c.EnabledNodes,
+                    used = GbText(c.UsedBytes), quota = c.QuotaBytes is { } q ? GbText(q) : "不限",
+                    usedPercent = c.QuotaBytes is { } q2 && q2 > 0 ? (int)Math.Round(c.UsedBytes * 100d / q2) : (int?)null,
+                    expiresAt = Local(c.ExpiresAt), selfService = c.SelfServiceEnabled, enabled = c.Enabled
+                }).ToList();
+                return (JsonSerializer.Serialize(new { count = rows.Count, customers = rows }),
+                    new AiTrace("customer_list", "查了客户", $"{rows.Count} 个客户"));
+            }
+            case "traffic_today":
+            {
+                var top = Math.Clamp(ArgInt(args, "top") ?? 10, 1, 50);
+                var today = DateOnly.FromDateTime(DateTime.Now);
+                await using var db = await dbf.CreateDbContextAsync(ct);
+                var rows = await db.EntryTrafficDailies.AsNoTracking().Where(t => t.Date == today).ToListAsync(ct);
+                var names = (await ops.GetEntryOpsAsync(ct)).ToDictionary(e => e.Id, e => e.Alias);
+                var list = rows.OrderByDescending(t => t.TotalBytes).Take(top).Select(t => new
+                {
+                    nodeId = t.IpEntryId,
+                    alias = names.GetValueOrDefault(t.IpEntryId, "#" + t.IpEntryId),
+                    up = GbText(t.UplinkBytes), down = GbText(t.DownlinkBytes), total = GbText(t.TotalBytes)
+                }).ToList();
+                var body = new
+                {
+                    date = today.ToString("yyyy-MM-dd"),
+                    total = GbText(rows.Sum(t => t.TotalBytes)),
+                    top = list
+                };
+                return (JsonSerializer.Serialize(body), new AiTrace("traffic_today", "看了今天的流量", $"合计 {GbText(rows.Sum(t => t.TotalBytes))}"));
             }
             case "subscription_list":
             {

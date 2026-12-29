@@ -133,7 +133,10 @@ builder.Services.AddSingleton<IPasswordHasher<SystemUser>, PasswordHasher<System
 builder.Services.AddSingleton<IPasswordHasherService, PasswordHasherService>();
 builder.Services.AddSingleton<IOnlineSnapshotService, OnlineSnapshotService>();
 builder.Services.AddSingleton<NodeProbeService>();
+builder.Services.AddSingleton<NodeSpeedTestService>();
+builder.Services.AddSingleton<PacketCaptureService>();
 builder.Services.AddScoped<BackupService>();
+builder.Services.AddScoped<ApiTokenService>();
 builder.Services.AddSingleton<TrafficHistory>();
 builder.Services.AddSingleton<MonitoringService>();
 builder.Services.AddSingleton<XrayTrafficSnapshotProvider>();
@@ -366,6 +369,7 @@ app.MapRazorComponents<App>()
 
 app.MapAuthEndpoints();
 app.MapSubEndpoints();
+app.MapApiV1Endpoints();
 app.MapOpsEndpoints();
 app.MapGatewayEndpoints();
 app.MapIpEntryEndpoints();

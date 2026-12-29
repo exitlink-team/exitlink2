@@ -3184,3 +3184,20 @@ a.ip-pool-probe-ms:hover {
 .tool-table code { background: #f4f2ff; color: #5b46b8; padding: 1px 6px; border-radius: 5px; font-size: 12px; }
 .tool-table .row-actions { text-align: right; white-space: nowrap; }
 .tool-empty { text-align: center; color: #9ca3af; padding: 18px 0; }
+
+/* 测速曲线块（v1.10） */
+.speed-block { margin-top: 18px; padding-top: 14px; border-top: 1px dashed #e6e9f0; }
+.speed-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.speed-title { font-size: 14px; font-weight: 600; color: #1f2937; }
+.speed-sub { font-size: 12.5px; color: #6b7280; margin-top: 3px; }
+.speed-empty { font-size: 12.5px; color: #9ca3af; padding: 14px 0; }
+
+/* 配置 diff 预览（v1.10） */
+.cfg-diff { margin-top: 14px; padding: 14px 16px; border: 1px solid #e8ebf2; border-radius: 12px; background: #fbfaff; }
+.cfg-diff-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #374151; font-weight: 600; }
+.cfg-diff-close { margin-left: auto; border: 0; background: none; color: #7c5cf5; font-size: 12.5px; cursor: pointer; }
+.cfg-diff-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12.5px; }
+.cfg-diff-table th { text-align: left; color: #6b7280; font-weight: 600; padding: 6px 8px; border-bottom: 1px solid #eceff5; }
+.cfg-diff-table td { padding: 6px 8px; border-bottom: 1px solid #f3f5f9; color: #374151; }
+.cfg-diff-table td.old { color: #9ca3af; text-decoration: line-through; }
+.cfg-diff-table td.new { color: #12855a; font-weight: 600; }

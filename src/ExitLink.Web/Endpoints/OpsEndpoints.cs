@@ -24,6 +24,17 @@ public static class OpsEndpoints
                 $"exitlink-nodes-{DateTime.Now:yyyyMMdd-HHmm}.csv");
         });
 
+        // 抓包产物下载（工具箱「30 秒抓包」直接给链接，不走页面渲染）
+        group.MapGet("/tools/pcap/{file}", (string file, ExitLink.Web.Services.PacketCaptureService pcap) =>
+        {
+            var safe = System.IO.Path.GetFileName(file);
+            if (!safe.EndsWith(".pcap", StringComparison.OrdinalIgnoreCase)) return Results.NotFound();
+            var path = System.IO.Path.Combine(pcap.CaptureDir, safe);
+            return System.IO.File.Exists(path)
+                ? Results.File(path, "application/vnd.tcpdump.pcap", safe)
+                : Results.NotFound();
+        });
+
         group.MapPost("/import.csv", async (HttpRequest request, IOpsService ops, CancellationToken ct) =>
         {
             string text;

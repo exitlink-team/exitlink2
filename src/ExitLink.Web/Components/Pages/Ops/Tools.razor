@@ -2,6 +2,10 @@
 @attribute [Authorize]
 @using ExitLink.Web.Services
 @inject BackupService Backup
+@inject ApiTokenService ApiTokens
+@inject PacketCaptureService Pcap
+@inject IDialogService Dialogs
+@inject IJSRuntime JS
 @inject ISnackbar Snackbar
 
 <PageTitle>工具箱 - ExitLink</PageTitle>
@@ -16,7 +20,7 @@
     </div>
 
     <MudGrid Spacing="3">
-        <MudItem xs="12" md="7">
+        <MudItem xs="12" md="6">
             <MudPaper Class="app-panel" Elevation="0">
                 <div class="tool-head">
                     <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.Shield" /></div>
@@ -64,6 +68,95 @@
             </MudPaper>
         </MudItem>
 
+        <MudItem xs="12" md="6">
+            <MudPaper Class="app-panel" Elevation="0">
+                <div class="tool-head">
+                    <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.NetworkCheck" /></div>
+                    <div>
+                        <div class="app-section-title">30 秒抓包</div>
+                        <div class="app-section-note">在服务器上用 tcpdump 抓 30 秒，生成 .pcap，拖进 Wireshark 就能看三次握手、TLS 报错在哪一段。</div>
+                    </div>
+                </div>
+                <MudTextField @bind-Value="_pcapFilter" Label="抓包过滤表达式（tcpdump 语法）" Variant="Variant.Outlined"
+                              Placeholder="tcp and port 443" Immediate="true" Class="mt-3" />
+                <div class="tool-actions">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.FiberManualRecord"
+                               Disabled="@Pcap.Running" OnClick="StartPcapAsync">
+                        @(Pcap.Running ? "正在抓包…（30 秒）" : "开始抓 30 秒")
+                    </MudButton>
+                    @if (Pcap.LastPath is { } path)
+                    {
+                        <a class="tool-link" href="@($"/ops/tools/pcap/{System.IO.Path.GetFileName(path)}")" target="_blank">下载 @System.IO.Path.GetFileName(path)</a>
+                    }
+                </div>
+                @if (Pcap.Current is { } job)
+                {
+                    <div class="tool-hint mt-2">
+                        上次：@job.StartedAt.ToLocalTime().ToString("HH:mm:ss") · 过滤「@job.Filter」
+                        @if (job.Error is not null) { <span class="text-error">· @job.Error</span> }
+                        else if (job.Done) { <span>· @(job.SizeBytes / 1024) KB</span> }
+                    </div>
+                }
+                <div class="app-section-note mt-2">抓包需要 root / CAP_NET_RAW；Docker 部署时容器内一般没有这个权限，可在外层 <code>tcpdump -i any -w /tmp/a.pcap</code> 手动抓。</div>
+            </MudPaper>
+        </MudItem>
+
+        <MudItem xs="12">
+            <MudPaper Class="app-panel" Elevation="0">
+                <div class="tool-head">
+                    <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.VpnKey" /></div>
+                    <div>
+                        <div class="app-section-title">API 令牌（只读）</div>
+                        <div class="app-section-note">
+                            给计费脚本 / 客服工具读数据用：<code>Authorization: Bearer &lt;token&gt;</code>，
+                            可读 <code>/api/v1/summary</code>、<code>/api/v1/nodes</code>、<code>/api/v1/customers</code>、<code>/api/v1/usage</code>。只能读，不能改。
+                        </div>
+                    </div>
+                </div>
+
+                <div class="api-create">
+                    <MudTextField @bind-Value="_newTokenName" Label="令牌名字（例：计费脚本）" Variant="Variant.Outlined"
+                                  Immediate="true" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                               Disabled="@string.IsNullOrWhiteSpace(_newTokenName)" OnClick="CreateTokenAsync">新建令牌</MudButton>
+                </div>
+
+                @if (_newToken is not null)
+                {
+                    <MudAlert Severity="Severity.Success" Class="mt-3" Dense="true">
+                        新令牌（只显示这一次，复制走）：<code>@_newToken</code>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="CopyTokenAsync">再复制一次</MudButton>
+                    </MudAlert>
+                }
+
+                <table class="tool-table mt-3">
+                    <thead>
+                        <tr><th>名字</th><th>令牌</th><th>状态</th><th>创建</th><th>最近使用</th><th>调用</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var t in _tokens)
+                        {
+                            <tr>
+                                <td>@t.Name</td>
+                                <td><code>@Mask(t.Token)</code></td>
+                                <td>@(t.Enabled ? "启用" : "停用")</td>
+                                <td>@t.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd")</td>
+                                <td>@(t.LastUsedAt?.ToLocalTime().ToString("MM-dd HH:mm") ?? "—")</td>
+                                <td>@t.Calls</td>
+                                <td class="row-actions">
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => ToggleAsync(t))">@(t.Enabled ? "停用" : "启用")</MudButton>
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="@(() => DeleteAsync(t))">删除</MudButton>
+                                </td>
+                            </tr>
+                        }
+                        @if (_tokens.Count == 0)
+                        {
+                            <tr><td colspan="7" class="tool-empty">还没有令牌。上面填个名字新建一个。</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </MudPaper>
+        </MudItem>
     </MudGrid>
 </section>
 
@@ -75,6 +168,15 @@
     private bool _wipeBeforeRestore;
     private string? _restoreResult;
     private bool _busy;
+
+    private string _pcapFilter = "tcp";
+    private string _newTokenName = "";
+    private string? _newToken;
+    private IReadOnlyList<ApiTokenService.Row> _tokens = [];
+
+    protected override async Task OnInitializedAsync() => await LoadTokensAsync();
+
+    private async Task LoadTokensAsync() => _tokens = await ApiTokens.ListAsync(CancellationToken.None);
 
     private async Task ExportAsync()
     {
@@ -113,4 +215,54 @@
         }
         finally { _busy = false; }
     }
+
+    private Task StartPcapAsync()
+    {
+        try
+        {
+            var job = Pcap.Start(_pcapFilter);
+            if (job.Error is not null) Snackbar.Add(job.Error, Severity.Error);
+            else Snackbar.Add("已开始抓包，30 秒后可以下载", Severity.Info);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Warning); }
+        return Task.CompletedTask;
+    }
+
+    private async Task CreateTokenAsync()
+    {
+        try
+        {
+            var row = await ApiTokens.CreateAsync(_newTokenName, CancellationToken.None);
+            _newToken = row.Token;
+            _newTokenName = "";
+            await LoadTokensAsync();
+            Snackbar.Add("令牌已创建，复制保存好", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task CopyTokenAsync()
+    {
+        if (_newToken is null) return;
+        try { await JS.InvokeVoidAsync("exitlinkCopy", _newToken); Snackbar.Add("已复制", Severity.Success); }
+        catch { Snackbar.Add("浏览器不让复制，手动选中上面的令牌文本", Severity.Warning); }
+    }
+
+    private async Task ToggleAsync(ApiTokenService.Row row)
+    {
+        await ApiTokens.SetEnabledAsync(row.Id, !row.Enabled, CancellationToken.None);
+        await LoadTokensAsync();
+    }
+
+    private async Task DeleteAsync(ApiTokenService.Row row)
+    {
+        var ok = await Dialogs.ShowMessageBox("删除令牌", $"删除「{row.Name}」？用它的脚本会立刻 401。",
+            yesText: "删除", cancelText: "取消");
+        if (ok != true) return;
+        await ApiTokens.DeleteAsync(row.Id, CancellationToken.None);
+        await LoadTokensAsync();
+        Snackbar.Add("已删除", Severity.Success);
+    }
+
+    private static string Mask(string token) => token.Length <= 12 ? token : token[..8] + "…" + token[^4..];
 }
