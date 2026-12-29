@@ -19,7 +19,9 @@ public sealed record CustomerRow(
     int EnabledNodes,
     long UsedBytes,
     DateTime? ExpiresAt,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    DateTime? CustomerExpiresAt = null,
+    DateTime? NodeExpiresAt = null);
 
 /// <summary>客户名下的一个节点，带预测出来的「还能用几天」。</summary>
 public sealed record CustomerNodeRow(
@@ -38,7 +40,8 @@ public sealed record CustomerCreateRequest(
     string? Note,
     long? QuotaBytes,
     bool SelfServiceEnabled,
-    IReadOnlyCollection<long> NodeIds);
+    IReadOnlyCollection<long> NodeIds,
+    DateTime? ExpiresAt = null);
 
 /// <summary>批量改配额/到期：ChangeXxx 为 false 表示这一项不动；配额传 0 表示改成不限。</summary>
 public sealed record CustomerBatchEdit(
@@ -54,7 +57,7 @@ public interface ICustomerService
     Task<CustomerRow?> GetAsync(long id, CancellationToken ct);
     Task<CustomerRow> CreateAsync(CustomerCreateRequest request, CancellationToken ct);
     Task<CustomerRow> CreateAsync(string name, string? note, long? quotaBytes, CancellationToken ct);
-    Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, CancellationToken ct);
+    Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, DateTime? expiresAt, CancellationToken ct);
     Task<bool> DeleteAsync(long id, CancellationToken ct);
 
     /// <summary>开/关自助地址（关掉后 /me/{Token} 直接 404）。</summary>
@@ -71,6 +74,9 @@ public interface ICustomerService
 
     /// <summary>批量改配额与到期，返回实际改到的条数。</summary>
     Task<int> BatchEditAsync(CustomerBatchEdit edit, CancellationToken ct);
+
+    /// <summary>单独设一个客户的到期时间（UTC），传 null 表示改成长期。</summary>
+    Task<bool> SetExpiryAsync(long id, DateTime? expiresAt, CancellationToken ct);
 
     /// <summary>批量启停，返回实际改到的条数。</summary>
     Task<int> BatchSetEnabledAsync(IReadOnlyCollection<long> ids, bool enabled, CancellationToken ct);
@@ -107,7 +113,8 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
             var quota = c.QuotaBytes ?? (mine.Length > 0 && mine.All(n => n.QuotaBytes is not null)
                 ? mine.Sum(n => n.QuotaBytes!.Value) : null);
             return new CustomerRow(c.Id, c.Name, c.Note, c.Token, c.Enabled, c.SelfServiceEnabled, quota,
-                mine.Length, mine.Count(n => n.Status == EntryStatus.Enabled), used, expires, c.CreatedAt);
+                mine.Length, mine.Count(n => n.Status == EntryStatus.Enabled), used, expires, c.CreatedAt,
+                c.ExpiresAt, nodeExpires);
         }).ToList();
     }
 
@@ -135,6 +142,7 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
             Note = note?.Trim(),
             QuotaBytes = quotaBytes,
             SelfServiceEnabled = request.SelfServiceEnabled,
+            ExpiresAt = request.ExpiresAt,
             Token = NewToken()
         };
         db.Customers.Add(customer);
@@ -154,7 +162,7 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
             customer.SelfServiceEnabled, customer.QuotaBytes, assigned, assigned, 0, null, customer.CreatedAt);
     }
 
-    public async Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, CancellationToken ct)
+    public async Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, DateTime? expiresAt, CancellationToken ct)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
         var customer = await db.Customers.FirstOrDefaultAsync(c => c.Id == id, ct);
@@ -168,6 +176,7 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
         customer.Note = note?.Trim();
         customer.QuotaBytes = quotaBytes;
         customer.Enabled = enabled;
+        customer.ExpiresAt = expiresAt;
         customer.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
         return true;
@@ -274,6 +283,17 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
             .Select(g => new { Id = g.Key, Total = g.Sum(x => (long)(x.UplinkBytes + x.DownlinkBytes)), Days = g.Count() })
             .ToListAsync(ct);
         return rows.ToDictionary(r => r.Id, r => r.Days == 0 ? 0d : (double)r.Total / days);
+    }
+
+    public async Task<bool> SetExpiryAsync(long id, DateTime? expiresAt, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var customer = await db.Customers.FirstOrDefaultAsync(c => c.Id == id, ct);
+        if (customer is null) return false;
+        customer.ExpiresAt = expiresAt;
+        customer.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return true;
     }
 
     public async Task<int> BatchEditAsync(CustomerBatchEdit edit, CancellationToken ct)

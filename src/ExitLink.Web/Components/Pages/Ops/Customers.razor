@@ -110,7 +110,21 @@ else
                                        Class="mt-1" Style="height:5px;border-radius:3px" />
                 }
             </MudTd>
-            <MudTd>@(context.ExpiresAt is { } e ? e.Add(Hours8).ToString("yyyy-MM-dd HH:mm") : "长期")</MudTd>
+            <MudTd>
+                @if (context.ExpiresAt is { } exp)
+                {
+                    <MudTooltip Text="@ExpiryDetail(context)" Placement="Placement.Top">
+                        <div class="d-flex flex-column cust-expiry-cell">
+                            <span class="cust-expiry-val">@exp.Add(Hours8).ToString("yyyy-MM-dd HH:mm")</span>
+                            <span class="cust-expiry-sub @ExpirySubClass(context)">@ExpirySub(context)</span>
+                        </div>
+                    </MudTooltip>
+                }
+                else
+                {
+                    <span class="mud-text-secondary">长期</span>
+                }
+            </MudTd>
             <MudTd>
                 @if (context.SelfServiceEnabled)
                 {
@@ -141,7 +155,7 @@ else
                         </ActivatorContent>
                         <ChildContent>
                             <MudMenuItem Icon="@Icons.Material.Filled.Badge" Class="cust-menu-item"
-                                         OnClick="@(() => EditAsync(context))">编辑名称 / 备注 / 额度</MudMenuItem>
+                                         OnClick="@(() => EditAsync(context))">编辑客户（名称 / 额度 / 到期）</MudMenuItem>
                             <MudMenuItem Icon="@Icons.Material.Filled.AccountTree" Class="cust-menu-item"
                                          OnClick="@(() => AssignAsync(context))">分配节点</MudMenuItem>
                             <MudMenuItem Icon="@(context.Enabled ? Icons.Material.Filled.PauseCircleOutline : Icons.Material.Filled.PlayCircleOutline)"
@@ -233,7 +247,7 @@ else
             var row = await CustomersSvc.CreateAsync(new CustomerCreateRequest(
                 r.Name, r.Note,
                 r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null,
-                r.SelfServiceEnabled, r.NodeIds), CancellationToken.None);
+                r.SelfServiceEnabled, r.NodeIds, r.ExpiresAtUtc), CancellationToken.None);
             await Ops.RecordAuditAsync("页面", "新建客户", "customer", row.Id, row.Name,
                 r.NodeIds.Count > 0 ? $"初始节点 {r.NodeIds.Count} 个" : null, CancellationToken.None);
             Snackbar.Add(r.SelfServiceEnabled
@@ -256,6 +270,32 @@ else
             $"#{n.Id} {(string.IsNullOrWhiteSpace(n.Remark) ? n.Address + ":" + n.Port : n.Remark)}",
             n.CustomerId,
             n.CustomerId is { } cid && names.TryGetValue(cid, out var nm) ? nm : null)).ToList();
+    }
+
+    private string ExpirySub(CustomerRow r)
+    {
+        if (r.ExpiresAt is not { } exp) return "";
+        var left = exp.Add(Hours8) - DateTime.UtcNow.Add(Hours8);
+        var core = left <= TimeSpan.Zero
+            ? $"已过期 {Math.Max(1, (int)Math.Ceiling(-left.TotalDays))} 天"
+            : $"剩 {Math.Max(0, (int)Math.Ceiling(left.TotalDays))} 天";
+        var byNode = r.NodeExpiresAt is { } ne && (r.CustomerExpiresAt is not { } ce || ne < ce);
+        return byNode ? core + " · 节点更早" : core + " · 客户到期";
+    }
+
+    /// <summary>鼠标悬停看到两边的明细，免得只看到最小值不知道是谁在管到期。</summary>
+    private string ExpiryDetail(CustomerRow r)
+    {
+        var own = r.CustomerExpiresAt is { } ce ? ce.Add(Hours8).ToString("yyyy-MM-dd HH:mm") : "长期";
+        var node = r.NodeExpiresAt is { } ne ? ne.Add(Hours8).ToString("yyyy-MM-dd HH:mm") : "长期";
+        return $"客户自身到期：{own}｜名下最早节点到期：{node}";
+    }
+
+    private string ExpirySubClass(CustomerRow r)
+    {
+        if (r.ExpiresAt is not { } exp) return "";
+        var left = exp.Add(Hours8) - DateTime.UtcNow.Add(Hours8);
+        return left <= TimeSpan.Zero ? "cust-expiry-over" : left <= TimeSpan.FromDays(3) ? "cust-expiry-soon" : "";
     }
 
     private string RowClass(CustomerRow row, int index)
@@ -285,7 +325,7 @@ else
                 r.ChangeExpiry ? r.ExpiresAt : null), CancellationToken.None);
             await Ops.RecordAuditAsync("页面", "批量改客户配额/到期", "customer", null, $"{changed} 个客户",
                 $"配额 {(r.ChangeQuota ? (r.QuotaGb is { } g2 ? g2 + " GB" : "不限") : "不动")}；" +
-                $"到期 {(r.ChangeExpiry ? (r.ExpiresAt is { } e ? e.AddHours(8).ToString("yyyy-MM-dd") : "清空") : "不动")}",
+                $"到期 {(r.ChangeExpiry ? (r.ExpiresAt is { } e ? e.AddHours(8).ToString("yyyy-MM-dd HH:mm") : "清空") : "不动")}",
                 CancellationToken.None);
             Snackbar.Add($"已更新 {changed} 个客户", Severity.Success);
             _selected.Clear();
@@ -362,6 +402,7 @@ else
             ["NoteValue"] = c.Note,
             ["QuotaValue"] = c.QuotaBytes is { } q ? q / 1024d / 1024 / 1024 : (double?)null,
             ["SelfService"] = c.SelfServiceEnabled,
+            ["ExpiresAtValue"] = c.CustomerExpiresAt,
             ["SubmitText"] = "保存"
         };
         var dialog = await Dialogs.ShowAsync<CustomerCreateDialog>("编辑客户", parameters,
@@ -370,7 +411,7 @@ else
         if (result is not { Canceled: false, Data: CustomerCreateResult r }) return;
 
         await CustomersSvc.UpdateAsync(c.Id, r.Name, r.Note,
-            r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null, c.Enabled, CancellationToken.None);
+            r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null, c.Enabled, r.ExpiresAtUtc, CancellationToken.None);
         await CustomersSvc.SetSelfServiceAsync(c.Id, r.SelfServiceEnabled, CancellationToken.None);
         await Ops.RecordAuditAsync("页面", "编辑客户", "customer", c.Id, r.Name, null, CancellationToken.None);
         Snackbar.Add("已保存", Severity.Success);
@@ -391,7 +432,7 @@ else
 
     private async Task ToggleAsync(CustomerRow c)
     {
-        await CustomersSvc.UpdateAsync(c.Id, c.Name, c.Note, c.QuotaBytes, !c.Enabled, CancellationToken.None);
+        await CustomersSvc.UpdateAsync(c.Id, c.Name, c.Note, c.QuotaBytes, !c.Enabled, c.CustomerExpiresAt, CancellationToken.None);
         await Ops.RecordAuditAsync("页面", c.Enabled ? "停用客户" : "启用客户", "customer", c.Id, c.Name, null, CancellationToken.None);
         await LoadAsync();
     }

@@ -16,8 +16,28 @@
                       Immediate="true" Class="mb-3" Error="@(_error is not null)" ErrorText="@_error" />
         <MudTextField @bind-Value="_note" Label="备注（联系方式等，可空）" Variant="Variant.Outlined"
                       MaxLength="256" Class="mb-3" />
-        <MudNumericField @bind-Value="_quota" T="double?" Label="总额度 GB（可空，留空表示不限制）"
-                         Variant="Variant.Outlined" Min="0" HideSpinButtons="true" Class="mb-3" />
+        <MudNumericField @bind-Value="_quota" T="double?" Label="总额度 GB" HelperText="留空 = 不限"
+                         Variant="Variant.Outlined" Min="0" HideSpinButtons="true" Class="mb-3 cust-quota-field" />
+        <div class="dlg-field-label">
+            到期时间（北京时间）
+            <span class="dlg-field-hint">留空就是长期；精确到分钟，到点后这个客户自动停用</span>
+        </div>
+        <div class="cust-expiry-row mb-1">
+            <MudDatePicker @bind-Date="_expiryDate" Label="到期日期" Variant="Variant.Outlined"
+                           Margin="Margin.Dense" DateFormat="yyyy-MM-dd" Class="cust-expiry-date" />
+            <MudTimePicker @bind-Time="_expiryTime" Label="时刻" Variant="Variant.Outlined"
+                           Margin="Margin.Dense" TimeFormat="HH:mm" Class="cust-expiry-time" />
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Class="cust-expiry-clear"
+                       StartIcon="@Icons.Material.Filled.EventBusy" Disabled="@(_expiryDate is null)"
+                       OnClick="ClearExpiry">长期</MudButton>
+        </div>
+        <div class="d-flex gap-2 mb-3">
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => Bump(7)">+7 天</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => Bump(30)">+30 天</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => Bump(90)">+90 天</MudButton>
+            <span style="flex:1"></span>
+            <span class="dlg-field-hint" style="align-self:center">@ExpiryPreview</span>
+        </div>
         @if (!_editing)
         {
         <MudText Typo="Typo.caption" Class="mud-text-secondary">初始分配节点（可空，之后也能再改）</MudText>
@@ -66,6 +86,8 @@
     [Parameter] public string? NoteValue { get; set; }
     [Parameter] public double? QuotaValue { get; set; }
     [Parameter] public bool? SelfService { get; set; }
+    /// <summary>编辑时回填：客户自己的到期时间（UTC），null 表示长期。</summary>
+    [Parameter] public DateTime? ExpiresAtValue { get; set; }
 
     private bool _editing;
 
@@ -76,6 +98,40 @@
         _note = NoteValue;
         _quota = QuotaValue;
         if (SelfService is { } s) _selfService = s;
+        if (ExpiresAtValue is { } exp)
+        {
+            var panel = exp.Add(Hours8);
+            _expiryDate = panel.Date;
+            _expiryTime = panel.TimeOfDay;
+        }
+        else
+        {
+            _expiryTime = new TimeSpan(23, 59, 0);
+        }
+    }
+
+    private static readonly TimeSpan Hours8 = TimeSpan.FromHours(8);
+    private DateTime? _expiryDate;
+    private TimeSpan? _expiryTime;
+
+    private string ExpiryPreview => _expiryDate is { } d
+        ? $"到期 {(d.Date + (_expiryTime ?? new TimeSpan(23, 59, 0))):yyyy-MM-dd HH:mm}"
+        : "长期有效";
+
+    private void Bump(int days)
+        => _expiryDate = (_expiryDate ?? DateTime.UtcNow.Add(Hours8).Date).AddDays(days);
+
+    private void ClearExpiry()
+    {
+        _expiryDate = null;
+        _expiryTime = new TimeSpan(23, 59, 0);
+    }
+
+    private DateTime? BuildExpiryUtc()
+    {
+        if (_expiryDate is not { } date) return null;
+        var panelLocal = DateTime.SpecifyKind(date.Date + (_expiryTime ?? new TimeSpan(23, 59, 0)), DateTimeKind.Unspecified);
+        return DateTime.SpecifyKind(panelLocal - Hours8, DateTimeKind.Utc);
     }
 
     private string? _name;
@@ -107,6 +163,6 @@
         _error = null;
         _busy = true;
         Dialog.Close(DialogResult.Ok(
-            new CustomerCreateResult(name, _note, _quota, _selfService, _nodeIds.ToList())));
+            new CustomerCreateResult(name, _note, _quota, _selfService, _nodeIds.ToList(), BuildExpiryUtc())));
     }
 }
