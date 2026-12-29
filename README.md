@@ -109,6 +109,42 @@ sudo bash install.sh --loopback --local .  # 仅本机访问
 
 旧版需先用新版 `install.sh` 从 GitHub 升级一次，安装面板更新组件；请带上原有的 `--loopback`、`--self-signed` 或 `--public=IPv4` 等适用参数。
 
+### 测试通道（测试版专用，不影响正式版）
+
+测试版和正式版用的是两套地址，互不顶替：
+
+| | 正式版 | 测试版 |
+| --- | --- | --- |
+| 地址 | `releases/latest/download/...` | 测试包在 `releases/download/vX.Y.Z-test.N/...`，升级脚本固定用 `releases/download/test-channel/...` |
+| 版本号 | `v1.9.2.1` | `v1.10.0-test.1` |
+| 谁在跑 | 生产服务器 | 只给自己验收的测试机 |
+
+正式版的 `latest` 链接天然不包含预发布版，所以测试版发多少都不会把正式版的下载链接改掉。
+
+测试机上一键升级（只认 `-test.N` 的预发布版，永远不会装到正式版上）：
+
+```bash
+curl -fL --retry 3 -o /root/exitlink-test-upgrade.sh \
+https://github.com/lkxkk7680-eng/exitlink2/releases/download/test-channel/exitlink-test-upgrade.sh
+bash /root/exitlink-test-upgrade.sh            # 有更新的测试版就升，没有就什么都不做
+bash /root/exitlink-test-upgrade.sh --check    # 只看版本，不动系统
+bash /root/exitlink-test-upgrade.sh --tag v1.10.0-test.2   # 指定某个测试版
+```
+
+挂 cron 每天自动看一眼（日志留在 `/var/log`）：
+
+```bash
+30 4 * * * bash /root/exitlink-test-upgrade.sh >> /var/log/exitlink-test-upgrade.log 2>&1
+```
+
+测试版验收通过后，同一份代码会重新打正式 tag 走正式通道；测试机想退回正式版，重跑正式部署脚本即可（数据目录不动）：
+
+```bash
+curl -fL --retry 3 -o /root/exitlink-deploy.sh \
+https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-deploy.sh
+bash /root/exitlink-deploy.sh
+```
+
 ### 命令行管理
 
 安装脚本会创建管理命令 `exitlink`。`sudo exitlink` 打开菜单，也可以直接带子命令：

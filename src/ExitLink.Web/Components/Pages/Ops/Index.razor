@@ -78,6 +78,18 @@
                         <MudNumericField @bind-Value="_graceDays" @bind-Value:after="SaveGatewayQuietAsync" T="int" Label="到期后宽限几天自动删除" Variant="Variant.Outlined"
                                          Min="0" Max="365" HelperText="0=只停用永不删除；填 3 就是到期停用 3 天后连节点一起删" />
                     </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudSwitch T="bool" Value="_digestEnabled" ValueChanged="OnDigestChanged" Color="Color.Primary"
+                                   Label="每天推一条摘要" />
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                            到期、快超额、上游异常各几条，早上一眼看清楚；走同一条 webhook / Telegram。
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudNumericField @bind-Value="_digestHour" @bind-Value:after="SaveGatewayQuietAsync" T="int" Label="摘要几点发（北京时间）"
+                                         Variant="Variant.Outlined" Min="0" Max="23" Disabled="@(!_digestEnabled)"
+                                         HelperText="服务器按小时检查，到点后一小时内发一次" />
+                    </MudItem>
                 </MudGrid>
             </MudExpansionPanel>
 
@@ -558,6 +570,8 @@
     private string? _aiModel;
     private string? _aiApiKey;
     private int _alertDays = 3;
+    private bool _digestEnabled = true;
+    private int _digestHour = 9;
     private int _alertQuotaPct = 80;
     private int _graceDays;
     private bool _proxyLogEnabled = true;
@@ -608,6 +622,8 @@
         _aiModel = gateway.AiModel;
         _aiApiKey = gateway.AiApiKey;
         _alertDays = gateway.AlertExpiryDays;
+        _digestEnabled = gateway.DigestEnabled;
+        _digestHour = gateway.DigestHour;
         _alertQuotaPct = gateway.AlertQuotaPercent;
         _graceDays = gateway.ExpireGraceDays;
         _proxyLogEnabled = gateway.ProxyLogEnabled;
@@ -651,7 +667,8 @@
         string.IsNullOrWhiteSpace(_cfToken) ? null : _cfToken, _lanOnly,
         _alertDays, _alertQuotaPct, _graceDays,
         _proxyLogEnabled, _proxyLogDays, _proxyLogLevel, _proxyProbeMinutes, _patrolEnabled,
-        _aiBaseUrl, _aiModel, _aiApiKey);
+        _aiBaseUrl, _aiModel, _aiApiKey,
+        _digestEnabled, _digestHour);
 
     private async Task SaveGatewayAsync()
     {
@@ -673,6 +690,12 @@
         {
             Snackbar.Add($"保存失败：{ex.Message}", Severity.Error);
         }
+    }
+
+    private async Task OnDigestChanged(bool value)
+    {
+        _digestEnabled = value;
+        await SaveGatewayQuietAsync();
     }
 
     private async Task OnPatrolChanged(bool value)

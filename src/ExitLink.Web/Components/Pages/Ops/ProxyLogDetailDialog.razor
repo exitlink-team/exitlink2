@@ -2,6 +2,8 @@
 @using ExitLink.Infrastructure.Xray
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
+@inject ExitLink.Web.Services.TroubleshootReportService Reports
+@inject IDialogService Dialogs
 
 <MudDialog>
     <TitleContent>
@@ -29,6 +31,10 @@
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="CopyAsync" StartIcon="@Icons.Material.Filled.ContentCopy">复制这一条</MudButton>
+        <MudButton OnClick="BuildReportAsync" Disabled="_building"
+                   StartIcon="@(_building ? Icons.Material.Filled.HourglassTop : Icons.Material.Filled.Article)">
+            生成排障报告
+        </MudButton>
         <MudButton Variant="Variant.Filled" OnClick="() => MudDialog.Close()">关闭</MudButton>
     </DialogActions>
 </MudDialog>
@@ -36,6 +42,30 @@
 @code {
     [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
     [Parameter] public ProxyLogRow Row { get; set; } = default!;
+
+    private bool _building;
+
+    private async Task BuildReportAsync()
+    {
+        _building = true;
+        try
+        {
+            var report = await Reports.BuildAsync(Row, CancellationToken.None);
+            var parameters = new DialogParameters
+            {
+                ["Report"] = report
+            };
+            await Dialogs.ShowAsync<ExitLink.Web.Components.Pages.Ops.TroubleshootReportDialog>("排障报告", parameters);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("生成失败：" + ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _building = false;
+        }
+    }
 
     private async Task CopyAsync()
     {

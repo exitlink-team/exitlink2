@@ -17,6 +17,7 @@
 @inject IJSRuntime JS
 @inject ExitLink.Web.State.AiPanelState AiState
 @inject IDialogService Dialog
+@inject ExitLink.Web.Services.TroubleshootReportService Reports
 @implements IDisposable
 
 <PageTitle>代理日志 - ExitLink</PageTitle>
@@ -194,6 +195,7 @@
                                             <b>连接详情</b>
                                             <span>@DetailHeadline(row)</span>
                                             <button type="button" class="plog-det-ai" @onclick="() => AskAiAboutRowAsync(row)">让 AI 看这一段</button>
+                                            <button type="button" class="plog-det-report" @onclick="() => ShowReportAsync(row)">生成排障报告</button>
                                             <span class="plog-det-align">@AlignText()</span>
                                         </div>
                                         <div class="plog-stages">
@@ -664,6 +666,21 @@
         var first = _related.Min(x => x.CreatedAt).Add(PanelOffset);
         var last = _related.Max(x => x.CreatedAt).Add(PanelOffset);
         return $"同一连接的 4 段事件已按时间对齐 · {first:HH:mm:ss.fff} · {last:HH:mm:ss.fff}";
+    }
+
+    private async Task ShowReportAsync(ProxyLogRow row)
+    {
+        try
+        {
+            var report = await Reports.BuildAsync(row, CancellationToken.None);
+            var parameters = new DialogParameters { ["Report"] = report };
+            await Dialog.ShowAsync<ExitLink.Web.Components.Pages.Ops.TroubleshootReportDialog>(
+                "排障报告", parameters, new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true });
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("生成排障报告失败：" + ex.Message, Severity.Error);
+        }
     }
 
     private async Task ShowDetailAsync(ProxyLogRow row)

@@ -105,6 +105,17 @@ public class GatewayConfig
     /// <summary>AI 接口的 API Key（只存本机库）。</summary>
     public string? AiApiKey { get; set; }
 
+    // === v1.10：两步验证与每日摘要 ===
+
+    /// <summary>TOTP 密钥（Base32）。开启后登录要再输 6 位动态码。</summary>
+    public string? TotpSecret { get; set; }
+    public bool TotpEnabled { get; set; }
+
+    /// <summary>每天定时推一条「今天要到期 / 超额 / 异常」的摘要。</summary>
+    public bool DigestEnabled { get; set; } = true;
+    public int DigestHour { get; set; } = 9;
+    public DateTime? DigestLastAt { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

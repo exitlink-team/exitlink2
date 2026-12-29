@@ -15,6 +15,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<ProxyLogEvent> ProxyLogEvents => Set<ProxyLogEvent>();
     public DbSet<PanelNotification> PanelNotifications => Set<PanelNotification>();
+    public DbSet<Customer> Customers => Set<Customer>();
+    public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
+    public DbSet<NodeSpeedSample> NodeSpeedSamples => Set<NodeSpeedSample>();
 
     /// <summary>禁止使用旧版或其他应用的数据库。连接打开后、启用 WAL 和迁移前检查。</summary>
     public async Task EnsureCompatibleDatabaseAsync(CancellationToken ct = default)
@@ -64,6 +67,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.LastError).HasMaxLength(1024);
             e.Property(x => x.GroupName).HasMaxLength(64);
             e.HasIndex(x => x.GroupName);
+            e.HasIndex(x => x.CustomerId);
         });
 
         b.Entity<Protocol>(e =>
@@ -139,6 +143,35 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.TlsInfo).HasMaxLength(160);
             e.Property(x => x.Message).IsRequired().HasMaxLength(400);
             e.Property(x => x.Detail).HasMaxLength(2000);
+        });
+
+        b.Entity<Customer>(e =>
+        {
+            e.ToTable("Customer");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Token).IsUnique();
+            e.HasIndex(x => x.Name);
+            e.Property(x => x.Name).IsRequired().HasMaxLength(64);
+            e.Property(x => x.Note).HasMaxLength(256);
+            e.Property(x => x.Token).IsRequired().HasMaxLength(64);
+        });
+
+        b.Entity<ApiToken>(e =>
+        {
+            e.ToTable("ApiToken");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Token).IsUnique();
+            e.Property(x => x.Name).IsRequired().HasMaxLength(64);
+            e.Property(x => x.Token).IsRequired().HasMaxLength(64);
+        });
+
+        b.Entity<NodeSpeedSample>(e =>
+        {
+            e.ToTable("NodeSpeedSample");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.IpEntryId, x.At });
+            e.HasIndex(x => x.At);
+            e.Property(x => x.Error).HasMaxLength(200);
         });
 
         b.Entity<AuditLog>(e =>

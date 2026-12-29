@@ -1,0 +1,64 @@
+@using ExitLink.Application.Ops
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">把节点分给「@CustomerName」</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary mb-2">
+            勾上就归这个客户；取消勾选会从客户名下移除（节点本身不受影响）。
+        </MudText>
+        <div style="max-height:52vh;overflow:auto">
+            @foreach (var option in Options)
+            {
+                <div class="d-flex align-center gap-2 py-1">
+                    <MudCheckBox T="bool" Value="@_selected.Contains(option.Id)"
+                                 ValueChanged="@((bool v) => Toggle(option.Id, v))" Dense="true" />
+                    <span>@option.Label</span>
+                    @if (option.CustomerId is { } owner && owner != CustomerId)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">已属其他客户</MudChip>
+                    }
+                    else if (option.CustomerId == CustomerId)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Success">本客户</MudChip>
+                    }
+                </div>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SubmitAsync">保存</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public List<CustomerNodeOption> Options { get; set; } = [];
+    [Parameter] public long CustomerId { get; set; }
+    [Parameter] public string CustomerName { get; set; } = "";
+
+    private readonly HashSet<long> _selected = [];
+
+    protected override void OnInitialized()
+    {
+        foreach (var option in Options.Where(o => o.CustomerId == CustomerId)) _selected.Add(option.Id);
+    }
+
+    private void Toggle(long id, bool on)
+    {
+        if (on) _selected.Add(id); else _selected.Remove(id);
+    }
+
+    private void Cancel() => Dialog.Cancel();
+
+    private void SubmitAsync()
+    {
+        // 只返回「这个客户名下应该有哪些节点」，原来是本客户、这次没勾的由页面负责移出。
+        Dialog.Close(DialogResult.Ok(_selected.ToList()));
+    }
+}
+
+public sealed record CustomerNodeOption(long Id, string Label, long? CustomerId);

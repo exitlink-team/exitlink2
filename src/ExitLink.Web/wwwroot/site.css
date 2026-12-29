@@ -3097,3 +3097,26 @@ a.ip-pool-probe-ms:hover {
   .plog-ai { width: calc(100vw - 24px); right: 12px; bottom: 12px; }
   .plog-ai-fab { right: 14px; bottom: 14px; }
 }
+
+
+/* ==== v1.10 用量预测 ==== */
+.fc-list { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.fc-row { display: grid; grid-template-columns: minmax(0,1.6fr) 84px minmax(0,1.6fr); gap: 12px; align-items: center;
+          padding: 7px 10px; border-radius: 8px; background: #f8fafc; font-size: 13px; }
+.fc-name { font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-days { text-align: center; font-weight: 700; color: #0f766e; }
+.fc-days.is-warn { color: #b45309; }
+.fc-days.is-danger { color: #b91c1c; }
+.fc-why { color: #64748b; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+
+/* ==== v1.10 排障报告 ==== */
+.report-md { max-height: 52vh; overflow: auto; white-space: pre-wrap; word-break: break-word;
+             background: #0f172a; color: #e2e8f0; border-radius: 10px; padding: 14px; font-size: 12.5px; line-height: 1.6; }
+.report-client { padding: 14px; white-space: pre-wrap; line-height: 1.75; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; }
+
+.plog-det-report { border: 1px solid #c7d2fe; background: #eef2ff; color: #3730a3; font-size: 12px;
+                   padding: 3px 10px; border-radius: 999px; cursor: pointer; }
+.plog-det-report:hover { background: #e0e7ff; }
+
+.report-tabs .mud-tab { text-transform: none; letter-spacing: 0; }

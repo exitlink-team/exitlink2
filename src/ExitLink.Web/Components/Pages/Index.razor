@@ -7,6 +7,7 @@
 @inject RuntimeDashboardStatsService RuntimeStats
 @inject IXrayVersionProbe XrayVersionProbe
 @inject IOnlineSnapshotService OnlineSnapshots
+@inject ExitLink.Application.Ops.IForecastService Forecast
 
 <PageTitle>仪表盘 - ExitLink</PageTitle>
 
@@ -253,6 +254,35 @@
             </MudPaper>
         </MudItem>
     </MudGrid>
+
+    <MudPaper Class="dashboard-card mt-3" Elevation="0">
+        <div class="panel-card-head">
+            <span>用量预测 · 谁先耗尽</span>
+            <MudIcon Icon="@Icons.Material.Filled.HourglassBottom" Size="Size.Small" />
+        </div>
+        @if (_forecast.Count == 0)
+        {
+            <div class="panel-caption">设了配额或到期的节点会出现在这里，按剩余天数从少到多排。</div>
+        }
+        else
+        {
+            <div class="fc-list">
+                @foreach (var row in _forecast.Take(6))
+                {
+                    <div class="fc-row">
+                        <span class="fc-name">#@row.Id @row.Alias</span>
+                        <span class="fc-days @(row.DaysLeft is <= 1 ? "is-danger" : row.DaysLeft is <= 3 ? "is-warn" : "")">
+                            @(row.DaysLeft is { } d ? (d <= 0 ? "已耗尽" : $"{d:0.#} 天") : "算不出")
+                        </span>
+                        <span class="fc-why">@row.Reason</span>
+                    </div>
+                }
+            </div>
+            <div class="panel-caption">
+                按最近 3 天日均用量推算；到期比配额先用完时按到期算。<a href="/ops/customers">看全部客户</a>
+            </div>
+        }
+    </MudPaper>
 </section>
 
 @code {
@@ -265,6 +295,7 @@
     private RuntimeDashboardStats? _runtime;
     private XrayVersionInfo? _xrayVersion;
     private int? _sourceCount, _onlineNodeCount;
+    private List<ExitLink.Application.Ops.ForecastRow> _forecast = [];
     private DateTimeOffset? _onlineAt;
     private PeriodicTimer? _timer;
     private CancellationTokenSource? _statsCts;
@@ -294,6 +325,7 @@
     {
         try
         {
+            _forecast = (await Forecast.ListAsync(8, ct)).ToList();
             var stats = await IpEntries.GetStatsAsync(ct);
             _total = stats.Total;
             _enabled = stats.Enabled;

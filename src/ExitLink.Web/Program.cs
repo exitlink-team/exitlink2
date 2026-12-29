@@ -156,6 +156,9 @@ builder.Services.AddSingleton<XrayGrpcController>();
 builder.Services.AddSingleton<IXrayController>(sp => sp.GetRequiredService<XrayGrpcController>());
 builder.Services.AddScoped<IIpEntryService, IpEntryService>();
 builder.Services.AddScoped<IOpsService, OpsService>();
+builder.Services.AddScoped<ExitLink.Application.Ops.ICustomerService, ExitLink.Application.Ops.CustomerService>();
+builder.Services.AddScoped<ExitLink.Application.Ops.IForecastService, ExitLink.Application.Ops.ForecastService>();
+builder.Services.AddScoped<TroubleshootReportService>();
 builder.Services.AddScoped<ExitLink.Application.Proxy.IProxyLogService, ExitLink.Application.Proxy.ProxyLogService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IAuditActor, ExitLink.Web.Services.HttpAuditActor>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IPanelNotificationService, ExitLink.Application.Ops.PanelNotificationService>();
@@ -192,6 +195,7 @@ builder.Services.AddHttpClient("alert-webhook", client => client.Timeout = TimeS
 builder.Services.AddSingleton<IWebhookNotifier, WebhookNotifier>();
 builder.Services.AddHostedService<TrafficDailyWorker>();
 builder.Services.AddHostedService<GuardianWorker>();
+builder.Services.AddHostedService<DigestWorker>();
 builder.Services.AddSingleton<ProxyLogWorker>();
 builder.Services.AddHttpClient<AiDiagnoseService>(c => c.Timeout = TimeSpan.FromSeconds(100));
 builder.Services.AddHttpClient<IAiAssistantService, AiAssistantService>(c => c.Timeout = TimeSpan.FromSeconds(100));

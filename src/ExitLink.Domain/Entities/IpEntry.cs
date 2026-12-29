@@ -65,6 +65,14 @@ public class IpEntry
 
     /// <summary>最近一次检测失败原因（成功时清空）。</summary>
     public string? LastProbeError { get; set; }
+
+    // === 客户与备用（v1.10） ===
+
+    /// <summary>归属客户；空表示没分给客户（自己用）。</summary>
+    public long? CustomerId { get; set; }
+
+    /// <summary>备用节点：主节点被自动摘除时，自动启用这个节点并告警。</summary>
+    public long? BackupEntryId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public ICollection<IpEntryProtocol> Protocols { get; set; } = new List<IpEntryProtocol>();

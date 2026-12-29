@@ -187,7 +187,10 @@ public record GatewayOpsSettings(
     bool PatrolEnabled = true,
     string? AiBaseUrl = null,
     string? AiModel = null,
-    string? AiApiKey = null);
+    string? AiApiKey = null,
+    bool DigestEnabled = true,
+    int DigestHour = 9,
+    bool TotpEnabled = false);
 
 public record ProtocolPortInfo(long Id, ProtocolCode Code, string DisplayName, int Port, bool Enabled);
 
@@ -484,7 +487,8 @@ public sealed class OpsService(
             g.TelegramBotToken, g.TelegramChatId, g.ProxyCertDomain, g.CloudflareToken, g.PanelLanOnly,
             g.AlertExpiryDays, g.AlertQuotaPercent, g.ExpireGraceDays,
             g.ProxyLogEnabled, g.ProxyLogRetentionDays, g.ProxyLogLevel, g.ProxyProbeMinutes,
-            g.PatrolEnabled, g.AiBaseUrl, g.AiModel, g.AiApiKey);
+            g.PatrolEnabled, g.AiBaseUrl, g.AiModel, g.AiApiKey,
+            g.DigestEnabled, g.DigestHour, g.TotpEnabled);
     }
 
     public Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct)
@@ -516,6 +520,9 @@ public sealed class OpsService(
         g.AiBaseUrl = Normalize(settings.AiBaseUrl, 255);
         g.AiModel = Normalize(settings.AiModel, 128);
         g.AiApiKey = Normalize(settings.AiApiKey, 255);
+        g.DigestEnabled = settings.DigestEnabled;
+        g.DigestHour = Math.Clamp(settings.DigestHour, 0, 23);
+        g.TotpEnabled = settings.TotpEnabled;
         g.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
         if (!audit) return;
@@ -616,7 +623,31 @@ public sealed class OpsService(
     {
         if (string.IsNullOrWhiteSpace(token) || token.Length > 64) return null;
         var sub = await db.Subscriptions.AsNoTracking().FirstOrDefaultAsync(s => s.Token == token, ct);
-        if (sub is null || !sub.Enabled) return null;
+
+        // 客户 token：把该客户名下启用的节点合并成一张自助页。
+        if (sub is null)
+        {
+            var customer = await db.Customers.AsNoTracking().FirstOrDefaultAsync(c => c.Token == token, ct);
+            if (customer is null || !customer.Enabled) return null;
+
+            var mine = await db.IpEntries.AsNoTracking()
+                .Where(e => e.CustomerId == customer.Id && e.Status == EntryStatus.Enabled)
+                .Select(e => new { e.Id, e.Remark, e.Address, e.QuotaBytes, e.ExpiresAt })
+                .ToListAsync(ct);
+            var mineIds = mine.Select(n => n.Id).ToArray();
+            var mineUsage = await DailyTotalsAsync(mineIds, ct);
+            var mineUp = mineIds.Sum(i => mineUsage.GetValueOrDefault(i).Up);
+            var mineDown = mineIds.Sum(i => mineUsage.GetValueOrDefault(i).Down);
+            return new SelfServiceInfo(
+                customer.Name, customer.Token, customer.Enabled, mine.Count, mineUp, mineDown,
+                customer.QuotaBytes ?? (mine.Count > 0 && mine.All(n => n.QuotaBytes is not null)
+                    ? mine.Sum(n => n.QuotaBytes!.Value) : null),
+                mine.Count == 0 ? null : mine.Min(n => n.ExpiresAt),
+                customer.UpdatedAt,
+                mine.Select(n => LinkAliasName(n.Remark, n.Address, OutboundMode.Socks5Landing)).ToList());
+        }
+
+        if (!sub.Enabled) return null;
 
         var query = db.IpEntries.AsNoTracking().Where(e => e.Status == EntryStatus.Enabled);
         if (sub.IpEntryId is { } id) query = query.Where(e => e.Id == id);
