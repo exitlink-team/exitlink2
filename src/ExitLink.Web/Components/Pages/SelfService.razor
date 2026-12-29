@@ -96,7 +96,7 @@
             <div class="me-curve">
                 <div class="me-curve-head">
                     <span class="me-curve-title">近 14 天用量</span>
-                    <span class="me-curve-sub">@(_seriesTotal > 0 ? $"合计 {Gb(_seriesTotal)}" : "还没有流量记录")</span>
+                    <span class="me-curve-sub">@(_seriesTotal > 0 ? $"合计 {Gb(_seriesTotal)} · 每日用量按 {_unit}" : "还没有流量记录")</span>
                 </div>
                 @if (_seriesTotal > 0)
                 {
@@ -177,6 +177,7 @@
     private List<ChartSeries> _series = [];
     private string[] _labels = [];
     private long _seriesTotal;
+    private string _unit = "GB";
     private ChartOptions _seriesOptions = new() { YAxisTicks = 4, ShowLegend = false };
 
     private string SubUrl => new Uri(new Uri(Nav.BaseUri), $"sub/{Token}").ToString();
@@ -214,7 +215,10 @@
                 if (_seriesTotal > 0)
                 {
                     _labels = series.Select(x => x.Date.ToString("MM-dd")).ToArray();
-                    _series = [new ChartSeries { Name = "流量", Data = series.Select(x => Math.Round(x.Bytes / 1048576d, 1)).ToArray() }];
+                    var vals = series.Select(x => x.Bytes / 1048576d).ToArray();
+                    var div2 = vals.Max() > 2048 ? 1024d : 1d;
+                    _unit = div2 > 1 ? "GB" : "MB";
+                    _series = [new ChartSeries { Name = "流量", Data = vals.Select(v => Math.Round(v / div2, 1)).ToArray() }];
                 }
             }
             else if (_info.EntryId is { } eid)
@@ -224,7 +228,10 @@
                 if (_seriesTotal > 0)
                 {
                     _labels = trend.Select(x => x.Date.ToString("MM-dd")).ToArray();
-                    _series = [new ChartSeries { Name = "流量", Data = trend.Select(x => Math.Round((x.UpBytes + x.DownBytes) / 1048576d, 1)).ToArray() }];
+                    var vals = trend.Select(x => (x.UpBytes + x.DownBytes) / 1048576d).ToArray();
+                    var div2 = vals.Max() > 2048 ? 1024d : 1d;
+                    _unit = div2 > 1 ? "GB" : "MB";
+                    _series = [new ChartSeries { Name = "流量", Data = vals.Select(v => Math.Round(v / div2, 1)).ToArray() }];
                 }
             }
         }
