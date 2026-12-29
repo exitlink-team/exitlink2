@@ -20,6 +20,7 @@ public static class PermissionCatalog
         new("ops", "运维中心", "运维", "/ops", "巡检、审计、通知、SLA"),
         new("tools", "工具箱", "运维", "/ops/tools", "备份、抓包、只读 API 令牌"),
         new("proxylogs", "代理日志", "运维", "/ops/proxy-logs", "四段转发日志与 AI 诊断"),
+        new("check", "客户端自测", "运维", "/check", "用订阅地址在服务器侧代跑一次连通性自测"),
         new("settings", "运行设置", "系统", "/settings/gateway", "网关、证书、邮件、账号"),
         new("update", "系统更新", "系统", "/settings/update", "检查与安装新版本"),
     ];
@@ -44,6 +45,7 @@ public static class PermissionCatalog
             _ when p.StartsWith("/ops/line-quality") => "nodes",
             _ when p.StartsWith("/ops/tools") => "tools",
             _ when p.StartsWith("/ops/proxy-logs") => "proxylogs",
+            _ when p.StartsWith("/check") => "check",
             _ when p.StartsWith("/ops") => "ops",
             _ when p.StartsWith("/settings/profile") => null, // 我的账号：登录即可访问
             _ when p.StartsWith("/settings/update") => "update",

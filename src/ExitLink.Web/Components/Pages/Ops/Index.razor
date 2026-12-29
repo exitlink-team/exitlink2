@@ -18,6 +18,7 @@
 @inject IJSRuntime JS
 @inject IDialogService Dialog
 @inject ExitLink.Application.Ops.IRollbackService Rollback
+@inject ExitLink.Web.Services.RateLimitShaper Shaper
 
 <PageTitle>运维中心 - ExitLink</PageTitle>
 
@@ -175,13 +176,87 @@
                             开启后 VLESS 走 TLS 443，非 VLESS 流量 fallback 到本机 HTTP 代理端口。会改动 Xray 启动配置，改完重启面板生效，建议先在测试机验证。
                         </MudText>
                     </MudItem>
-                    <MudItem xs="12" md="6">
-                        <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="/ops/tc-node.sh"
-                                   StartIcon="@Icons.Material.Filled.Download">下载每节点限速脚本</MudButton>
-                        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">
-                            在宿主机 root 执行（容器里没有 NET_ADMIN）：<code>sudo bash exitlink-node-bandwidth.sh</code>。
-                            只整形上传方向；要整机下行额度用 scripts/tc-bandwidth.sh。节点改了限速值要重新下载脚本再跑一次。
-                        </MudText>
+                    <MudItem xs="12">
+                        <div class="tc-card">
+                            <div class="tc-head">
+                                <div class="tc-head-main">
+                                    <div class="tc-title">
+                                        限速下发到网卡
+                                        @if (_shaper is null) { <span class="pill">读取中</span> }
+                                        else if (_shaper.Applied) { <span class="pill pill-ok">已生效</span> }
+                                        else if (!_shaper.Supported) { <span class="pill pill-warn">未生效</span> }
+                                        else { <span class="pill pill-bad">未下发</span> }
+                                    </div>
+                                    <div class="tc-sub">
+                                        @if (_shaper is null) { <span>正在读取限速状态…</span> }
+                                        else if (!string.IsNullOrWhiteSpace(_shaper.Reason)) { <span>@_shaper.Reason</span> }
+                                        else { <span>节点 / 客户限速已按 mark 落到 @_shaper.Interface 上；规则变了会自动重建。</span> }
+                                    </div>
+                                </div>
+                                <MudSwitch T="bool" Value="_tcAuto" ValueChanged="ToggleTcAutoAsync" Color="Color.Primary"
+                                           Label="自动下发" Class="tc-switch" />
+                            </div>
+
+                            @if (_shaper is not null)
+                            {
+                                <div class="tc-stats">
+                                    <div><span>网卡</span><b>@(_shaper.Interface ?? "—")</b></div>
+                                    <div><span>整形桶</span><b>@_shaper.Rules.Count</b>
+                                        <em>节点 @_shaper.Nodes · 客户 @_shaper.Customers</em></div>
+                                    <div><span>上次下发</span><b>@(_shaper.AppliedAt is { } at ? at.Add(PanelOffset).ToString("MM-dd HH:mm:ss") : "还没下发过")</b></div>
+                                    <div><span>运行环境</span><b>@(_shaper.Supported ? "可下发（root + tc）" : "不可下发")</b></div>
+                                </div>
+
+                                @if (_shaper.Rules.Count > 0)
+                                {
+                                    <div class="table-wrap">
+                                        <table class="ui-table tc-table">
+                                            <thead>
+                                                <tr><th style="width:96px">层</th><th>对象</th><th style="width:110px">速率</th><th style="width:130px">mark</th></tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var r in _shaper.Rules)
+                                                {
+                                                    <tr>
+                                                        <td>
+                                                            @if (r.Kind == "customer") { <span class="tc-tag tc-tag-cust">客户合计</span> }
+                                                            else { <span class="tc-tag tc-tag-node">单节点</span> }
+                                                        </td>
+                                                        <td>@r.Label
+                                                            @if (r.Nodes > 1) { <span class="ui-dim">· @r.Nodes 个节点共用</span> }
+                                                        </td>
+                                                        <td class="ui-mono">@r.RateMbps Mbps</td>
+                                                        <td class="ui-mono ui-dim">@($"0x{r.Mark:x8}")</td>
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="tc-empty">还没有节点或客户填了限速。填了以后这里会自动出现对应的桶，不用再手动跑脚本。</div>
+                                }
+                            }
+
+                            <div class="tc-actions">
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="@(_tcBusy || _shaper is { Supported: false })"
+                                           OnClick="ApplyTcAsync" StartIcon="@Icons.Material.Filled.PlayArrow">立即下发</MudButton>
+                                <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="@(_tcBusy || _shaper is { Supported: false })"
+                                           OnClick="ClearTcAsync" StartIcon="@Icons.Material.Filled.LayersClear">清空限速</MudButton>
+                                <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_tcBusy"
+                                           OnClick="CopyTcScriptAsync" StartIcon="@Icons.Material.Filled.ContentCopy">复制等效脚本</MudButton>
+                                <MudButton Variant="Variant.Text" Size="Size.Small" Href="/ops/tc-node.sh"
+                                           StartIcon="@Icons.Material.Filled.Download">下载脚本（手动兜底）</MudButton>
+                            </div>
+                            <div class="tc-note">
+                                <div>只整形「服务器发出」方向，也就是客户下载速度。面板只负责按 mark 算规则，真正删改网卡的是这里的 tc 命令。</div>
+                                <div>
+                                    显示「未生效」时：<b>容器部署</b>重跑一次最新部署命令即可（脚本已自带 NET_ADMIN 和 iproute2，会重建容器）；
+                                    <b>原生安装</b>确认面板是以 root 跑的；不想动容器就「下载脚本」拿到宿主机 root 执行一次。
+                                </div>
+                            </div>
+                        </div>
                     </MudItem>
                 </MudGrid>
             </MudExpansionPanel>
@@ -608,6 +683,9 @@
     private int _proxyLogDays = 7;
     private string _proxyLogLevel = "info";
     private int _proxyProbeMinutes = 10;
+    private ExitLink.Web.Services.ShaperStatus? _shaper;
+    private bool _tcAuto = true;
+    private bool _tcBusy;
 
     private DateTime? _expiry;
     private TimeSpan? _expiryTime = new(23, 59, 0);
@@ -632,6 +710,58 @@
 
     private int Interval => Config.GetValue("Ops:HealthCheckIntervalSeconds", 180);
     private int Threshold => Config.GetValue("Ops:FailureThreshold", 3);
+
+    private async Task ToggleTcAutoAsync(bool value)
+    {
+        _tcAuto = value;
+        try
+        {
+            await Ops.SetTcAutoApplyAsync(value, CancellationToken.None);
+            _shaper = value ? await Shaper.SyncAsync(false, CancellationToken.None) : Shaper.Status();
+            Snackbar.Add(value ? "限速会自动下发到网卡" : "已关闭自动下发，网卡保持当前状态", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add("保存失败：" + ex.Message, Severity.Error); }
+    }
+
+    private async Task ApplyTcAsync()
+    {
+        _tcBusy = true;
+        try
+        {
+            _shaper = await Shaper.SyncAsync(true, CancellationToken.None);
+            Snackbar.Add(_shaper.Applied ? "已下发到网卡" : _shaper.Reason, _shaper.Applied ? Severity.Success : Severity.Warning);
+        }
+        catch (Exception ex) { Snackbar.Add("下发失败：" + ex.Message, Severity.Error); }
+        finally { _tcBusy = false; }
+    }
+
+    private async Task ClearTcAsync()
+    {
+        var ok = await Dialog.ShowMessageBox("清空限速", "把面板建在网卡上的整形树拆掉？拆完所有节点和客户都不限速（字段还在）。",
+            yesText: "清空", cancelText: "取消");
+        if (ok != true) return;
+        _tcBusy = true;
+        try
+        {
+            _shaper = await Shaper.ClearAsync(CancellationToken.None);
+            Snackbar.Add(_shaper.Reason, Severity.Info);
+        }
+        catch (Exception ex) { Snackbar.Add("清空失败：" + ex.Message, Severity.Error); }
+        finally { _tcBusy = false; }
+    }
+
+    private async Task CopyTcScriptAsync()
+    {
+        var status = _shaper ?? Shaper.Status();
+        var script = ExitLink.Web.Services.RateLimitShaper.PreviewScript(status.Interface ?? "eth0", status.Rules);
+        try
+        {
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", script))
+                throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
+            Snackbar.Add("等效 tc 脚本已复制，可直接在宿主机 root 执行", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add("复制失败：" + ex.Message, Severity.Error); }
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -659,6 +789,9 @@
         _proxyLogEnabled = gateway.ProxyLogEnabled;
         _proxyLogDays = gateway.ProxyLogRetentionDays;
         _proxyLogLevel = gateway.ProxyLogLevel;
+        _tcAuto = await Ops.GetTcAutoApplyAsync(CancellationToken.None);
+        // 进页面顺手对一次账：规则没变不会碰网卡，变了就地补上。
+        _shaper = await Shaper.SyncAsync(false, CancellationToken.None);
         _proxyProbeMinutes = gateway.ProxyProbeMinutes;
 
         await using var db = await DbFactory.CreateDbContextAsync();
@@ -926,7 +1059,7 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", text)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
             Snackbar.Add("已复制：" + text, Severity.Success);
         }
         catch
@@ -1074,6 +1207,8 @@
         {
             await Ops.UpdateEntryAsync(edit, CancellationToken.None);
             Snackbar.Add($"节点 {entry.Id} 已保存", Severity.Success);
+            // 改了限速 / 启停，网卡整形跟着重算一次，不用等后台那一分钟。
+            try { _shaper = await Shaper.SyncAsync(false, CancellationToken.None); } catch { }
             await ReloadAsync();
         }
         catch (Exception ex)

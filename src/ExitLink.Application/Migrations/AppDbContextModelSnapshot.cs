@@ -356,6 +356,9 @@ namespace ExitLink.Application.Migrations
                     b.Property<string>("SmtpUser")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("TcAutoApplyEnabled")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("TelegramBotToken")
                         .HasColumnType("TEXT");
 

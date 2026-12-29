@@ -282,7 +282,7 @@
             foreach (var item in State.Messages)
                 sb.AppendLine($"{(item.User ? "问" : "答")}：{item.Text}");
 
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", sb.ToString());
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", sb.ToString())) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
             Snackbar.Add($"已复制上下文（{page.Rows.Count} 条日志 + 对话），可以直接贴给别的 AI", Severity.Success);
         }
         catch

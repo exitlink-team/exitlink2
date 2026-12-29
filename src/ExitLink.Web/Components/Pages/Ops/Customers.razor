@@ -15,6 +15,8 @@
 @inject IRenewalService Renewals
 @inject ExitLink.Application.Security.IUserAdminService UserSvc
 @inject ExitLink.Application.Ops.IAuditActor Actor
+@inject ExitLink.Application.Abstractions.IXrayConfigManager XrayConfig
+@inject ExitLink.Web.Services.RateLimitShaper Shaper
 @inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Auth
 
 <PageTitle>客户 · ExitLink</PageTitle>
@@ -476,6 +478,7 @@ else
                 r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null,
                 r.SelfServiceEnabled, r.NodeIds, r.ExpiresAtUtc, r.GroupName), CancellationToken.None);
             await CustomersSvc.SetLimitsAsync(row.Id, r.RateLimitMbps, r.ConnLimit, CancellationToken.None);
+            if (r.RateLimitMbps is > 0) await ApplyRateChangeAsync();
             if (!string.IsNullOrWhiteSpace(r.PlanName))
                 await CustomersSvc.SetPlanAsync(row.Id, r.PlanName, r.QuotaGb is { } pg ? (long)(pg * 1024 * 1024 * 1024) : null, null, CancellationToken.None);
             await Ops.RecordAuditAsync("页面", "新建客户", "customer", row.Id, row.Name,
@@ -647,6 +650,8 @@ else
             r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null, c.Enabled, r.ExpiresAtUtc, r.GroupName, CancellationToken.None);
         await CustomersSvc.SetSelfServiceAsync(c.Id, r.SelfServiceEnabled, CancellationToken.None);
         await CustomersSvc.SetLimitsAsync(c.Id, r.RateLimitMbps, r.ConnLimit, CancellationToken.None);
+        // 客户级限速是靠出站 mark 分桶的，改了值必须让 Xray 重打一次标，否则 tc 分不到流量。
+        if (r.RateLimitMbps != c.RateLimitMbps) await ApplyRateChangeAsync();
         if (!string.IsNullOrWhiteSpace(r.PlanName))
             await CustomersSvc.SetPlanAsync(c.Id, r.PlanName, r.QuotaGb is { } pg2 ? (long)(pg2 * 1024 * 1024 * 1024) : null, null, CancellationToken.None);
         var snapBefore = System.Text.Json.JsonSerializer.Serialize(new { c.Name, c.Note, QuotaBytes = c.QuotaBytes, c.CustomerExpiresAt, c.GroupName, c.Enabled, c.RateLimitMbps, c.ConnLimit });
@@ -656,13 +661,28 @@ else
         await LoadAsync();
     }
 
+    /// <summary>限速值变了：重打 Xray 出站 mark + 让网卡整形跟着重建一次。</summary>
+    private async Task ApplyRateChangeAsync()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await XrayConfig.ApplyAsync(db, CancellationToken.None);
+            await Shaper.SyncAsync(true, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("限速已保存，但下发时出错：" + ex.Message, Severity.Warning);
+        }
+    }
+
     private string SelfUrl(CustomerRow c) => $"{Nav.BaseUri.TrimEnd('/')}/me/{c.Token}";
 
     private async Task CopyAsync(CustomerRow c)
     {
         try
         {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", SelfUrl(c));
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", SelfUrl(c))) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
             Snackbar.Add("自助地址已复制：" + SelfUrl(c), Severity.Success);
         }
         catch { Snackbar.Add(SelfUrl(c), Severity.Info); }

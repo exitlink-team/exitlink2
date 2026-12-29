@@ -216,6 +216,9 @@ builder.Services.AddHttpClient<AiDiagnoseService>(c => c.Timeout = TimeSpan.From
 builder.Services.AddHttpClient<IAiAssistantService, AiAssistantService>(c => c.Timeout = TimeSpan.FromSeconds(100));
 builder.Services.AddScoped<ExitLink.Web.State.AiPanelState>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ProxyLogWorker>());
+// 限速下发：把节点/客户限速用 tc 落到网卡；非 root 或没有 tc 时自动降级成只读状态。
+builder.Services.AddSingleton<RateLimitShaper>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RateLimitShaper>());
 builder.Services.AddScoped<ProxyCertificateService>();
 builder.Services.AddHostedService<ProxyCertificateWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<XrayTrafficSnapshotProvider>());

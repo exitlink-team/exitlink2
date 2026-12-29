@@ -399,7 +399,7 @@ FROM debian:12
 RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
     sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libicu72 libssl3 ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
+    libicu72 libssl3 ca-certificates tzdata iproute2 && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/exitlink/current
 ENTRYPOINT ["./exitlink-server"]
 EOF
@@ -600,11 +600,12 @@ if [[ $DRY_RUN -eq 0 && ! -x $APP_DIR/exitlink-server ]]; then
     die "程序目录里没有可执行的 exitlink-server（包不完整？ls $APP_DIR 看一眼）"
 fi
 if [[ $DRY_RUN -eq 1 ]]; then
-    printf '    $ docker run -d --name %s --network host --restart unless-stopped \\\n        --security-opt label=disable -e TZ=Asia/Shanghai \\\n        -v %s:/opt/exitlink/current -v %s:/opt/exitlink/data \\\n        -w /opt/exitlink/current %s\n' \
+    printf '    $ docker run -d --name %s --network host --restart unless-stopped \\\n        --cap-add=NET_ADMIN --security-opt label=disable -e TZ=Asia/Shanghai \\\n        -v %s:/opt/exitlink/current -v %s:/opt/exitlink/data \\\n        -w /opt/exitlink/current %s\n' \
         "$CONTAINER" "$APP_DIR" "$DATA_DIR" "$IMAGE"
 else
     docker run -d --name "$CONTAINER" \
         --network host \
+        --cap-add=NET_ADMIN \
         --restart unless-stopped \
         --security-opt label=disable \
         -e TZ=Asia/Shanghai \

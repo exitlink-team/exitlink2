@@ -72,6 +72,12 @@ public sealed partial class XrayGrpcController(
         }
 
         var gateway = await db.GatewayConfigs.AsNoTracking().OrderBy(g => g.Id).FirstAsync(ct);
+        // 客户级限速会影响节点出站 mark，这里一次取全，避免每个节点单独查一次库。
+        var customerRates = (await db.Customers.AsNoTracking()
+                .Where(c => c.RateLimitMbps != null && c.RateLimitMbps > 0)
+                .Select(c => new { c.Id, c.RateLimitMbps })
+                .ToListAsync(ct))
+            .ToDictionary(r => r.Id, r => r.RateLimitMbps!.Value);
         var channel = channelFactory.Channel;
         var handler = new HandlerService.HandlerServiceClient(channel);
         var routing = new RoutingService.RoutingServiceClient(channel);
@@ -113,7 +119,7 @@ public sealed partial class XrayGrpcController(
 
         foreach (var entry in entries)
         {
-            var result = await ApplyEnableEntryAsync(entry, gateway, handler, routing, accountRebuildError, ct);
+            var result = await ApplyEnableEntryAsync(entry, gateway, handler, routing, accountRebuildError, customerRates, ct);
             batchApplied += result.Applied;
             batchFailed += result.Failed;
             batchSkipped += result.Skipped;
@@ -132,10 +138,12 @@ public sealed partial class XrayGrpcController(
         HandlerService.HandlerServiceClient handler,
         RoutingService.RoutingServiceClient routing,
         Exception? accountRebuildError,
+        IReadOnlyDictionary<long, int> customerRates,
         CancellationToken ct)
     {
         var enabledProtocols = EnabledEntryProtocols(entry).ToList();
-        var mark = outboundMark.ForEntry(entry);
+        var custRate = entry.CustomerId is { } cid && customerRates.TryGetValue(cid, out var cr) ? cr : (int?)null;
+        var mark = outboundMark.ForEntry(entry, custRate);
         var stdUuid = StandardUuid.Parse(entry.Uuid).ToStandard();
         int appliedCount = 0, failedCount = 0;
         var skippedCount = entry.Protocols.Count - enabledProtocols.Count;

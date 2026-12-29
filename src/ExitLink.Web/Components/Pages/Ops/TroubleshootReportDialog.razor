@@ -37,13 +37,13 @@
 
     private async Task CopyMarkdownAsync()
     {
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", Report.Markdown);
+        if (!await JS.InvokeAsync<bool>("exitlinkCopy", Report.Markdown)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
         Snackbar.Add("报告已复制（Markdown）", Severity.Success);
     }
 
     private async Task CopyClientAsync()
     {
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", Report.ClientText);
+        if (!await JS.InvokeAsync<bool>("exitlinkCopy", Report.ClientText)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
         Snackbar.Add("发给客户的话已复制", Severity.Success);
     }
 

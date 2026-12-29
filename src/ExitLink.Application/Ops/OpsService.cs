@@ -155,6 +155,12 @@ public interface IOpsService
     /// 日志配置写在 Xray 启动配置里，开了或改了级别必须重建配置并重启 Xray 才会写 access 文件。
     /// </summary>
     Task SetProxyLogAsync(bool enabled, string level, int retentionDays, int probeMinutes, CancellationToken ct);
+
+    /// <summary>开关「限速自动下发到网卡」；真正下发由 Web 层的 RateLimitShaper 做。</summary>
+    Task SetTcAutoApplyAsync(bool enabled, CancellationToken ct);
+
+    /// <summary>读当前是否开了限速自动下发。</summary>
+    Task<bool> GetTcAutoApplyAsync(CancellationToken ct);
     Task BatchUpdateAsync(EntryOpsBatch batch, CancellationToken ct);
     Task<string> ExportCsvAsync(CancellationToken ct);
     Task<CsvImportResult> ImportCsvAsync(string csv, CancellationToken ct);
@@ -603,6 +609,19 @@ public sealed class OpsService(
         await RecordAuditAsync(Actor, "gateway.save", "gateway", null, "运维设置",
             $"上游巡检 {(g.PatrolEnabled ? "开" : "关")}；告警通道 {(string.IsNullOrWhiteSpace(settings.AlertWebhookUrl) ? "关" : "开")}；提前 {g.AlertExpiryDays} 天提醒；配额 {g.AlertQuotaPercent}% 提醒；到期宽限 {g.ExpireGraceDays} 天；代理日志 {(g.ProxyLogEnabled ? $"开（{g.ProxyLogLevel}，留 {g.ProxyLogRetentionDays} 天，探测 {g.ProxyProbeMinutes} 分钟）" : "关")}", ct);
     }
+
+    public async Task SetTcAutoApplyAsync(bool enabled, CancellationToken ct)
+    {
+        var g = await db.GatewayConfigs.FirstAsync(ct);
+        g.TcAutoApplyEnabled = enabled;
+        g.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        await RecordAuditAsync(Actor, "gateway.tc-auto", "gateway", null, "限速下发",
+            enabled ? "开启：节点 / 客户限速用 tc 自动落到网卡" : "关闭：只保留字段与告警，不改网卡", ct);
+    }
+
+    public async Task<bool> GetTcAutoApplyAsync(CancellationToken ct)
+        => await db.GatewayConfigs.AsNoTracking().OrderBy(g => g.Id).Select(g => g.TcAutoApplyEnabled).FirstOrDefaultAsync(ct);
 
     public async Task SetProxyLogAsync(bool enabled, string level, int retentionDays, int probeMinutes, CancellationToken ct)
     {

@@ -257,7 +257,7 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", row.LinkFor(_rocketFormat));
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", row.LinkFor(_rocketFormat))) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
             Snackbar.Add($"{row.Alias} {row.Protocol}{FormatLabel}链接已复制", Severity.Success);
         }
         catch (Exception ex)
@@ -274,7 +274,7 @@
         try
         {
             var joined = string.Join("\n", rows.Select(row => row.LinkFor(_rocketFormat)));
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", joined);
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", joined)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
             Snackbar.Add($"已复制 {rows.Count} 条{SelectedProtocolLabel}{FormatLabel}链接", Severity.Success);
         }
         catch (Exception ex)
@@ -295,7 +295,7 @@
                 .Select(group =>
                     $"{group.Key.Alias}\n客户端入口: {Display(group.Key.ClientEntryHost)}\n服务器出口: {Display(group.Key.OutboundEndpoint)}\n" +
                     string.Join("\n", group.Select(row => $"{row.Protocol}: {row.LinkFor(_rocketFormat)}")));
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", string.Join("\n\n", detailGroups));
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", string.Join("\n\n", detailGroups))) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
             Snackbar.Add($"已复制 {SelectedProtocolLabel} 链接明细", Severity.Success);
         }
         catch (Exception ex)

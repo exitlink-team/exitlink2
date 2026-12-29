@@ -97,7 +97,7 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", text)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
             Snackbar.Add("已复制到剪贴板", Severity.Success);
         }
         catch

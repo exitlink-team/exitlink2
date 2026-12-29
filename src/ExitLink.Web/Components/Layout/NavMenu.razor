@@ -41,7 +41,10 @@
             {
                 <MudNavLink Href="/ops/proxy-logs" Icon="@Icons.Material.Filled.ReceiptLong" aria-label="代理日志" title="代理日志">代理日志</MudNavLink>
             }
-            <MudNavLink Href="/check" Target="_blank" Icon="@Icons.Material.Filled.NetworkCheck" aria-label="客户端自测" title="客户端自测">客户端自测</MudNavLink>
+            @if (Can("check"))
+            {
+                <MudNavLink Href="/check" Target="_blank" Icon="@Icons.Material.Filled.NetworkCheck" aria-label="客户端自测" title="客户端自测">客户端自测</MudNavLink>
+            }
             @if (Can("settings"))
             {
                 <MudNavLink Href="/settings/gateway" Icon="@Icons.Material.Filled.Settings" aria-label="运行设置" title="运行设置">运行设置</MudNavLink>

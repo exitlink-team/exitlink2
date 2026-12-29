@@ -70,7 +70,7 @@
     private async Task CopyAsync()
     {
         var text = $"{Row.CreatedAt.Add(TimeSpan.FromHours(8)):yyyy-MM-dd HH:mm:ss} | 节点 {(Row.EntryId is { } id ? "#" + id : "-")} {Row.EntryName} | {Row.Source}/{Row.Category} | {Row.Message} | {Row.Detail}";
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+        if (!await JS.InvokeAsync<bool>("exitlinkCopy", text)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
         Snackbar.Add("已复制", Severity.Success);
     }
 }

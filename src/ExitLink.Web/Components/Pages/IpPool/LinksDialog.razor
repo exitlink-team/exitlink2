@@ -101,7 +101,7 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", value);
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", value)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
             Snackbar.Add($"{label} 已复制", Severity.Success);
         }
         catch (Exception ex)
@@ -116,7 +116,7 @@
         try
         {
             var joined = string.Join("\n", Share.Links.Values);
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", joined);
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", joined)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
             Snackbar.Add("已复制全部链接", Severity.Success);
         }
         catch (Exception ex)
@@ -132,7 +132,7 @@
         if (Share is null || Share.RocketLinks.Count == 0) return;
         try
         {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", string.Join("\n", Share.RocketLinks.Values));
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", string.Join("\n", Share.RocketLinks.Values))) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
             Snackbar.Add("已复制全部小火煎链接", Severity.Success);
         }
         catch (Exception ex)

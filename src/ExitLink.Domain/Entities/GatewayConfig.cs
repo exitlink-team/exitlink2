@@ -161,6 +161,14 @@ public class GatewayConfig
 
     public DateTime? UsageWebhookLastAt { get; set; }
 
+    // === v1.13：限速真正下发到网卡 ===
+
+    /// <summary>
+    /// 把节点限速 / 客户限速用 tc 下发生效（面板以 root 运行时）。关掉后只保留字段、告警联动和手动脚本，
+    /// 网卡上一律不动。默认开：填了限速就应该真的限。
+    /// </summary>
+    public bool TcAutoApplyEnabled { get; set; } = true;
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

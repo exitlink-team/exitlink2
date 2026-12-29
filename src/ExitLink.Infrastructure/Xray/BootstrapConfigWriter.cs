@@ -108,7 +108,7 @@ public sealed class BootstrapConfigWriter(
 
         var outbounds = EnsureOutbounds(root);
         if (includeRuntimeState)
-            PopulateOutbounds(outbounds, activeEntries);
+            PopulateOutbounds(outbounds, activeEntries, await LoadCustomerRatesAsync(db, ct));
 
         var rules = EnsureRoutingRules(root);
         if (includeRuntimeState)
@@ -453,11 +453,25 @@ public sealed class BootstrapConfigWriter(
         });
     }
 
-    private void PopulateOutbounds(JsonArray outbounds, IReadOnlyCollection<IpEntry> activeEntries)
+    /// <summary>客户级限速：按客户 ID 取 Mbps，出站打标时要按这份算。</summary>
+    private static async Task<Dictionary<long, int>> LoadCustomerRatesAsync(AppDbContext db, CancellationToken ct)
+    {
+        var rows = await db.Customers.AsNoTracking()
+            .Where(c => c.RateLimitMbps != null && c.RateLimitMbps > 0)
+            .Select(c => new { c.Id, c.RateLimitMbps })
+            .ToListAsync(ct);
+        return rows.ToDictionary(r => r.Id, r => r.RateLimitMbps!.Value);
+    }
+
+    private void PopulateOutbounds(JsonArray outbounds, IReadOnlyCollection<IpEntry> activeEntries,
+        IReadOnlyDictionary<long, int>? customerRates = null)
     {
         foreach (var entry in activeEntries)
         {
-            var mark = outboundMark.ForEntry(entry);
+            var custRate = entry.CustomerId is { } cid && customerRates is not null && customerRates.TryGetValue(cid, out var cr)
+                ? cr
+                : (int?)null;
+            var mark = outboundMark.ForEntry(entry, custRate);
             foreach (var ep in EnabledProtocols(entry))
             {
                 var protocolCode = ep.Protocol!.Code;

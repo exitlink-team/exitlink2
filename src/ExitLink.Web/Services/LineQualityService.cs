@@ -11,7 +11,16 @@ public sealed record CarrierStat(string Carrier, int Nodes, int Enabled, int Pro
 /// <summary>单个节点的质量明细。</summary>
 public sealed record EntryQuality(long Id, string Name, string Address, int Port, string Carrier, string Status,
     bool? LastOk, int? LastMs, string? LastError, DateTime? LastAt,
-    int HandshakeOk, int HandshakeFail, double? HandshakePercent, int P95Ms, int Slow);
+    int HandshakeOk, int HandshakeFail, double? HandshakePercent, int P95Ms, int Slow, bool Direct)
+{
+    /// <summary>上游出口的展示：本机直出的节点没有上游地址，不能拼成「:0」。</summary>
+    public string Endpoint => Direct
+        ? "本机直出"
+        : string.IsNullOrWhiteSpace(Address) ? "未填上游地址" : $"{Address}:{Port}";
+
+    /// <summary>有没有任何数据（探测或日志）；全空的分组不该占一张大卡片。</summary>
+    public bool HasData => LastOk is not null || HandshakeOk + HandshakeFail > 0 || P95Ms > 0;
+}
 
 /// <summary>客户近端连接负载：一分钟的连接数、QPS、是否超了自己设的上限。</summary>
 public sealed record CustomerLoad(long CustomerId, string Name, int Conn1m, double Qps, int? Limit, bool OverLimit);
@@ -28,6 +37,9 @@ public sealed class LineQualityService(IDbContextFactory<AppDbContext> dbf)
 {
     public const int SlowMs = 3000;
 
+    /// <summary>没标运营商的节点归到这一组，界面上单独说明怎么归类，放在最后一张卡。</summary>
+    public const string Unlabeled = "未标注";
+
     private static readonly string[] FailCategories = ["tls.failed", "dial.failed", "tcp.rejected", "probe.fail", "dns.failed"];
     private static readonly string[] OkCategories = ["tcp.accepted", "probe.ok", "tls.ok"];
 
@@ -40,7 +52,7 @@ public sealed class LineQualityService(IDbContextFactory<AppDbContext> dbf)
         var entries = await db.IpEntries.AsNoTracking()
             .Select(e => new
             {
-                e.Id, e.Address, e.Port, e.Remark, e.GroupName, e.Carrier, e.Status,
+                e.Id, e.Address, e.Port, e.Remark, e.GroupName, e.Carrier, e.Status, e.OutboundMode,
                 e.LastProbeOk, e.LastProbeLatencyMs, e.LastProbeError, e.LastProbeAt, e.CustomerId
             })
             .ToListAsync(ct);
@@ -91,11 +103,14 @@ public sealed class LineQualityService(IDbContextFactory<AppDbContext> dbf)
             var fail = failByEntry.GetValueOrDefault(e.Id);
             double? hs = ok + fail > 0 ? ok * 100d / (ok + fail) : null;
             var slow = lat.Count(x => x >= SlowMs);
-            rows.Add(new EntryQuality(e.Id,
-                string.IsNullOrWhiteSpace(e.Remark) ? $"{e.Address}:{e.Port}" : e.Remark!,
-                e.Address, e.Port, EffectiveCarrier(e.Carrier, e.GroupName, e.Remark),
+            var direct = e.OutboundMode == OutboundMode.LocalDirect;
+            var shown = string.IsNullOrWhiteSpace(e.Remark)
+                ? (direct ? $"本机直出 #{e.Id}" : string.IsNullOrWhiteSpace(e.Address) ? $"节点 #{e.Id}" : $"{e.Address}:{e.Port}")
+                : e.Remark!;
+            rows.Add(new EntryQuality(e.Id, shown, e.Address ?? string.Empty, e.Port,
+                EffectiveCarrier(e.Carrier, e.GroupName, e.Remark),
                 e.Status.ToString(), e.LastProbeOk, e.LastProbeLatencyMs, e.LastProbeError, e.LastProbeAt,
-                ok, fail, hs, P95(lat), slow));
+                ok, fail, hs, P95(lat), slow, direct));
         }
 
         var carriers = rows
@@ -120,7 +135,8 @@ public sealed class LineQualityService(IDbContextFactory<AppDbContext> dbf)
                     ok + fail == 0 ? null : ok * 100d / (ok + fail),
                     g.Sum(r => r.Slow));
             })
-            .OrderByDescending(c => c.Nodes)
+            .OrderBy(c => c.Carrier == Unlabeled ? 1 : 0)
+            .ThenByDescending(c => c.Nodes)
             .ToList();
 
         var customers = await db.Customers.AsNoTracking()
@@ -160,7 +176,7 @@ public sealed class LineQualityService(IDbContextFactory<AppDbContext> dbf)
         if (text.Contains("移动") || text.Contains("CMCC", StringComparison.OrdinalIgnoreCase)) return "移动";
         if (text.Contains("香港") || text.Contains("美国") || text.Contains("日本") || text.Contains("新加坡")
             || text.Contains("海外") || text.Contains("HKT") || text.Contains("HK")) return "海外";
-        return "未标注";
+        return Unlabeled;
     }
 
     private static int P95(IReadOnlyCollection<int> values)
