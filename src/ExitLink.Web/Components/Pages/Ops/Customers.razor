@@ -60,7 +60,7 @@ else
             <MudTh>最近到期</MudTh>
             <MudTh>自助地址</MudTh>
             <MudTh>状态</MudTh>
-            <MudTh Align="Right">操作</MudTh>
+            <MudTh Style="text-align: right;">操作</MudTh>
         </HeaderContent>
         <RowTemplate>
             <MudTd>
@@ -90,7 +90,7 @@ else
                     @(context.Enabled ? "启用" : "停用")
                 </MudChip>
             </MudTd>
-            <MudTd Align="Right">
+            <MudTd Style="text-align: right;">
                 <MudButtonGroup Size="Size.Small" Variant="Variant.Text">
                     <MudButton OnClick="@(() => CopyAsync(context))" StartIcon="@Icons.Material.Filled.ContentCopy">复制</MudButton>
                     <MudMenu Label="更多" Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ExpandMore">
