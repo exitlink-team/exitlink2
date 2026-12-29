@@ -38,7 +38,7 @@ for arg in "$@"; do
 done
 [[ $MODE == tag && -z $TARGET_TAG ]] && die '--tag 后面要跟测试版号，例如 --tag v1.10.0-test.1'
 
-[[ $(id -u) -eq 1 ]] || die '请用 root 运行（sudo bash exitlink-test-upgrade.sh）'
+[[ $(id -u) -eq 0 ]] || die '请用 root 运行（sudo bash exitlink-test-upgrade.sh）'
 command -v curl >/dev/null 2>&1 || die '缺 curl，先装：apt-get update && apt-get install -y curl ca-certificates（CentOS 用 yum）'
 
 # ---------------- 本机现状 ----------------
@@ -53,15 +53,16 @@ fi
 
 # ---------------- 测试通道最新版 ----------------
 resolve_latest_test() {
-    local json tag
-    json=$(curl -fsSL --retry 3 -H 'Accept: application/vnd.github+json' \
-        "https://api.github.com/repos/$REPO/releases?per_page=40") \
-        || die '查 GitHub 失败，检查这台机器能不能出网（curl https://api.github.com）'
+    local atom tag
+    # 用 releases.atom（不需要 token、不受 api.github.com 的 60 次/小时限流影响），
+    # 条目本身就是按发布时间倒序，所以第一条带 -test. 的就是最新测试版。
+    atom=$(curl -fsSL --retry 3 --retry-delay 2 --max-time 30 "https://github.com/$REPO/releases.atom") \
+        || die '取发行列表失败，检查这台机器能不能出网（curl -I https://github.com）'
 
-    # 只留 "prerelease": true 且 tag 里带 -test. 的；API 已按时间倒序，取第一个。
-    tag=$(printf '%s' "$json" | tr -d '\n' | grep -oE '"tag_name":"[^"]+"[^}]*"prerelease":(true|false)' \
-        | grep '"prerelease":true' | grep -oE 'v[0-9][^"]*-test\.[0-9]+' | head -1 || true)
-    [[ -n $tag ]] || die "这个仓库还没有任何测试版（tag 形如 v1.10.0-test.1 且勾了 prerelease）。正式版请用 exitlink-deploy.sh。"
+    tag=$(printf '%s' "$atom" \
+        | grep -oE 'releases/tag/v[0-9][0-9A-Za-z._-]*-test\.[0-9]+' \
+        | sed 's|.*releases/tag/||' | head -1 || true)
+    [[ -n $tag ]] || die "这个仓库还没有任何测试版（tag 形如 v1.10.0-test.1 且是预发布）。正式版请用 exitlink-deploy.sh。"
     printf '%s' "$tag"
 }
 
