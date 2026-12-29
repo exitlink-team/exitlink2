@@ -32,17 +32,8 @@
 }
 else
 {
-    <!-- 我的资料 -->
+    <!-- 我的账号入口：改自己的名字/头像/密码不在这页，避免"点自己是去改权限"的误会 -->
     <MudPaper Elevation="0" Class="ui-card">
-        <div class="ui-card-head">
-            <div class="ui-head-main">
-                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.AccountCircle" Size="Size.Small" /></div>
-                <div>
-                    <div class="ui-title">我的资料</div>
-                    <div class="ui-sub">头像会显示在右上角和账号列表里；用户名、密码在「运行设置 → 面板账号」改</div>
-                </div>
-            </div>
-        </div>
         <div class="profile-row">
             <div class="avatar-wrap">
                 @if (!string.IsNullOrWhiteSpace(_avatar))
@@ -56,18 +47,11 @@ else
             </div>
             <div class="avatar-meta">
                 <div class="profile-name">@_me</div>
-                <div class="avatar-tip">当前角色 @_myRole · PNG / JPG，256 KB 以内，建议正方形</div>
+                <div class="avatar-tip">角色 @_myRole · 显示名、头像、登录密码在「我的账号」里改</div>
             </div>
             <div class="profile-actions">
-                <label class="btn-avatar">
-                    <MudIcon Icon="@Icons.Material.Filled.PhotoCamera" Size="Size.Small" />
-                    <span>更换头像</span>
-                    <InputFile OnChange="UploadAvatarAsync" Accept="image/png,image/jpeg" class="avatar-pick-hidden" />
-                </label>
-                @if (!string.IsNullOrWhiteSpace(_avatar))
-                {
-                    <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Error" OnClick="ClearAvatarAsync">移除</MudButton>
-                }
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="/settings/profile"
+                           StartIcon="@Icons.Material.Filled.Badge">去我的账号</MudButton>
             </div>
         </div>
     </MudPaper>
@@ -141,7 +125,7 @@ else
                 <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.AdminPanelSettings" Size="Size.Small" /></div>
                 <div>
                     <div class="ui-title">角色权限</div>
-                    <div class="ui-sub">点板块即保存，账号重新登录就按新权限走；admin 永远全开，客服默认只有仪表盘、在线连接、流量、客户</div>
+                    <div class="ui-sub">点板块即保存，该角色的账号换个页面就生效、不用重登；admin 永远全开，其他角色按勾选项显示</div>
                 </div>
             </div>
             <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add"

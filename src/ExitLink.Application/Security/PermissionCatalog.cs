@@ -44,6 +44,7 @@ public static class PermissionCatalog
             _ when p.StartsWith("/ops/tools") => "tools",
             _ when p.StartsWith("/ops/proxy-logs") => "proxylogs",
             _ when p.StartsWith("/ops") => "ops",
+            _ when p.StartsWith("/settings/profile") => null, // 我的账号：登录即可访问
             _ when p.StartsWith("/settings/update") => "update",
             _ when p.StartsWith("/settings/users") => "settings",
             _ when p.StartsWith("/settings") => "settings",

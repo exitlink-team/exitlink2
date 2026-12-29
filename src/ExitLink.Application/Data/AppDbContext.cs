@@ -49,6 +49,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.Username).IsUnique();
             e.Property(x => x.Username).IsRequired().HasMaxLength(64);
+            e.Property(x => x.DisplayName).IsRequired().HasMaxLength(32).HasDefaultValue("");
             e.Property(x => x.PasswordHash).IsRequired();
             e.Property(x => x.Role).IsRequired().HasMaxLength(32).HasDefaultValue("admin");
             e.Property(x => x.Enabled).HasDefaultValue(true);

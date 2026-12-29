@@ -42,10 +42,14 @@
             {
                 <MudNavLink Href="/settings/gateway" Icon="@Icons.Material.Filled.Settings" aria-label="运行设置" title="运行设置">运行设置</MudNavLink>
             }
-            @if (Can("update"))
+            @if (Can("settings"))
             {
                 <MudNavLink Href="/settings/users" Icon="@Icons.Material.Filled.ManageAccounts" aria-label="用户与角色" title="用户与角色">用户与角色</MudNavLink>
                 <MudNavLink Href="/settings/notify" Icon="@Icons.Material.Filled.NotificationsActive" aria-label="通知与备份" title="通知与备份">通知与备份</MudNavLink>
+            }
+            @if (Can("update"))
+            {
+                <MudNavLink Href="/settings/update" Icon="@Icons.Material.Filled.SystemUpdateAlt" aria-label="系统更新" title="系统更新">系统更新</MudNavLink>
             }
         </Authorized>
     </AuthorizeView>

@@ -74,7 +74,7 @@
                         </div>
                     </ChildContent>
                 </MudMenu>
-                <a href="/settings/users" class="app-user-chip" title="我的资料 / 用户与角色">
+                <a href="/settings/profile" class="app-user-chip" title="我的账号：显示名、头像、密码">
                     @if (!string.IsNullOrWhiteSpace(_avatar))
                     {
                         <img class="app-user-avatar" src="@($"data:image/png;base64,{_avatar}")" alt="" />
@@ -83,7 +83,7 @@
                     {
                         <span class="app-user-avatar app-user-avatar-empty">@MeFirst</span>
                     }
-                    <span class="app-user-name">@(context.User.Identity?.Name)</span>
+                    <span class="app-user-name">@(_myDisplay is { Length: > 0 } dn ? dn : context.User.Identity?.Name)</span>
                     <span class="app-user-role">@_myRole</span>
                 </a>
                 <form method="post" action="/auth/logout" style="display:inline">
@@ -119,6 +119,7 @@
     private IReadOnlyList<ExitLink.Domain.Entities.PanelNotification> _notices = [];
     private HashSet<string>? _perms;
     private string _myRole = "";
+    private string _myDisplay = "";
     private string? _avatar;
     private string _me = "";
     private int _unread;
@@ -151,7 +152,9 @@
             var (role, perms) = await RoleGate.ResolveAsync(_me, CancellationToken.None);
             _myRole = role;
             _perms = perms;
-            _avatar = await UserAdmin.AvatarOfAsync(_me, CancellationToken.None);
+            var profile = await UserAdmin.MyProfileAsync(_me, CancellationToken.None);
+            _myDisplay = profile?.DisplayName ?? "";
+            _avatar = profile?.Avatar;
             GuardNav(Nav.Uri);
         }
         catch { /* 未登录 / 库未就绪时不影响渲染 */ }

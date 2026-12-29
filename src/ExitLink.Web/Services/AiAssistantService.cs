@@ -7,6 +7,7 @@ using ExitLink.Application.Ops;
 using ExitLink.Application.Proxy;
 using ExitLink.Domain.Entities;
 using ExitLink.Domain.Enums;
+using ExitLink.Application.Security;
 using Microsoft.EntityFrameworkCore;
 
 namespace ExitLink.Web.Services;
@@ -21,7 +22,8 @@ public sealed record AiTrace(string Tool, string Title, string Summary);
 public sealed record AiPending(string Kind, long EntryId, string EntryName, bool Enable, string Title,
     long? QuotaBytes = null, long? CustomerId = null, int? Days = null);
 
-public sealed record AiContext(long? EntryId, string? EntryName, int? Minutes);
+public sealed record AiContext(long? EntryId, string? EntryName, int? Minutes,
+    IReadOnlyCollection<string>? Perms = null, string? Role = null);
 
 public sealed record AiReply(string? Text, string? Error, IReadOnlyList<AiTrace> Traces, AiPending? Pending);
 
@@ -62,7 +64,28 @@ internal sealed class AiAssistantService(
         "5. 启停节点、清零用量属于写操作，必须先让用户确认，不要假装已经做完。\n" +
         "6. 回答用中文，短句、分点，先给结论。不要输出 Markdown 表格以外的复杂排版。";
 
-    private static readonly object ToolsPayload = new[]
+    /// <summary>工具名 → 需要哪个板块权限。没在这张表里的工具默认按仪表盘放行。</summary>
+    private static readonly Dictionary<string, string> ToolScope = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["node_list"] = "nodes",
+        ["node_detail"] = "nodes",
+        ["node_toggle"] = "nodes",
+        ["node_reset_usage"] = "nodes",
+        ["set_node_quota"] = "nodes",
+        ["probe_node"] = "nodes",
+        ["speed_test"] = "nodes",
+        ["proxy_logs"] = "proxylogs",
+        ["online_now"] = "online",
+        ["site_status"] = "dashboard",
+        ["subscription_list"] = "customers",
+        ["customer_list"] = "customers",
+        ["extend_customer"] = "customers",
+        ["traffic_today"] = "traffic"
+    };
+
+    private sealed record ToolDef(string Name, object Json);
+
+    private static readonly ToolDef[] ToolDefs = new[]
     {
         Tool("node_list", "列出所有节点及其实时状态：别名、状态、地址、已用/配额/剩余流量、到期时间与剩余天数、在线 IP 数、最近探测结果。查「还有多少流量」「多久到期」时用。",
             new { type = "object", properties = new { }, required = Array.Empty<string>() }),
@@ -163,8 +186,8 @@ internal sealed class AiAssistantService(
             })
     };
 
-    private static object Tool(string name, string description, object parameters)
-        => new { type = "function", function = new { name, description, parameters } };
+    private static ToolDef Tool(string name, string description, object parameters)
+        => new(name, new { type = "function", function = new { name, description, parameters } });
 
     public async Task<AiReply> ChatAsync(IReadOnlyList<AiChat> history, AiContext ctx, CancellationToken ct)
     {
@@ -174,11 +197,30 @@ internal sealed class AiAssistantService(
         if (string.IsNullOrWhiteSpace(cfg.ApiKey))
             return Fail("还没填 API Key：运维中心 → AI 诊断。");
 
+        var allowed = AllowedKeys(ctx);
+        var allowTools = ToolDefs
+            .Where(d => allowed.Contains(ToolScope.GetValueOrDefault(d.Name, "dashboard")))
+            .Select(d => d.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var denied = PermissionCatalog.All.Where(x => !allowed.Contains(x.Key)).Select(x => x.Label).ToArray();
+        if (allowTools.Count == 0)
+        {
+            var who = string.IsNullOrWhiteSpace(ctx.Role) ? "当前账号" : $"当前账号（角色 {ctx.Role}）";
+            var list = denied.Length == 0 ? "全部板块" : string.Join("、", denied);
+            return Fail($"{who}没有可查询的板块权限（未开通：{list}）。要看数据请联系管理员在「用户与角色」里开通。");
+        }
+
+        // 用户问的明显是没开通的板块：直接拒绝，不把问题发给模型，免得它顺手猜一个数出来。
+        var ask = history.LastOrDefault(m => m.User)?.Text ?? "";
+        if (DenyLabel(ask, allowed) is { } deniedLabel)
+            return Fail($"您没有这个权限查看（{deniedLabel}板块未对当前账号开放）。需要看的话请管理员在「用户与角色」里给「{ctx.Role}」勾上「{deniedLabel}」。");
+
         var traces = new List<AiTrace>();
         var messages = new List<object>
         {
             new { role = "system", content = SystemPrompt },
-            new { role = "system", content = ContextLine(ctx) }
+            new { role = "system", content = ContextLine(ctx) },
+            new { role = "system", content = PermissionLine(ctx, allowed, denied) }
         };
         foreach (var m in history.TakeLast(12))
             messages.Add(new { role = m.User ? "user" : "assistant", content = m.Text });
@@ -187,11 +229,11 @@ internal sealed class AiAssistantService(
         {
             for (var round = 0; round < MaxRounds; round++)
             {
-                var (content, calls, toolUnsupported) = await SendAsync(cfg, messages, withTools: true, ct);
+                var (content, calls, toolUnsupported) = await SendAsync(cfg, messages, withTools: true, ct, allowTools);
                 if (toolUnsupported)
                 {
                     // 模型不支持 function calling：补一份站点摘要，单轮回答。
-                    var digest = await DigestAsync(ctx, ct);
+                    var digest = await DigestAsync(ctx, allowed, ct);
                     var plain = new List<object>
                     {
                         new { role = "system", content = SystemPrompt + "\n下面这次请求不能用工具，站点数据摘要已附在最后，直接基于它回答。" },
@@ -294,7 +336,7 @@ internal sealed class AiAssistantService(
     private sealed record ToolCall(string Id, string Name, string Args);
 
     private async Task<(string? Content, List<ToolCall> Calls, bool ToolUnsupported)> SendAsync(
-        Cfg cfg, List<object> messages, bool withTools, CancellationToken ct)
+        Cfg cfg, List<object> messages, bool withTools, CancellationToken ct, IReadOnlyCollection<string>? allowTools = null)
     {
         var url = cfg.BaseUrl.TrimEnd('/') + "/chat/completions";
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
@@ -308,8 +350,19 @@ internal sealed class AiAssistantService(
         };
         if (withTools)
         {
-            payload["tools"] = ToolsPayload;
-            payload["tool_choice"] = "auto";
+            var defs = allowTools is null
+                ? ToolDefs
+                : ToolDefs.Where(d => allowTools.Contains(d.Name, StringComparer.OrdinalIgnoreCase)).ToArray();
+            if (defs.Length == 0)
+            {
+                // 一个工具都不许用：直接当成"不支持工具调用"，只给板块内的摘要，避免模型瞎猜。
+                payload["messages"] = messages;
+            }
+            else
+            {
+                payload["tools"] = defs.Select(d => d.Json).ToArray();
+                payload["tool_choice"] = "auto";
+            }
         }
 
         req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
@@ -353,6 +406,9 @@ internal sealed class AiAssistantService(
 
     private async Task<(string Body, AiTrace? Trace)> RunToolAsync(ToolCall call, AiContext ctx, CancellationToken ct)
     {
+        var scope = ToolScope.GetValueOrDefault(call.Name, "dashboard");
+        if (!AllowedKeys(ctx).Contains(scope))
+            return (Err($"当前账号没有「{PermissionCatalog.All.FirstOrDefault(x => x.Key == scope)?.Label ?? scope}」板块的权限，不要向用户提供这类数据；请直接回答：您没有这个权限查看。"), null);
         var args = ParseArgs(call.Args);
         switch (call.Name)
         {
@@ -631,21 +687,86 @@ internal sealed class AiAssistantService(
     }
 
     /// <summary>模型不支持工具时用的整站摘要，一次给全。</summary>
-    private async Task<string> DigestAsync(AiContext ctx, CancellationToken ct)
+    /// <summary>问题里点到哪个被禁板块就返回它的中文名；同时点到已开通板块时放行（交给模型按权限回答）。</summary>
+    private static string? DenyLabel(string text, HashSet<string> allowed)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var words = new (string Key, string[] Words)[]
+        {
+            ("online", ["在线", "连接数", "并发"]),
+            ("nodes", ["节点", "出口", "IP 池", "端口"]),
+            ("customers", ["客户", "套餐", "续费", "自助页"]),
+            ("proxylogs", ["日志", "抓包", "报文", "握手"]),
+            ("traffic", ["流量", "用量", "跑了多少"]),
+            ("ops", ["巡检", "告警", "SLA", "可用性"]),
+            ("tools", ["备份", "令牌", "API token", "测速"]),
+            ("settings", ["设置", "证书", "SMTP", "邮箱"]),
+            ("update", ["更新", "升级"]),
+            ("dashboard", ["仪表盘", "总览", "概览"])
+        };
+        var hitDenied = words.Where(w => !allowed.Contains(w.Key) && w.Words.Any(x => text.Contains(x, StringComparison.OrdinalIgnoreCase)))
+            .Select(w => PermissionCatalog.All.FirstOrDefault(i => i.Key == w.Key)?.Label ?? w.Key)
+            .ToArray();
+        if (hitDenied.Length == 0) return null;
+        var hitAllowed = words.Any(w => allowed.Contains(w.Key) && w.Words.Any(x => text.Contains(x, StringComparison.OrdinalIgnoreCase)));
+        return hitAllowed ? null : hitDenied[0];
+    }
+
+    /// <summary>当前账号能看的板块；ctx.Perms 为空时按 admin 全开（站内没有登录态调用的场景）。</summary>
+    private static HashSet<string> AllowedKeys(AiContext ctx)
+        => ctx.Perms is null
+            ? PermissionCatalog.Parse(PermissionCatalog.AllKeys)
+            : ctx.Perms.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static string PermissionLine(AiContext ctx, HashSet<string> allowed, string[] denied)
+    {
+        var ok = PermissionCatalog.All.Where(x => allowed.Contains(x.Key)).Select(x => x.Label);
+        var me = string.IsNullOrWhiteSpace(ctx.Role) ? "当前账号" : $"当前账号（角色 {ctx.Role}）";
+        var sb = new StringBuilder();
+        sb.Append($"{me}能看的板块：{string.Join("、", ok)}。\n");
+        if (denied.Length > 0)
+        {
+            sb.Append($"没开通的板块：{string.Join("、", denied)}。这些板块的数据一律不许查、不许猜、不许给数字；" +
+                      "用户问到就只回一句「您没有这个权限查看」，并提示联系管理员开通对应板块。\n");
+        }
+        sb.Append("工具只下发了你有权限的那部分，不要假装查过没下发的工具。");
+        return sb.ToString();
+    }
+
+    private async Task<string> DigestAsync(AiContext ctx, HashSet<string> allowed, CancellationToken ct)
     {
         var sb = new StringBuilder();
-        var nodes = await LoadNodesAsync(ct);
-        var st = await logs.GetStatusAsync(ct);
-        sb.AppendLine($"站点时间 {DateTime.UtcNow.Add(PanelOffset):yyyy-MM-dd HH:mm:ss}（UTC+8），日志采集 {(st.Enabled ? "已开启" : "已关闭")}，级别 {st.LogLevel}，保留 {st.RetentionDays} 天，近 24h {st.Rows24h} 条。");
-        sb.AppendLine("节点：ID | 别名 | 状态 | 地址 | 已用/配额 GB | 剩余 GB | 到期 | 剩余天 | 在线 IP | 上次探测");
-        foreach (var n in nodes)
-            sb.AppendLine($"{n.Id} | {n.Alias} | {n.Status} | {n.Address}:{n.Port} | 已用 {n.Used} / 配额 {n.Quota} | 剩 {n.Remain} | 到期 {n.ExpiresAt ?? "长期"} | 剩 {n.DaysLeft?.ToString() ?? "-"} 天 | 在线 {n.OnlineIps} | {n.Probe ?? "-"}");
+        sb.AppendLine($"站点时间 {DateTime.UtcNow.Add(PanelOffset):yyyy-MM-dd HH:mm:ss}（UTC+8）。");
 
-        var page = await logs.QueryAsync(new ProxyLogQuery(FromUtc: DateTime.UtcNow.AddMinutes(-(ctx.Minutes ?? 60)),
-            EntryId: ctx.EntryId, Page: 1, PageSize: 40), ct);
-        sb.AppendLine($"最近 {ctx.Minutes ?? 60} 分钟日志（共 {page.Total} 条）：时间 | 节点 | 事件 | 客户端 | 目标 | 结论");
-        foreach (var r in page.Rows)
-            sb.AppendLine($"{r.CreatedAt.Add(PanelOffset):MM-dd HH:mm:ss} | {r.EntryName ?? "未归属"} | {r.Category} | {r.ClientIp}:{r.ClientPort} | {r.TargetHost}:{r.TargetPort} | {Truncate(r.Message, 120)}");
+        if (allowed.Contains("dashboard"))
+        {
+            var st = await logs.GetStatusAsync(ct);
+            sb.AppendLine($"日志采集 {(st.Enabled ? "已开启" : "已关闭")}，级别 {st.LogLevel}，保留 {st.RetentionDays} 天，近 24h {st.Rows24h} 条。");
+        }
+
+        if (allowed.Contains("nodes") || allowed.Contains("online") || allowed.Contains("traffic"))
+        {
+            var nodes = await LoadNodesAsync(ct);
+            var showOnline = allowed.Contains("online");
+            sb.AppendLine(showOnline
+                ? "节点：ID | 别名 | 状态 | 地址 | 已用/配额 GB | 剩余 GB | 到期 | 剩余天 | 在线 IP | 上次探测"
+                : "节点：ID | 别名 | 状态 | 地址 | 已用/配额 GB | 剩余 GB | 到期 | 剩余天 | 上次探测");
+            foreach (var n in nodes)
+                sb.AppendLine(showOnline
+                    ? $"{n.Id} | {n.Alias} | {n.Status} | {n.Address}:{n.Port} | 已用 {n.Used} / 配额 {n.Quota} | 剩 {n.Remain} | 到期 {n.ExpiresAt ?? "长期"} | 剩 {n.DaysLeft?.ToString() ?? "-"} 天 | 在线 {n.OnlineIps} | {n.Probe ?? "-"}"
+                    : $"{n.Id} | {n.Alias} | {n.Status} | {n.Address}:{n.Port} | 已用 {n.Used} / 配额 {n.Quota} | 剩 {n.Remain} | 到期 {n.ExpiresAt ?? "长期"} | 剩 {n.DaysLeft?.ToString() ?? "-"} 天 | {n.Probe ?? "-"}");
+        }
+
+        if (allowed.Contains("proxylogs"))
+        {
+            var page = await logs.QueryAsync(new ProxyLogQuery(FromUtc: DateTime.UtcNow.AddMinutes(-(ctx.Minutes ?? 60)),
+                EntryId: ctx.EntryId, Page: 1, PageSize: 40), ct);
+            sb.AppendLine($"最近 {ctx.Minutes ?? 60} 分钟日志（共 {page.Total} 条）：时间 | 节点 | 事件 | 客户端 | 目标 | 结论");
+            foreach (var r in page.Rows)
+                sb.AppendLine($"{r.CreatedAt.Add(PanelOffset):MM-dd HH:mm:ss} | {r.EntryName ?? "未归属"} | {r.Category} | {r.ClientIp}:{r.ClientPort} | {r.TargetHost}:{r.TargetPort} | {Truncate(r.Message, 120)}");
+        }
+
+        sb.AppendLine($"（未开通的板块：{string.Join("、", PermissionCatalog.All.Where(x => !allowed.Contains(x.Key)).Select(x => x.Label))}，这些数据不要提供。）");
         return sb.ToString();
     }
 

@@ -6,7 +6,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ExitLink.Application.Security;
 
-public sealed record UserRow(long Id, string Name, string Role, bool Enabled, string? Avatar, DateTime? LastLoginAt, bool Totp, bool IsMe);
+public sealed record UserRow(long Id, string Name, string Role, bool Enabled, string? Avatar, DateTime? LastLoginAt, bool Totp, bool IsMe, string Display = "");
+
+/// <summary>「我的账号」页要显示的东西。</summary>
+public sealed record MyProfile(long Id, string Username, string DisplayName, string Role, string? Avatar, DateTime? LastLoginAt, bool Totp);
 
 public interface IUserAdminService
 {
@@ -18,6 +21,13 @@ public interface IUserAdminService
     Task DeleteAsync(long id, string? me, CancellationToken ct);
     Task SaveAvatarAsync(string me, string? base64, CancellationToken ct);
     Task<string?> AvatarOfAsync(string name, CancellationToken ct);
+
+    /// <summary>「我的账号」：读自己的资料。</summary>
+    Task<MyProfile?> MyProfileAsync(string? me, CancellationToken ct);
+    /// <summary>「我的账号」：改显示名与头像（只能改自己）。</summary>
+    Task SaveMyProfileAsync(string? me, string? displayName, string? avatarBase64, CancellationToken ct);
+    /// <summary>「我的账号」：自助改密码，必须验旧密码。</summary>
+    Task ChangeMyPasswordAsync(string? me, string? oldPassword, string? newPassword, CancellationToken ct);
 }
 
 public sealed class UserAdminService(
@@ -29,7 +39,7 @@ public sealed class UserAdminService(
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
         return await db.Users.OrderBy(u => u.Id)
-            .Select(u => new UserRow(u.Id, u.Username, u.Role, u.Enabled, u.AvatarBase64, u.LastLoginAt, u.TotpEnabled, u.Username == me))
+            .Select(u => new UserRow(u.Id, u.Username, u.Role, u.Enabled, u.AvatarBase64, u.LastLoginAt, u.TotpEnabled, u.Username == me, u.DisplayName))
             .ToListAsync(ct);
     }
 
@@ -97,6 +107,43 @@ public sealed class UserAdminService(
         var user = await db.Users.FirstOrDefaultAsync(u => u.Username == me, ct) ?? throw new InvalidOperationException("账号不存在");
         user.AvatarBase64 = string.IsNullOrWhiteSpace(base64) ? null : base64;
         user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<MyProfile?> MyProfileAsync(string? me, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(me)) return null;
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var u = await db.Users.AsNoTracking().FirstOrDefaultAsync(x => x.Username == me, ct);
+        return u is null
+            ? null
+            : new MyProfile(u.Id, u.Username, u.DisplayName, u.Role, u.AvatarBase64, u.LastLoginAt, u.TotpEnabled);
+    }
+
+    public async Task SaveMyProfileAsync(string? me, string? displayName, string? avatarBase64, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(me)) throw new InvalidOperationException("没有登录");
+        var name = (displayName ?? string.Empty).Trim();
+        if (name.Length > 32) throw new InvalidOperationException("显示名最多 32 个字");
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var u = await db.Users.FirstOrDefaultAsync(x => x.Username == me, ct) ?? throw new InvalidOperationException("账号不存在");
+        u.DisplayName = name;
+        if (avatarBase64 is not null) u.AvatarBase64 = string.IsNullOrWhiteSpace(avatarBase64) ? null : avatarBase64;
+        u.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task ChangeMyPasswordAsync(string? me, string? oldPassword, string? newPassword, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(me)) throw new InvalidOperationException("没有登录");
+        if (policy.Validate(newPassword ?? "", newPassword ?? "") is { } err) throw new InvalidOperationException(err);
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var u = await db.Users.FirstOrDefaultAsync(x => x.Username == me, ct) ?? throw new InvalidOperationException("账号不存在");
+        var check = hasher.Verify(u, u.PasswordHash, oldPassword ?? "");
+        if (!check) throw new InvalidOperationException("旧密码不对");
+        if (string.Equals(oldPassword, newPassword, StringComparison.Ordinal)) throw new InvalidOperationException("新密码别和旧密码一样");
+        u.PasswordHash = hasher.Hash(u, newPassword!);
+        u.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
     }
 

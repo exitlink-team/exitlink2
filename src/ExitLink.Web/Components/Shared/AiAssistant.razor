@@ -9,6 +9,8 @@
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
 @inject IProxyLogService Logs
+@inject ExitLink.Application.Security.IRoleService RoleGate
+@inject AuthenticationStateProvider AuthState
 
 @if (Visible)
 {
@@ -201,7 +203,18 @@
 
         try
         {
-            var reply = await Ai.ChatAsync(State.Messages.ToList(), State.Snapshot(), CancellationToken.None);
+            var snap = State.Snapshot();
+            if (snap.Perms is null)
+            {
+                var state = await AuthState.GetAuthenticationStateAsync();
+                var me = state.User.Identity?.Name;
+                if (!string.IsNullOrWhiteSpace(me))
+                {
+                    var (role, perms) = await RoleGate.ResolveAsync(me, CancellationToken.None);
+                    snap = snap with { Perms = perms, Role = role };
+                }
+            }
+            var reply = await Ai.ChatAsync(State.Messages.ToList(), snap, CancellationToken.None);
             State.SetTraces(reply.Traces);
             State.Pending = reply.Pending;
             if (!string.IsNullOrWhiteSpace(reply.Error))

@@ -4,6 +4,9 @@ public class SystemUser
 {
     public long Id { get; set; }
     public string Username { get; set; } = string.Empty;
+
+    /// <summary>显示名（昵称）：界面上显示的名字，留空就用登录名。登录仍用 Username。</summary>
+    public string DisplayName { get; set; } = string.Empty;
     public string PasswordHash { get; set; } = string.Empty;
 
     /// <summary>角色名，对应 PanelRole.Name。admin 是内置超级角色，不受权限勾选限制。</summary>
