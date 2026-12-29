@@ -1,0 +1,84 @@
+@using ExitLink.Application.Ops
+@using MudBlazor
+@inject IRenewalService Renewals
+@inject ISnackbar Snackbar
+@inject IDialogService DialogService
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.Autorenew" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">续费申请</div>
+                <div class="dlg-sub">客户在自助页点了「申请续费」的都在这里，处理完点一下按钮就行</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @if (_rows.Count == 0)
+        {
+            <div class="dlg-empty">没有待处理的申请。客户在自助页点「申请续费」会出现在这里。</div>
+        }
+        else
+        {
+            <div class="renew-list">
+                @foreach (var r in _rows)
+                {
+                    <div class="renew-item">
+                        <div class="renew-main">
+                            <div class="renew-name">
+                                @r.CustomerName
+                                <span class="renew-src">@(r.Source == "self" ? "客户自助页" : r.Source == "panel" ? "面板登记" : r.Source)</span>
+                            </div>
+                            <div class="renew-note">@(string.IsNullOrWhiteSpace(r.Note) ? "（客户没写要求）" : r.Note)</div>
+                            <div class="renew-time">@r.CreatedAt.AddHours(8).ToString("MM-dd HH:mm") 申请</div>
+                        </div>
+                        <div class="renew-acts">
+                            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                                       OnClick="@(() => HandleAsync(r, 1))">已处理</MudButton>
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
+                                       OnClick="@(() => HandleAsync(r, 2))">忽略</MudButton>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="() => Dialog.Close()">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public string Actor { get; set; } = "admin";
+
+    private List<RenewalRow> _rows = [];
+
+    protected override async Task OnInitializedAsync() => await ReloadAsync();
+
+    private async Task ReloadAsync()
+        => _rows = (await Renewals.ListAsync(0, CancellationToken.None)).ToList();
+
+    private async Task HandleAsync(RenewalRow row, int status)
+    {
+        if (status == 1)
+        {
+            var ok = await DialogServiceConfirmAsync(row);
+            if (!ok) return;
+        }
+        await Renewals.HandleAsync(row.Id, status, Actor, null, CancellationToken.None);
+        Snackbar.Add(status == 1 ? $"「{row.CustomerName}」的续费申请已标记处理" : "已忽略这条申请", Severity.Success);
+        await ReloadAsync();
+    }
+
+    // 处理前提示一下去哪续费，避免点完忘了真的续
+    private async Task<bool> DialogServiceConfirmAsync(RenewalRow row)
+    {
+        var res = await DialogService.ShowMessageBox("标记已处理",
+            $"确认「{row.CustomerName}」已经续费/回复过了？这条申请会从待处理里消失，续费动作请到客户列表里点「批量续费」或编辑到期。",
+            yesText: "已处理", cancelText: "还没");
+        return res == true;
+    }
+
+}

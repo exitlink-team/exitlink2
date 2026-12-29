@@ -27,6 +27,19 @@ public class Customer
     /// <summary>客户级到期日（整单到期），空表示只看各节点的到期。批量设到期写这里。</summary>
     public DateTime? ExpiresAt { get; set; }
 
+    // === v1.11 客户级限制 ===
+
+    /// <summary>客户级限速（Mbps），空表示不限。下发时给该客户名下所有节点打同一个 fwmark，由 tc 按桶整形。</summary>
+    public int? RateLimitMbps { get; set; }
+
+    /// <summary>客户级并发连接上限，空表示不限。超了只告警，不掐线（掐线要看是不是客户自己在压测）。</summary>
+    public int? ConnLimit { get; set; }
+
+    /// <summary>最近一次续费用的套餐名与流量额（续费时自动回填）。</summary>
+    public string? PlanName { get; set; }
+    public long? PlanQuotaBytes { get; set; }
+    public int? PlanDays { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

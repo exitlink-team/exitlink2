@@ -12,6 +12,7 @@
 @inject IJSRuntime JS
 @inject NavigationManager Nav
 @inject IDialogService Dialogs
+@inject IRenewalService Renewals
 
 <PageTitle>客户 · ExitLink</PageTitle>
 
@@ -32,6 +33,9 @@
                       Immediate="true" DebounceInterval="350" OnDebounceIntervalElapsed="ReloadAsync" Class="cust-search" />
         <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh"
                    OnClick="LoadAsync">刷新</MudButton>
+        <MudButton Variant="Variant.Outlined" Color="Color.Warning" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.Autorenew" OnClick="OpenRenewalsAsync"
+                   Class="@(_renewPending > 0 ? "cust-renew-hot" : "")">续费申请 @(_renewPending > 0 ? $"({_renewPending})" : "")</MudButton>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
                    StartIcon="@Icons.Material.Filled.PersonAdd" OnClick="CreateAsync">新增客户</MudButton>
     </div>
@@ -264,9 +268,21 @@ else
             if (_page > 0 && _page >= PageCount) _page = Math.Max(0, PageCount - 1);
             _rows = (await CustomersSvc.ListAsync(_group, _keyword, _page * PageSize, PageSize, CancellationToken.None)).ToList();
             _forecast = (await Forecast.ListAsync(10, CancellationToken.None)).ToList();
+            _renewPending = await Renewals.PendingCountAsync(CancellationToken.None);
         }
         catch (Exception ex) { Snackbar.Add("读取失败：" + ex.Message, Severity.Error); }
         finally { _loading = false; }
+    }
+
+    private int _renewPending;
+
+    private async Task OpenRenewalsAsync()
+    {
+        var dlg = await Dialogs.ShowAsync<RenewalRequestsDialog>("续费申请",
+            new DialogParameters { ["Actor"] = "面板" },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dlg.Result;
+        _renewPending = await Renewals.PendingCountAsync(CancellationToken.None);
     }
 
     private async Task PrevPageAsync() { if (_page == 0) return; _page--; _selected.Clear(); await LoadAsync(); }
@@ -310,6 +326,7 @@ else
                 r.Name, r.Note,
                 r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null,
                 r.SelfServiceEnabled, r.NodeIds, r.ExpiresAtUtc, r.GroupName), CancellationToken.None);
+            await CustomersSvc.SetLimitsAsync(row.Id, r.RateLimitMbps, r.ConnLimit, CancellationToken.None);
             await Ops.RecordAuditAsync("页面", "新建客户", "customer", row.Id, row.Name,
                 r.NodeIds.Count > 0 ? $"初始节点 {r.NodeIds.Count} 个" : null, CancellationToken.None);
             Snackbar.Add(r.SelfServiceEnabled
@@ -466,6 +483,8 @@ else
             ["SelfService"] = c.SelfServiceEnabled,
             ["ExpiresAtValue"] = c.CustomerExpiresAt,
             ["GroupValue"] = c.GroupName,
+            ["RateLimitValue"] = c.RateLimitMbps,
+            ["ConnLimitValue"] = c.ConnLimit,
             ["SubmitText"] = "保存"
         };
         var dialog = await Dialogs.ShowAsync<CustomerCreateDialog>("编辑客户", parameters,
@@ -476,6 +495,7 @@ else
         await CustomersSvc.UpdateAsync(c.Id, r.Name, r.Note,
             r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null, c.Enabled, r.ExpiresAtUtc, r.GroupName, CancellationToken.None);
         await CustomersSvc.SetSelfServiceAsync(c.Id, r.SelfServiceEnabled, CancellationToken.None);
+        await CustomersSvc.SetLimitsAsync(c.Id, r.RateLimitMbps, r.ConnLimit, CancellationToken.None);
         await Ops.RecordAuditAsync("页面", "编辑客户", "customer", c.Id, r.Name, null, CancellationToken.None);
         Snackbar.Add("已保存", Severity.Success);
         await LoadAsync();

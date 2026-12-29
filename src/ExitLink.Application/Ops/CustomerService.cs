@@ -22,7 +22,10 @@ public sealed record CustomerRow(
     DateTime CreatedAt,
     DateTime? CustomerExpiresAt = null,
     DateTime? NodeExpiresAt = null,
-    string? GroupName = null);
+    string? GroupName = null,
+    int? RateLimitMbps = null,
+    int? ConnLimit = null,
+    string? PlanName = null);
 
 /// <summary>客户名下的一个节点，带预测出来的「还能用几天」。</summary>
 public sealed record CustomerNodeRow(
@@ -88,6 +91,9 @@ public interface ICustomerService
     /// <summary>单独设一个客户的到期时间（UTC），传 null 表示改成长期。</summary>
     Task<bool> SetExpiryAsync(long id, DateTime? expiresAt, CancellationToken ct);
 
+    /// <summary>客户级限速（Mbps）与并发上限，传 null 表示取消限制。</summary>
+    Task<bool> SetLimitsAsync(long id, int? rateMbps, int? connLimit, CancellationToken ct);
+
     /// <summary>批量启停，返回实际改到的条数。</summary>
     Task<int> BatchSetEnabledAsync(IReadOnlyCollection<long> ids, bool enabled, CancellationToken ct);
 
@@ -131,7 +137,7 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
                 ? mine.Sum(n => n.QuotaBytes!.Value) : null);
             return new CustomerRow(c.Id, c.Name, c.Note, c.Token, c.Enabled, c.SelfServiceEnabled, quota,
                 mine.Length, mine.Count(n => n.Status == EntryStatus.Enabled), used, expires, c.CreatedAt,
-                c.ExpiresAt, nodeExpires, c.GroupName);
+                c.ExpiresAt, nodeExpires, c.GroupName, c.RateLimitMbps, c.ConnLimit, c.PlanName);
         }).ToList();
     }
 
@@ -178,7 +184,7 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
 
         return new CustomerRow(customer.Id, customer.Name, customer.Note, customer.Token, customer.Enabled,
             customer.SelfServiceEnabled, customer.QuotaBytes, assigned, assigned, 0, customer.ExpiresAt, customer.CreatedAt,
-            customer.ExpiresAt, null, customer.GroupName);
+            customer.ExpiresAt, null, customer.GroupName, customer.RateLimitMbps, customer.ConnLimit, customer.PlanName);
     }
 
     public async Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, DateTime? expiresAt, string? groupName, CancellationToken ct)
@@ -302,6 +308,18 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
             .Select(g => new { Id = g.Key, Total = g.Sum(x => (long)(x.UplinkBytes + x.DownlinkBytes)), Days = g.Count() })
             .ToListAsync(ct);
         return rows.ToDictionary(r => r.Id, r => r.Days == 0 ? 0d : (double)r.Total / days);
+    }
+
+    public async Task<bool> SetLimitsAsync(long id, int? rateMbps, int? connLimit, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var customer = await db.Customers.FirstOrDefaultAsync(c => c.Id == id, ct);
+        if (customer is null) return false;
+        customer.RateLimitMbps = rateMbps is > 0 ? rateMbps : null;
+        customer.ConnLimit = connLimit is > 0 ? connLimit : null;
+        customer.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return true;
     }
 
     public async Task<bool> SetExpiryAsync(long id, DateTime? expiresAt, CancellationToken ct)

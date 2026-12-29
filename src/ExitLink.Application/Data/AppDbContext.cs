@@ -19,6 +19,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
     public DbSet<NodeSpeedSample> NodeSpeedSamples => Set<NodeSpeedSample>();
     public DbSet<PanelRole> Roles => Set<PanelRole>();
+    public DbSet<RenewalRequest> RenewalRequests => Set<RenewalRequest>();
 
     /// <summary>禁止使用旧版或其他应用的数据库。连接打开后、启用 WAL 和迁移前检查。</summary>
     public async Task EnsureCompatibleDatabaseAsync(CancellationToken ct = default)
@@ -55,6 +56,17 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.Enabled).HasDefaultValue(true);
         });
 
+        b.Entity<RenewalRequest>(e =>
+        {
+            e.ToTable("RenewalRequest");
+            e.HasIndex(x => new { x.Status, x.CreatedAt });
+            e.Property(x => x.CustomerName).HasMaxLength(64);
+            e.Property(x => x.Note).HasMaxLength(500);
+            e.Property(x => x.Source).HasMaxLength(16);
+            e.Property(x => x.HandledBy).HasMaxLength(64);
+            e.Property(x => x.HandledNote).HasMaxLength(500);
+        });
+
         b.Entity<PanelRole>(e =>
         {
             e.ToTable("PanelRole");
@@ -80,6 +92,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.AppliedState).HasConversion<string>().HasMaxLength(16);
             e.Property(x => x.LastError).HasMaxLength(1024);
             e.Property(x => x.GroupName).HasMaxLength(64);
+            e.Property(x => x.Carrier).HasMaxLength(16);
             e.HasIndex(x => x.GroupName);
             e.HasIndex(x => x.CustomerId);
         });
@@ -170,6 +183,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.GroupName).HasMaxLength(32);
             e.Property(x => x.Token).IsRequired().HasMaxLength(64);
             e.Property(x => x.SelfServiceEnabled).HasDefaultValue(true);
+            e.Property(x => x.PlanName).HasMaxLength(64);
         });
 
         b.Entity<ApiToken>(e =>

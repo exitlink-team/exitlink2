@@ -70,6 +70,16 @@
         </div>
         <div class="dlg-hint mb-3">选中的节点会挂到这个客户名下，用量就从这些节点里统计。</div>
         }
+        <div class="dlg-field-label">
+            限速与并发（可空）
+            <span class="dlg-field-hint">限速给这个客户名下所有节点用；并发超了只告警不掐线</span>
+        </div>
+        <div class="d-flex gap-3 mb-3 flex-wrap">
+            <MudNumericField @bind-Value="_rateMbps" T="int?" Label="限速 Mbps" HelperText="留空 = 不限"
+                             Variant="Variant.Outlined" Min="1" Max="10000" HideSpinButtons="true" Class="cust-quota-field" />
+            <MudNumericField @bind-Value="_connLimit" T="int?" Label="并发上限" HelperText="留空 = 不限"
+                             Variant="Variant.Outlined" Min="1" Max="100000" HideSpinButtons="true" Class="cust-quota-field" />
+        </div>
         <div class="dlg-switch">
             <MudSwitch @bind-Value="_selfService" T="bool" Color="Color.Primary" Label="生成自助地址" LabelPlacement="Placement.End" />
             <div class="dlg-hint" style="margin:0">关掉就不发 /me/… 地址，客户只能走订阅链接；之后可以在列表里重新开。</div>
@@ -94,6 +104,8 @@
     [Parameter] public DateTime? ExpiresAtValue { get; set; }
     /// <summary>编辑时回填：客户分组。</summary>
     [Parameter] public string? GroupValue { get; set; }
+    [Parameter] public int? RateLimitValue { get; set; }
+    [Parameter] public int? ConnLimitValue { get; set; }
 
     private bool _editing;
 
@@ -105,6 +117,8 @@
         _quota = QuotaValue;
         if (SelfService is { } s) _selfService = s;
         _group = GroupValue;
+        _rateMbps = RateLimitValue;
+        _connLimit = ConnLimitValue;
         if (ExpiresAtValue is { } exp)
         {
             var panel = exp.Add(Hours8);
@@ -146,6 +160,8 @@
     private string? _note;
     private double? _quota;
     private bool _selfService = true;
+    private int? _rateMbps;
+    private int? _connLimit;
     private HashSet<long> _nodeIds = [];
 
     private void ToggleNode(long id, bool on)
@@ -171,6 +187,7 @@
         _error = null;
         _busy = true;
         Dialog.Close(DialogResult.Ok(
-            new CustomerCreateResult(name, _note, _quota, _selfService, _nodeIds.ToList(), BuildExpiryUtc(), _group)));
+            new CustomerCreateResult(name, _note, _quota, _selfService, _nodeIds.ToList(), BuildExpiryUtc(), _group,
+                _rateMbps, _connLimit)));
     }
 }

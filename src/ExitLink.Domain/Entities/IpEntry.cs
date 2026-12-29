@@ -71,6 +71,9 @@ public class IpEntry
     /// <summary>归属客户；空表示没分给客户（自己用）。</summary>
     public long? CustomerId { get; set; }
 
+    /// <summary>线路运营商：电信 / 联通 / 移动 / 海外 / 其他。线路质量按这个分组对比。</summary>
+    public string? Carrier { get; set; }
+
     /// <summary>备用节点：主节点被自动摘除时，自动启用这个节点并告警。</summary>
     public long? BackupEntryId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

@@ -10,6 +10,7 @@
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
 @inject IDialogService Dialogs
+@inject ExitLink.Application.Ops.IRenewalService Renewals
 
 <PageTitle>我的流量 · ExitLink</PageTitle>
 
@@ -121,6 +122,11 @@
             <div class="me-actions">
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CopySubAsync"
                            StartIcon="@Icons.Material.Filled.ContentCopy">复制订阅地址</MudButton>
+                @if (_info.CustomerId is { })
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Warning" OnClick="AskRenewAsync"
+                               StartIcon="@Icons.Material.Filled.Autorenew" Disabled="_renewBusy">申请续费</MudButton>
+                }
                 <MudButton Variant="Variant.Outlined" Href="@SubUrl" Target="_blank"
                            StartIcon="@Icons.Material.Filled.Download">通用订阅</MudButton>
                 <MudButton Variant="Variant.Outlined" Href="@(SubUrl + "/clash")" Target="_blank"
@@ -132,6 +138,17 @@
                 <div class="me-qr-hint">手机客户端扫码导入；换设备重新扫一次即可</div>
             </div>
         </MudPaper>
+
+        @if (_renewDone)
+        {
+            <MudPaper Elevation="0" Class="me-card me-renew-done">
+                <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Style="color:#16a34a" />
+                <div>
+                    <div class="me-renew-title">已经告诉服务商了</div>
+                    <div class="me-renew-sub">收到申请后一般会在营业时间内回复你；着急可以再用平时联系的渠道催一下。</div>
+                </div>
+            </MudPaper>
+        }
 
         <div class="me-foot">
             用量按上下行合计统计，每小时刷新一次。到期或流量用尽后节点会自动停用，续费后请找服务商重新启用。
@@ -216,6 +233,33 @@
         using var data = QRCodeGenerator.GenerateQrCode(SubUrl, QRCodeGenerator.ECCLevel.M);
         using var png = new PngByteQRCode(data);
         _qr = "data:image/png;base64," + Convert.ToBase64String(png.GetGraphic(6));
+    }
+
+    private bool _renewBusy;
+    private bool _renewDone;
+
+    private async Task AskRenewAsync()
+    {
+        if (_info?.CustomerId is not { } cid) return;
+        var res = await Dialogs.ShowAsync<ExitLink.Web.Components.Pages.RenewAskDialog>(
+            "申请续费", new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var r = await res.Result;
+        if (r is not { Canceled: false }) return;
+
+        _renewBusy = true;
+        try
+        {
+            var note = r.Data as string;
+            var ok = await Renewals.CreateAsync(cid, note, "self", CancellationToken.None);
+            if (ok)
+            {
+                _renewDone = true;
+                Snackbar.Add("续费申请已提交", Severity.Success);
+            }
+            else Snackbar.Add("提交失败，请找服务商", Severity.Warning);
+        }
+        catch (Exception ex) { Snackbar.Add("提交失败：" + ex.Message, Severity.Error); }
+        finally { _renewBusy = false; }
     }
 
     private string ExpiryHint()

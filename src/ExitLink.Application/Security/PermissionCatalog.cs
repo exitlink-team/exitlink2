@@ -41,6 +41,7 @@ public static class PermissionCatalog
             "/online" => "online",
             "/traffic" => "traffic",
             _ when p.StartsWith("/ops/customers") => "customers",
+            _ when p.StartsWith("/ops/line-quality") => "nodes",
             _ when p.StartsWith("/ops/tools") => "tools",
             _ when p.StartsWith("/ops/proxy-logs") => "proxylogs",
             _ when p.StartsWith("/ops") => "ops",

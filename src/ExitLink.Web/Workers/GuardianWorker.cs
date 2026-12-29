@@ -28,6 +28,7 @@ internal sealed class GuardianWorker(
     private static readonly TimeSpan HealthAlertWindow = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan QuotaAlertWindow = TimeSpan.FromHours(12);
     private readonly Dictionary<string, DateTime> _sent = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _suppressed = new(StringComparer.Ordinal);
     private DateTime? _lastNoticePurge;
 
     private int IntervalSeconds => Math.Clamp(cfg.GetValue("Ops:HealthCheckIntervalSeconds", 180), 30, 3600);
@@ -302,6 +303,68 @@ internal sealed class GuardianWorker(
             }
         }
 
+        // ---- 客户级：用量水位 70/90/100、并发超限、待处理续费申请 ----
+        var customerUsage = await db.EntryTrafficDailies.AsNoTracking()
+            .Where(d => d.Date >= DateOnly.FromDateTime(now.AddDays(-400)))
+            .Join(db.IpEntries.AsNoTracking().Where(e => e.CustomerId != null), d => d.IpEntryId, e => e.Id,
+                (d, e) => new { e.CustomerId, Bytes = d.UplinkBytes + d.DownlinkBytes })
+            .GroupBy(x => x.CustomerId)
+            .Select(g => new { Id = g.Key, Total = g.Sum(x => x.Bytes) })
+            .ToDictionaryAsync(x => x.Id!.Value, x => x.Total, ct);
+
+        var liveSince = now.AddMinutes(-1);
+        var liveConn = await db.ProxyLogEvents.AsNoTracking()
+            .Where(e => e.CreatedAt >= liveSince && e.Category == "tcp.accepted" && e.EntryId != null)
+            .GroupBy(e => e.EntryId)
+            .Select(g => new { EntryId = g.Key, N = g.Count() })
+            .ToListAsync(ct);
+
+        var ownerMap = entries.Where(e => e.CustomerId != null).ToDictionary(e => e.Id, e => e.CustomerId!.Value);
+        var connByCustomer = new Dictionary<long, int>();
+        foreach (var l in liveConn)
+        {
+            if (l.EntryId is not { } eid) continue;
+            if (!ownerMap.TryGetValue(eid, out var cid)) continue;
+            connByCustomer[cid] = connByCustomer.GetValueOrDefault(cid) + l.N;
+        }
+
+        var allCustomers = await db.Customers.AsNoTracking().Where(c => c.Enabled).ToListAsync(ct);
+        foreach (var customer in allCustomers)
+        {
+            var used = customerUsage.GetValueOrDefault(customer.Id);
+            var quota = customer.QuotaBytes ?? 0;
+            if (quota > 0 && used > 0)
+            {
+                var pct = used * 100d / quota;
+                foreach (var level in new[] { 70, 90, 100 })
+                {
+                    if (pct < level) continue;
+                    if (level < 100 && pct >= (level == 70 ? 90 : 100)) continue; // 只在正好跨到这一档时提醒
+                    await AlertAsync(target, new AlertEvent($"customer-quota-{level}", $"客户用量到 {level}%",
+                        $"客户「{customer.Name}」已用 {Giga(used)} / {Giga(quota)}（{pct:0.#}%）。" +
+                        (level >= 100 ? "已经跑满，节点到配额自动停用，赶紧催续费。" : "按这个速度很快就满，现在提醒最合适。"),
+                        level >= 100 ? AlertLevel.Critical : level >= 90 ? AlertLevel.Warning : AlertLevel.Info),
+                        TimeSpan.FromHours(20), db, ct);
+                }
+            }
+
+            if (customer.ConnLimit is { } lim && lim > 0 && connByCustomer.GetValueOrDefault(customer.Id) > lim)
+            {
+                await AlertAsync(target, new AlertEvent("customer-conn-limit", "客户并发超过上限",
+                    $"客户「{customer.Name}」近 1 分钟有 {connByCustomer.GetValueOrDefault(customer.Id)} 个连接，超过设定上限 {lim}。" +
+                    "可能是客户端没关连接池、或者有人在压测，先看一眼代理日志再决定要不要限速。",
+                    AlertLevel.Warning), TimeSpan.FromMinutes(60), db, ct);
+            }
+        }
+
+        var pendingRenewals = await db.RenewalRequests.CountAsync(x => x.Status == 0, ct);
+        if (pendingRenewals > 0)
+        {
+            await AlertAsync(target, new AlertEvent("renewal-pending", "有客户在申请续费",
+                $"现在有 {pendingRenewals} 条续费申请没处理，去「客户」页顶部点一下就能看到是谁、想续多久。",
+                AlertLevel.Info), TimeSpan.FromHours(12), db, ct);
+        }
+
         // ---- 面板证书到期提醒 ----
         if (services.GetService(typeof(ExitLink.Web.Services.PanelTls)) is ExitLink.Web.Services.PanelTls tls &&
             tls.Expires is { } certExpiry)
@@ -342,7 +405,27 @@ internal sealed class GuardianWorker(
         var cfg = await db.GatewayConfigs.AsNoTracking().FirstOrDefaultAsync(ct);
         if (cfg?.MaintenanceUntil is { } until && until > now) return;
         var silence = cfg is null ? window : TimeSpan.FromMinutes(Math.Clamp(cfg.AlertSilenceMinutes, 0, 1440));
-        if (silence > TimeSpan.Zero && _sent.TryGetValue(key, out var last) && now - last < silence) return;
+        if (silence > TimeSpan.Zero && _sent.TryGetValue(key, out var last) && now - last < silence)
+        {
+            // 聚合：同类问题一起来了不逐条刷屏，攒到 2 / 5 / 10 / 20 / 50 条时补一条「还有多少个」。
+            var n = _suppressed.GetValueOrDefault(key) + 1;
+            _suppressed[key] = n;
+            if (Array.IndexOf(new[] { 2, 5, 10, 20, 50, 100 }, n) >= 0)
+            {
+                try
+                {
+                    await notifier.SendAsync(target, alert with
+                    {
+                        Title = $"{alert.Title}（同类已达 {n} 个）",
+                        Message = $"同类告警已经攒到 {n} 条，逐条明细看站内通知（右上角铃铛）。最近一条：{alert.Message}",
+                        Level = alert.Level == AlertLevel.Info ? AlertLevel.Warning : alert.Level
+                    }, ct);
+                }
+                catch { /* 汇总发不出去不影响主流程 */ }
+            }
+            return;
+        }
+        _suppressed.Remove(key);
         _sent[key] = now;
         await notifier.SendAsync(target, alert, ct);
 

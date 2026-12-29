@@ -2,12 +2,16 @@
 @attribute [Authorize]
 @implements IAsyncDisposable
 @using System.Globalization
+@using Microsoft.EntityFrameworkCore
 @using ExitLink.Infrastructure.Xray
 @inject IIpEntryService IpEntries
 @inject RuntimeDashboardStatsService RuntimeStats
 @inject IXrayVersionProbe XrayVersionProbe
 @inject IOnlineSnapshotService OnlineSnapshots
 @inject ExitLink.Application.Ops.IForecastService Forecast
+@inject ExitLink.Application.Ops.ICustomerService CustomersSvc
+@inject ExitLink.Application.Ops.IRenewalService Renewals
+@inject IDbContextFactory<ExitLink.Application.Data.AppDbContext> TodoDb
 
 <PageTitle>仪表盘 - ExitLink</PageTitle>
 
@@ -27,6 +31,35 @@
             <span class="dashboard-refresh-muted">每 3 秒刷新</span>
         </div>
     </div>
+
+
+    @if (_todo is not null && (_todo.Expiring > 0 || _todo.Hot > 0 || _todo.Unread > 0 || _todo.Renewals > 0))
+    {
+        <div class="todo-strip">
+            <div class="todo-title">
+                <MudIcon Icon="@Icons.Material.Filled.TaskAlt" Size="Size.Small" />
+                今天要处理的事
+            </div>
+            <div class="todo-chips">
+                @if (_todo.Renewals > 0)
+                {
+                    <a class="todo-chip is-warn" href="/ops/customers">@_todo.Renewals 条续费申请待处理</a>
+                }
+                @if (_todo.Expiring > 0)
+                {
+                    <a class="todo-chip is-warn" href="/ops/customers">@_todo.Expiring 个客户 3 天内到期</a>
+                }
+                @if (_todo.Hot > 0)
+                {
+                    <a class="todo-chip is-hot" href="/ops/customers">@_todo.Hot 个客户流量已过 90%</a>
+                }
+                @if (_todo.Unread > 0)
+                {
+                    <a class="todo-chip" href="/ops">@_todo.Unread 条告警没看</a>
+                }
+            </div>
+        </div>
+    }
 
     <MudGrid Class="dashboard-grid" Spacing="3">
         <MudItem xs="12" sm="6" md="3">
@@ -80,6 +113,7 @@
             </MudPaper>
         </MudItem>
     </MudGrid>
+
 
     <MudGrid Class="dashboard-grid" Spacing="3">
         <MudItem xs="12" sm="6" md="3">
@@ -151,6 +185,7 @@
         </MudItem>
     </MudGrid>
 
+
     <MudGrid Class="dashboard-grid" Spacing="3">
         <MudItem xs="12" md="4">
             <MudPaper Class="dashboard-card panel-card" Elevation="0">
@@ -194,6 +229,7 @@
             </MudPaper>
         </MudItem>
     </MudGrid>
+
 
     <MudGrid Class="dashboard-grid" Spacing="3">
         <MudItem xs="12" md="4">
@@ -310,7 +346,30 @@
     private readonly ChartOptions _swapChartOptions = new() { ChartPalette = SwapPalette, ShowLegend = false };
     private readonly ChartOptions _storageChartOptions = new() { ChartPalette = StoragePalette, ShowLegend = false };
 
+    private TodoSummary? _todo;
+    private DateTime _todoAt;
+
+    private sealed record TodoSummary(int Expiring, int Hot, int Unread, int Renewals);
+
     protected override Task OnInitializedAsync() => LoadIpStatsAsync();
+
+    private async Task LoadTodoAsync(CancellationToken ct)
+    {
+        if (DateTime.UtcNow - _todoAt < TimeSpan.FromSeconds(60) && _todo is not null) return;
+        try
+        {
+            var customers = await CustomersSvc.ListAsync(ct);
+            var soon = DateTime.UtcNow.AddDays(3);
+            var expiring = customers.Count(c => c.ExpiresAt is { } e && e <= soon);
+            var hot = customers.Count(c => c.QuotaBytes is { } q && q > 0 && c.UsedBytes * 100d / q >= 90);
+            var renewals = await Renewals.PendingCountAsync(ct);
+            await using var db = await TodoDb.CreateDbContextAsync(ct);
+            var unread = await db.PanelNotifications.CountAsync(n => n.ReadAt == null, ct);
+            _todo = new TodoSummary(expiring, hot, unread, renewals);
+            _todoAt = DateTime.UtcNow;
+        }
+        catch { /* 待办算不出来不影响仪表盘 */ }
+    }
 
     // 首屏（尤其是初始化成功后的跳转）不等待外部 IP 查询或内核响应。
     protected override void OnAfterRender(bool firstRender)
@@ -355,6 +414,7 @@
                 // 探测器缓存结果；首次执行 xray version 较慢时不要阻塞状态刷新。
                 versionTask ??= XrayVersionProbe.GetVersionAsync(ct);
                 await RefreshRuntimeStatsAsync(ct);
+                await LoadTodoAsync(ct);
                 if (versionTask.IsCompleted)
                 {
                     _xrayVersion = await versionTask;
