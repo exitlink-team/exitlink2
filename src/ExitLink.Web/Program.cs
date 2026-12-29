@@ -168,6 +168,9 @@ builder.Services.AddScoped<ExitLink.Application.Ops.IAuditActor, ExitLink.Web.Se
 builder.Services.AddScoped<ExitLink.Application.Ops.IPanelNotificationService, ExitLink.Application.Ops.PanelNotificationService>();
 builder.Services.AddScoped<SelfCheckService>();
 builder.Services.AddSingleton<LoginThrottle>();
+builder.Services.AddSingleton<ExitLink.Web.Services.MailNotifier>();
+builder.Services.AddScoped<ExitLink.Application.Security.IRoleService, ExitLink.Application.Security.RoleService>();
+builder.Services.AddScoped<ExitLink.Application.Security.IUserAdminService, ExitLink.Application.Security.UserAdminService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IGatewayConfigService, GatewayConfigService>();
 
@@ -199,6 +202,7 @@ builder.Services.AddHttpClient("alert-webhook", client => client.Timeout = TimeS
 builder.Services.AddSingleton<IWebhookNotifier, WebhookNotifier>();
 builder.Services.AddHostedService<TrafficDailyWorker>();
 builder.Services.AddHostedService<GuardianWorker>();
+builder.Services.AddHostedService<BackupWorker>();
 builder.Services.AddHostedService<DigestWorker>();
 builder.Services.AddSingleton<ProxyLogWorker>();
 builder.Services.AddHttpClient<AiDiagnoseService>(c => c.Timeout = TimeSpan.FromSeconds(100));

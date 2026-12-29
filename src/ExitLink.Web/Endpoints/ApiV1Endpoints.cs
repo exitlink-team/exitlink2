@@ -17,7 +17,7 @@ public static class ApiV1Endpoints
 
         group.MapGet("/summary", async (HttpContext http, ApiTokenService tokens, PanelUpdates updates, IDbContextFactory<AppDbContext> dbf, CancellationToken ct) =>
         {
-            if (await Guard(http, tokens, ct) is { } deny) return deny;
+            if (await Guard(http, tokens, "summary", ct) is { } deny) return deny;
             await using var db = await dbf.CreateDbContextAsync(ct);
             var today = DateOnly.FromDateTime(DateTime.Now);
             var nodes = await db.IpEntries.AsNoTracking().ToListAsync(ct);
@@ -44,7 +44,7 @@ public static class ApiV1Endpoints
 
         group.MapGet("/nodes", async (HttpContext http, ApiTokenService tokens, IDbContextFactory<AppDbContext> dbf, CancellationToken ct) =>
         {
-            if (await Guard(http, tokens, ct) is { } deny) return deny;
+            if (await Guard(http, tokens, "nodes", ct) is { } deny) return deny;
             await using var db = await dbf.CreateDbContextAsync(ct);
             var rows = await db.IpEntries.AsNoTracking().OrderBy(e => e.Id).ToListAsync(ct);
             var traffic = await db.EntryTrafficDailies.AsNoTracking().ToListAsync(ct);
@@ -75,7 +75,7 @@ public static class ApiV1Endpoints
 
         group.MapGet("/customers", async (HttpContext http, ApiTokenService tokens, IDbContextFactory<AppDbContext> dbf, CancellationToken ct) =>
         {
-            if (await Guard(http, tokens, ct) is { } deny) return deny;
+            if (await Guard(http, tokens, "customers", ct) is { } deny) return deny;
             await using var db = await dbf.CreateDbContextAsync(ct);
             var customers = await db.Customers.AsNoTracking().OrderBy(c => c.Id).ToListAsync(ct);
             var nodes = await db.IpEntries.AsNoTracking().ToListAsync(ct);
@@ -88,7 +88,9 @@ public static class ApiV1Endpoints
                 note = c.Note,
                 enabled = c.Enabled,
                 selfService = c.SelfServiceEnabled,
-                selfServiceToken = c.Token,
+                // 只回掩码：自助地址等于客户看用量的钥匙，令牌不该能把它整串带走。
+                selfServiceToken = c.SelfServiceEnabled ? Mask(c.Token) : null,
+                group = c.GroupName,
                 quotaBytes = c.QuotaBytes,
                 expiresAt = c.ExpiresAt,
                 nodes = nodes.Where(n => n.CustomerId == c.Id).Select(n => n.Id).ToArray(),
@@ -98,7 +100,7 @@ public static class ApiV1Endpoints
 
         group.MapGet("/usage", async (int? days, HttpContext http, ApiTokenService tokens, IDbContextFactory<AppDbContext> dbf, CancellationToken ct) =>
         {
-            if (await Guard(http, tokens, ct) is { } deny) return deny;
+            if (await Guard(http, tokens, "usage", ct) is { } deny) return deny;
             var span = Math.Clamp(days ?? 7, 1, 31);
             await using var db = await dbf.CreateDbContextAsync(ct);
             var from = DateOnly.FromDateTime(DateTime.Now.AddDays(-span + 1));
@@ -120,14 +122,17 @@ public static class ApiV1Endpoints
     }
 
     /// <summary>校验令牌；不通过时直接返回 401（带上原因，方便脚本排查）。</summary>
-    private static async Task<IResult?> Guard(HttpContext http, ApiTokenService tokens, CancellationToken ct)
+    private static string Mask(string token) => token.Length <= 8 ? "****" : token[..4] + "****" + token[^4..];
+
+    private static async Task<IResult?> Guard(HttpContext http, ApiTokenService tokens, string scope, CancellationToken ct)
     {
         var header = http.Request.Headers.Authorization.ToString();
         if (string.IsNullOrWhiteSpace(header))
             return Results.Json(new { error = "缺少 Authorization: Bearer <token>，令牌在 运维中心 → 工具箱 创建" }, statusCode: 401);
         var token = await tokens.AuthenticateAsync(header, ct);
-        return token is null
-            ? Results.Json(new { error = "令牌无效或已停用" }, statusCode: 401)
-            : null;
+        if (token is null) return Results.Json(new { error = "令牌无效、已停用或已过期" }, statusCode: 401);
+        return ApiTokenService.HasScope(token.Scopes, scope)
+            ? null
+            : Results.Json(new { error = $"这个令牌没有 {scope} 权限，去工具箱给它加上" }, statusCode: 403);
     }
 }

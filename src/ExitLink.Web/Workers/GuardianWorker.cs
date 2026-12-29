@@ -22,6 +22,7 @@ internal sealed class GuardianWorker(
     NodeProbeService prober,
     IConfiguration cfg,
     IServiceProvider services,
+    ExitLink.Web.Services.MailNotifier mail,
     ILogger<GuardianWorker> log) : BackgroundService
 {
     private static readonly TimeSpan HealthAlertWindow = TimeSpan.FromMinutes(30);
@@ -77,6 +78,14 @@ internal sealed class GuardianWorker(
             .ToDictionaryAsync(x => x.Id, x => x.Total, ct);
 
         var now = DateTime.UtcNow;
+
+        // 维护窗口内什么都不做：不自动摘除、不告警，免得正改配置时被连环提醒打断。
+        if (gateway?.MaintenanceUntil is { } maintainUntil && maintainUntil > now)
+        {
+            log.LogDebug("维护窗口到 {Until}，本轮巡检跳过", maintainUntil.AddHours(8));
+            return;
+        }
+
         var changed = false;
         var patrolEnabled = gateway?.PatrolEnabled ?? true;
         var alertExpiryDays = gateway?.AlertExpiryDays ?? 3;
@@ -274,6 +283,25 @@ internal sealed class GuardianWorker(
             }
         }
 
+        // ---- 客户到期提醒：到期前 7 / 3 / 1 天各提醒一次 ----
+        if (gateway?.CustomerExpiryRemind ?? true)
+        {
+            var customersSoon = await db.Customers.AsNoTracking()
+                .Where(c => c.Enabled && c.ExpiresAt != null && c.ExpiresAt > now)
+                .ToListAsync(ct);
+            foreach (var customer in customersSoon)
+            {
+                var left = customer.ExpiresAt!.Value - now;
+                var days = (int)Math.Ceiling(left.TotalDays);
+                if (days is not (7 or 3 or 1)) continue;
+                await AlertAsync(target, new AlertEvent("customer-expiring", "客户快到期",
+                    $"客户「{customer.Name}」将于 {customer.ExpiresAt.Value.Add(panelOffset):yyyy-MM-dd HH:mm}（北京时间）到期，还剩 {days} 天。" +
+                    (days == 1 ? "今天可以再催一次续费。" : "记得提前联系续费，别到点直接停。"),
+                    days == 1 ? AlertLevel.Warning : AlertLevel.Info),
+                    TimeSpan.FromHours(20), db, ct);
+            }
+        }
+
         // ---- 面板证书到期提醒 ----
         if (services.GetService(typeof(ExitLink.Web.Services.PanelTls)) is ExitLink.Web.Services.PanelTls tls &&
             tls.Expires is { } certExpiry)
@@ -311,9 +339,20 @@ internal sealed class GuardianWorker(
     {
         var key = $"{alert.Kind}:{alert.IpEntryId}";
         var now = DateTime.UtcNow;
-        if (_sent.TryGetValue(key, out var last) && now - last < window) return;
+        var cfg = await db.GatewayConfigs.AsNoTracking().FirstOrDefaultAsync(ct);
+        if (cfg?.MaintenanceUntil is { } until && until > now) return;
+        var silence = cfg is null ? window : TimeSpan.FromMinutes(Math.Clamp(cfg.AlertSilenceMinutes, 0, 1440));
+        if (silence > TimeSpan.Zero && _sent.TryGetValue(key, out var last) && now - last < silence) return;
         _sent[key] = now;
         await notifier.SendAsync(target, alert, ct);
+
+        // 配了 SMTP 就顺手发一封邮件，手机上也能收到
+        if (!string.IsNullOrWhiteSpace(cfg?.SmtpHost))
+            _ = Task.Run(async () =>
+            {
+                try { await mail.SendAsync($"[ExitLink] {alert.Title}", alert.Message, CancellationToken.None); }
+                catch { /* 邮件失败不影响站内通知 */ }
+            }, CancellationToken.None);
 
         // 不管有没有配 webhook / Telegram，都往站内通知表写一条，右上角铃铛能直接看到。
         db.PanelNotifications.Add(new Domain.Entities.PanelNotification

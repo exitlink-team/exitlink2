@@ -5,6 +5,16 @@ public class SystemUser
     public long Id { get; set; }
     public string Username { get; set; } = string.Empty;
     public string PasswordHash { get; set; } = string.Empty;
+
+    /// <summary>角色名，对应 PanelRole.Name。admin 是内置超级角色，不受权限勾选限制。</summary>
+    public string Role { get; set; } = "admin";
+
+    /// <summary>账号是否可用；停用后不能登录，已登录的会话下一次校验即失效。</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>头像：直接存 PNG/JPEG 的 base64（限 256KB），展示时拼 data URI，免额外文件服务。</summary>
+    public string? AvatarBase64 { get; set; }
+
     public DateTime? LastLoginAt { get; set; }
 
     /// <summary>两步验证（TOTP）密钥，Base32。启用后登录需要填 6 位动态码。</summary>

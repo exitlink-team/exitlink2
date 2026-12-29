@@ -134,6 +134,18 @@
                     <span class="api-scope"><MudIcon Icon="@Icons.Material.Filled.Visibility" Size="Size.Small" /> 只读</span>
                 </div>
 
+                <div class="api-scopes">
+                    <span class="api-scopes-label">这个令牌能读什么</span>
+                    <div class="api-scopes-chips">
+                        @foreach (var sc in ExitLink.Web.Services.ApiTokenService.ScopeCatalog)
+                        {
+                            <button type="button" class="api-scope-chip @(IsScope(sc.Key) ? "on" : "")"
+                                    @onclick="() => ToggleScope(sc.Key)">@sc.Label</button>
+                        }
+                    </div>
+                    <div class="api-scopes-note">默认给 summary/nodes/customers/usage 四项；去掉哪一项，对应接口就返回 403，令牌里也拿不到该板块数据。</div>
+                </div>
+
                 @if (_newToken is not null)
                 {
                     <div class="api-new">
@@ -216,6 +228,7 @@
     private string _pcapFilter = "tcp";
     private string _newTokenName = "";
     private int _newTokenDays = 0;
+    private readonly HashSet<string> _newScopes = new(StringComparer.OrdinalIgnoreCase) { "summary", "nodes", "customers", "usage" };
     private string? _newToken;
     private IReadOnlyList<ApiTokenService.Row> _tokens = [];
 
@@ -273,11 +286,19 @@
         return Task.CompletedTask;
     }
 
+    private bool IsScope(string key) => _newScopes.Contains(key);
+
+    private void ToggleScope(string key)
+    {
+        if (!_newScopes.Remove(key)) _newScopes.Add(key);
+    }
+
     private async Task CreateTokenAsync()
     {
         try
         {
-            var row = await ApiTokens.CreateAsync(_newTokenName, _newTokenDays is > 0 ? _newTokenDays : null, CancellationToken.None);
+            if (_newScopes.Count == 0) { Snackbar.Add("至少选一项权限", Severity.Warning); return; }
+            var row = await ApiTokens.CreateAsync(_newTokenName, _newTokenDays is > 0 ? _newTokenDays : null, _newScopes, CancellationToken.None);
             _newToken = row.Token;
             _newTokenName = "";
             await LoadTokensAsync();

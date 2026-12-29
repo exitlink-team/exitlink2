@@ -1,0 +1,105 @@
+using ExitLink.Application.Abstractions;
+using ExitLink.Application.Data;
+using ExitLink.Application.Users;
+using ExitLink.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace ExitLink.Application.Security;
+
+public sealed record UserRow(long Id, string Name, string Role, bool Enabled, string? Avatar, DateTime? LastLoginAt, bool Totp, bool IsMe);
+
+public interface IUserAdminService
+{
+    Task<List<UserRow>> ListAsync(string? me, CancellationToken ct);
+    Task CreateAsync(string name, string password, string role, CancellationToken ct);
+    Task SetRoleAsync(long id, string role, CancellationToken ct);
+    Task ResetPasswordAsync(long id, string password, CancellationToken ct);
+    Task SetEnabledAsync(long id, bool enabled, CancellationToken ct);
+    Task DeleteAsync(long id, string? me, CancellationToken ct);
+    Task SaveAvatarAsync(string me, string? base64, CancellationToken ct);
+    Task<string?> AvatarOfAsync(string name, CancellationToken ct);
+}
+
+public sealed class UserAdminService(
+    IDbContextFactory<AppDbContext> dbf,
+    IPasswordHasherService hasher,
+    AdminPasswordPolicy policy) : IUserAdminService
+{
+    public async Task<List<UserRow>> ListAsync(string? me, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        return await db.Users.OrderBy(u => u.Id)
+            .Select(u => new UserRow(u.Id, u.Username, u.Role, u.Enabled, u.AvatarBase64, u.LastLoginAt, u.TotpEnabled, u.Username == me))
+            .ToListAsync(ct);
+    }
+
+    public async Task CreateAsync(string name, string password, string role, CancellationToken ct)
+    {
+        var clean = (name ?? string.Empty).Trim();
+        if (clean.Length is 0 or > 64 || clean.Any(char.IsControl)) throw new InvalidOperationException("用户名写 1~64 个字");
+        if (policy.Validate(password, password) is { } err) throw new InvalidOperationException(err);
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        if (await db.Users.AnyAsync(u => u.Username == clean, ct)) throw new InvalidOperationException("这个用户名已经有了");
+        if (!await db.Roles.AnyAsync(r => r.Name == role, ct)) role = PermissionCatalog.AdminRole;
+        var user = new SystemUser { Username = clean, Role = role };
+        user.PasswordHash = hasher.Hash(user, password);
+        db.Users.Add(user);
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task SetRoleAsync(long id, string role, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct) ?? throw new InvalidOperationException("账号不存在");
+        if (!await db.Roles.AnyAsync(r => r.Name == role, ct)) throw new InvalidOperationException("没有这个角色");
+        if (user.Username == "admin" && role != PermissionCatalog.AdminRole)
+            throw new InvalidOperationException("初始 admin 账号必须保留管理员角色，另建一个账号给其他人");
+        user.Role = role;
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task ResetPasswordAsync(long id, string password, CancellationToken ct)
+    {
+        if (policy.Validate(password, password) is { } err) throw new InvalidOperationException(err);
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct) ?? throw new InvalidOperationException("账号不存在");
+        user.PasswordHash = hasher.Hash(user, password);
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task SetEnabledAsync(long id, bool enabled, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct) ?? throw new InvalidOperationException("账号不存在");
+        if (user.Username == "admin" && !enabled) throw new InvalidOperationException("不能停用初始 admin 账号");
+        user.Enabled = enabled;
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task DeleteAsync(long id, string? me, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct) ?? throw new InvalidOperationException("账号不存在");
+        if (user.Username == "admin" || user.Username == me) throw new InvalidOperationException("admin 和当前登录账号不能删");
+        db.Users.Remove(user);
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task SaveAvatarAsync(string me, string? base64, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Username == me, ct) ?? throw new InvalidOperationException("账号不存在");
+        user.AvatarBase64 = string.IsNullOrWhiteSpace(base64) ? null : base64;
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<string?> AvatarOfAsync(string name, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        return await db.Users.Where(u => u.Username == name).Select(u => u.AvatarBase64).FirstOrDefaultAsync(ct);
+    }
+}

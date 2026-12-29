@@ -21,7 +21,8 @@ public sealed record CustomerRow(
     DateTime? ExpiresAt,
     DateTime CreatedAt,
     DateTime? CustomerExpiresAt = null,
-    DateTime? NodeExpiresAt = null);
+    DateTime? NodeExpiresAt = null,
+    string? GroupName = null);
 
 /// <summary>客户名下的一个节点，带预测出来的「还能用几天」。</summary>
 public sealed record CustomerNodeRow(
@@ -41,7 +42,8 @@ public sealed record CustomerCreateRequest(
     long? QuotaBytes,
     bool SelfServiceEnabled,
     IReadOnlyCollection<long> NodeIds,
-    DateTime? ExpiresAt = null);
+    DateTime? ExpiresAt = null,
+    string? GroupName = null);
 
 /// <summary>批量改配额/到期：ChangeXxx 为 false 表示这一项不动；配额传 0 表示改成不限。</summary>
 public sealed record CustomerBatchEdit(
@@ -54,10 +56,18 @@ public sealed record CustomerBatchEdit(
 public interface ICustomerService
 {
     Task<IReadOnlyList<CustomerRow>> ListAsync(CancellationToken ct);
+    /// <summary>带分组/关键字筛选与分页（take=0 表示不分页）。</summary>
+    Task<IReadOnlyList<CustomerRow>> ListAsync(string? group, string? keyword, int skip, int take, CancellationToken ct);
+    /// <summary>列表头部：总数 + 现有分组。</summary>
+    Task<(int Total, List<string> Groups)> OverviewAsync(string? group, string? keyword, CancellationToken ct);
+    /// <summary>按当前到期往后顺延 N 天（没有到期的按今天算）。</summary>
+    Task<int> BatchRenewAsync(IReadOnlyCollection<long> ids, int days, CancellationToken ct);
+    /// <summary>某客户近 N 天每日总用量（北京时间日界），自助页画曲线用。</summary>
+    Task<List<(DateOnly Date, long Bytes)>> DailySeriesAsync(long customerId, int days, CancellationToken ct);
     Task<CustomerRow?> GetAsync(long id, CancellationToken ct);
     Task<CustomerRow> CreateAsync(CustomerCreateRequest request, CancellationToken ct);
     Task<CustomerRow> CreateAsync(string name, string? note, long? quotaBytes, CancellationToken ct);
-    Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, DateTime? expiresAt, CancellationToken ct);
+    Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, DateTime? expiresAt, string? groupName, CancellationToken ct);
     Task<bool> DeleteAsync(long id, CancellationToken ct);
 
     /// <summary>开/关自助地址（关掉后 /me/{Token} 直接 404）。</summary>
@@ -90,9 +100,16 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
     private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
 
     public async Task<IReadOnlyList<CustomerRow>> ListAsync(CancellationToken ct)
+        => await ListAsync(null, null, 0, 0, ct);
+
+    public async Task<IReadOnlyList<CustomerRow>> ListAsync(string? group, string? keyword, int skip, int take, CancellationToken ct)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
-        var customers = await db.Customers.AsNoTracking().OrderBy(c => c.Id).ToListAsync(ct);
+        var query = db.Customers.AsNoTracking().AsQueryable();
+        if (!string.IsNullOrWhiteSpace(group)) query = query.Where(c => c.GroupName == group);
+        if (!string.IsNullOrWhiteSpace(keyword)) query = query.Where(c => c.Name.Contains(keyword));
+        if (take > 0) query = query.OrderBy(c => c.Id).Skip(skip).Take(take);
+        var customers = await query.OrderBy(c => c.Id).ToListAsync(ct);
         if (customers.Count == 0) return [];
 
         var ids = customers.Select(c => c.Id).ToArray();
@@ -114,7 +131,7 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
                 ? mine.Sum(n => n.QuotaBytes!.Value) : null);
             return new CustomerRow(c.Id, c.Name, c.Note, c.Token, c.Enabled, c.SelfServiceEnabled, quota,
                 mine.Length, mine.Count(n => n.Status == EntryStatus.Enabled), used, expires, c.CreatedAt,
-                c.ExpiresAt, nodeExpires);
+                c.ExpiresAt, nodeExpires, c.GroupName);
         }).ToList();
     }
 
@@ -143,6 +160,7 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
             QuotaBytes = quotaBytes,
             SelfServiceEnabled = request.SelfServiceEnabled,
             ExpiresAt = request.ExpiresAt,
+            GroupName = string.IsNullOrWhiteSpace(request.GroupName) ? null : request.GroupName.Trim(),
             Token = NewToken()
         };
         db.Customers.Add(customer);
@@ -159,10 +177,11 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
         }
 
         return new CustomerRow(customer.Id, customer.Name, customer.Note, customer.Token, customer.Enabled,
-            customer.SelfServiceEnabled, customer.QuotaBytes, assigned, assigned, 0, null, customer.CreatedAt);
+            customer.SelfServiceEnabled, customer.QuotaBytes, assigned, assigned, 0, customer.ExpiresAt, customer.CreatedAt,
+            customer.ExpiresAt, null, customer.GroupName);
     }
 
-    public async Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, DateTime? expiresAt, CancellationToken ct)
+    public async Task<bool> UpdateAsync(long id, string name, string? note, long? quotaBytes, bool enabled, DateTime? expiresAt, string? groupName, CancellationToken ct)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
         var customer = await db.Customers.FirstOrDefaultAsync(c => c.Id == id, ct);
@@ -312,6 +331,52 @@ public sealed class CustomerService(IDbContextFactory<AppDbContext> dbf) : ICust
         }
         await db.SaveChangesAsync(ct);
         return customers.Count;
+    }
+
+    public async Task<(int Total, List<string> Groups)> OverviewAsync(string? group, string? keyword, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var query = db.Customers.AsNoTracking().AsQueryable();
+        if (!string.IsNullOrWhiteSpace(group)) query = query.Where(c => c.GroupName == group);
+        if (!string.IsNullOrWhiteSpace(keyword)) query = query.Where(c => c.Name.Contains(keyword));
+        var total = await query.CountAsync(ct);
+        var groups = await db.Customers.AsNoTracking().Where(c => c.GroupName != null && c.GroupName != "")
+            .Select(c => c.GroupName!).Distinct().OrderBy(x => x).ToListAsync(ct);
+        return (total, groups);
+    }
+
+    public async Task<int> BatchRenewAsync(IReadOnlyCollection<long> ids, int days, CancellationToken ct)
+    {
+        var list = ids.Distinct().ToArray();
+        if (list.Length == 0 || days == 0) return 0;
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var customers = await db.Customers.Where(c => list.Contains(c.Id)).ToListAsync(ct);
+        var now = DateTime.UtcNow;
+        foreach (var c in customers)
+        {
+            // 没到期或已过期的从「现在」起算，没到期的从原到期日顺延，避免白送时间。
+            var baseline = c.ExpiresAt is { } e && e > now ? e : now;
+            c.ExpiresAt = baseline.AddDays(days);
+            c.UpdatedAt = now;
+        }
+        await db.SaveChangesAsync(ct);
+        return customers.Count;
+    }
+
+    public async Task<List<(DateOnly Date, long Bytes)>> DailySeriesAsync(long customerId, int days, CancellationToken ct)
+    {
+        var span = Math.Clamp(days, 1, 90);
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var nodeIds = await db.IpEntries.AsNoTracking().Where(e => e.CustomerId == customerId).Select(e => e.Id).ToListAsync(ct);
+        var from = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(8).AddDays(-span + 1));
+        var rows = nodeIds.Count == 0
+            ? []
+            : await db.EntryTrafficDailies.AsNoTracking()
+                .Where(t => nodeIds.Contains(t.IpEntryId) && t.Date >= from).ToListAsync(ct);
+        return Enumerable.Range(0, span)
+            .Select(i => from.AddDays(i))
+            .Select(d => (d, rows.Where(r => r.Date == d).Sum(r => r.TotalBytes)))
+            .ToList();
     }
 
     public async Task<int> BatchSetEnabledAsync(IReadOnlyCollection<long> ids, bool enabled, CancellationToken ct)

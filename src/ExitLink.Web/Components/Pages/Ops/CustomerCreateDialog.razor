@@ -16,8 +16,12 @@
                       Immediate="true" Class="mb-3" Error="@(_error is not null)" ErrorText="@_error" />
         <MudTextField @bind-Value="_note" Label="备注（联系方式等，可空）" Variant="Variant.Outlined"
                       MaxLength="256" Class="mb-3" />
-        <MudNumericField @bind-Value="_quota" T="double?" Label="总额度 GB" HelperText="留空 = 不限"
-                         Variant="Variant.Outlined" Min="0" HideSpinButtons="true" Class="mb-3 cust-quota-field" />
+        <div class="d-flex gap-3 mb-1 flex-wrap">
+            <MudNumericField @bind-Value="_quota" T="double?" Label="总额度 GB" HelperText="留空 = 不限"
+                             Variant="Variant.Outlined" Min="0" HideSpinButtons="true" Class="cust-quota-field" />
+            <MudTextField @bind-Value="_group" Label="分组 / 标签" HelperText="例：门店、试用、批发"
+                          Variant="Variant.Outlined" Class="cust-group-field" MaxLength="32" />
+        </div>
         <div class="dlg-field-label">
             到期时间（北京时间）
             <span class="dlg-field-hint">留空就是长期；精确到分钟，到点后这个客户自动停用</span>
@@ -88,6 +92,8 @@
     [Parameter] public bool? SelfService { get; set; }
     /// <summary>编辑时回填：客户自己的到期时间（UTC），null 表示长期。</summary>
     [Parameter] public DateTime? ExpiresAtValue { get; set; }
+    /// <summary>编辑时回填：客户分组。</summary>
+    [Parameter] public string? GroupValue { get; set; }
 
     private bool _editing;
 
@@ -98,6 +104,7 @@
         _note = NoteValue;
         _quota = QuotaValue;
         if (SelfService is { } s) _selfService = s;
+        _group = GroupValue;
         if (ExpiresAtValue is { } exp)
         {
             var panel = exp.Add(Hours8);
@@ -113,6 +120,7 @@
     private static readonly TimeSpan Hours8 = TimeSpan.FromHours(8);
     private DateTime? _expiryDate;
     private TimeSpan? _expiryTime;
+    private string? _group;
 
     private string ExpiryPreview => _expiryDate is { } d
         ? $"到期 {(d.Date + (_expiryTime ?? new TimeSpan(23, 59, 0))):yyyy-MM-dd HH:mm}"
@@ -163,6 +171,6 @@
         _error = null;
         _busy = true;
         Dialog.Close(DialogResult.Ok(
-            new CustomerCreateResult(name, _note, _quota, _selfService, _nodeIds.ToList(), BuildExpiryUtc())));
+            new CustomerCreateResult(name, _note, _quota, _selfService, _nodeIds.ToList(), BuildExpiryUtc(), _group)));
     }
 }

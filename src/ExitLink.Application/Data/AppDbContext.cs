@@ -18,6 +18,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<Customer> Customers => Set<Customer>();
     public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
     public DbSet<NodeSpeedSample> NodeSpeedSamples => Set<NodeSpeedSample>();
+    public DbSet<PanelRole> Roles => Set<PanelRole>();
 
     /// <summary>禁止使用旧版或其他应用的数据库。连接打开后、启用 WAL 和迁移前检查。</summary>
     public async Task EnsureCompatibleDatabaseAsync(CancellationToken ct = default)
@@ -49,6 +50,17 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasIndex(x => x.Username).IsUnique();
             e.Property(x => x.Username).IsRequired().HasMaxLength(64);
             e.Property(x => x.PasswordHash).IsRequired();
+            e.Property(x => x.Role).IsRequired().HasMaxLength(32).HasDefaultValue("admin");
+            e.Property(x => x.Enabled).HasDefaultValue(true);
+        });
+
+        b.Entity<PanelRole>(e =>
+        {
+            e.ToTable("PanelRole");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Name).IsUnique();
+            e.Property(x => x.Name).IsRequired().HasMaxLength(32);
+            e.Property(x => x.Permissions).IsRequired().HasMaxLength(512).HasDefaultValue("");
         });
 
         b.Entity<IpEntry>(e =>
@@ -153,6 +165,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasIndex(x => x.Name);
             e.Property(x => x.Name).IsRequired().HasMaxLength(64);
             e.Property(x => x.Note).HasMaxLength(256);
+            e.Property(x => x.GroupName).HasMaxLength(32);
             e.Property(x => x.Token).IsRequired().HasMaxLength(64);
             e.Property(x => x.SelfServiceEnabled).HasDefaultValue(true);
         });
@@ -164,6 +177,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasIndex(x => x.Token).IsUnique();
             e.Property(x => x.Name).IsRequired().HasMaxLength(64);
             e.Property(x => x.Token).IsRequired().HasMaxLength(64);
+            e.Property(x => x.Scopes).IsRequired().HasMaxLength(128).HasDefaultValue("summary,nodes,customers,usage");
         });
 
         b.Entity<NodeSpeedSample>(e =>

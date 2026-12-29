@@ -18,7 +18,8 @@ public sealed record AiChat(bool User, string Text);
 public sealed record AiTrace(string Tool, string Title, string Summary);
 
 /// <summary>需要用户点一下才能执行的写操作。</summary>
-public sealed record AiPending(string Kind, long EntryId, string EntryName, bool Enable, string Title);
+public sealed record AiPending(string Kind, long EntryId, string EntryName, bool Enable, string Title,
+    long? QuotaBytes = null, long? CustomerId = null, int? Days = null);
 
 public sealed record AiContext(long? EntryId, string? EntryName, int? Minutes);
 
@@ -137,6 +138,28 @@ internal sealed class AiAssistantService(
                 type = "object",
                 properties = new { node = new { type = "string", description = "节点 ID 或别名关键字" } },
                 required = new[] { "node" }
+            }),
+        Tool("set_node_quota", "改节点的流量配额（GB）。属于写操作，调用后界面会弹确认，不要先说改好了。",
+            new
+            {
+                type = "object",
+                properties = new
+                {
+                    node = new { type = "string", description = "节点 ID 或别名关键字" },
+                    gb = new { type = "number", description = "新的配额，单位 GB；0 表示改成不限制" }
+                },
+                required = new[] { "node", "gb" }
+            }),
+        Tool("extend_customer", "给客户续期若干天（从原到期日顺延，没有到期就从现在算）。属于写操作，调用后界面会弹确认。",
+            new
+            {
+                type = "object",
+                properties = new
+                {
+                    customer = new { type = "string", description = "客户名字或 ID" },
+                    days = new { type = "integer", description = "续多少天，常用 30 / 90 / 365" }
+                },
+                required = new[] { "customer", "days" }
             })
     };
 
@@ -187,11 +210,18 @@ internal sealed class AiAssistantService(
 
                 foreach (var call in calls)
                 {
-                    if (call.Name is "node_toggle" or "node_reset_usage")
+                    if (call.Name is "node_toggle" or "node_reset_usage" or "set_node_quota" or "extend_customer")
                     {
                         var (pending, note) = await MakePendingAsync(call, ct);
                         if (pending is null) { messages.Add(ToolMsg(call.Id, note)); continue; }
-                        traces.Add(new AiTrace(call.Name, call.Name == "node_toggle" ? (pending.Enable ? "准备启用节点" : "准备停用节点") : "准备清零用量", pending.Title));
+                        var label = call.Name switch
+                        {
+                            "node_toggle" => pending.Enable ? "准备启用节点" : "准备停用节点",
+                            "node_reset_usage" => "准备清零用量",
+                            "set_node_quota" => "准备改配额",
+                            _ => "准备续期客户"
+                        };
+                        traces.Add(new AiTrace(call.Name, label, pending.Title));
                         return new AiReply(pending.Title, null, traces, pending);
                     }
 
@@ -224,6 +254,22 @@ internal sealed class AiAssistantService(
                 await ops.RecordAuditAsync("AI 助手", pending.Enable ? "启用节点" : "停用节点", "IpEntry", pending.EntryId,
                     pending.EntryName, "由站内 AI 助手在用户确认后执行", ct);
                 return ($"已{(pending.Enable ? "启用" : "停用")}「{pending.EntryName}」，Xray 配置已同步。", null);
+            }
+
+            if (pending.Kind == "node_quota" && pending.QuotaBytes is { } quotaBytes)
+            {
+                await ops.UpdateEntryAsync(new ExitLink.Application.Ops.EntryOpsEdit(pending.EntryId, TouchQuota: true, QuotaBytes: quotaBytes), ct);
+                await ops.RecordAuditAsync("AI 助手", "改配额", "IpEntry", pending.EntryId, pending.EntryName,
+                    quotaBytes == 0 ? "由 AI 助手改成不限" : $"由 AI 助手改成 {quotaBytes / 1024d / 1024 / 1024:0.##} GB", ct);
+                return ($"已把「{pending.EntryName}」的配额改成 {(quotaBytes == 0 ? "不限" : $"{quotaBytes / 1024d / 1024 / 1024:0.##} GB")}。", null);
+            }
+
+            if (pending.Kind == "customer_extend" && pending.CustomerId is { } customerId && pending.Days is { } days)
+            {
+                await customers.BatchRenewAsync([customerId], days, ct);
+                await ops.RecordAuditAsync("AI 助手", "客户续期", "Customer", customerId, pending.EntryName,
+                    $"由 AI 助手续 {days} 天", ct);
+                return ($"已给客户「{pending.EntryName}」续 {days} 天。", null);
             }
 
             if (pending.Kind == "node_reset_usage")
@@ -496,6 +542,22 @@ internal sealed class AiAssistantService(
     private async Task<(AiPending? Pending, string Note)> MakePendingAsync(ToolCall call, CancellationToken ct)
     {
         var args = ParseArgs(call.Args);
+
+        if (call.Name == "extend_customer")
+        {
+            var keyword = (Arg(args, "customer") ?? "").Trim();
+            var days = (int)(ArgNum(args, "days") ?? 0);
+            if (keyword.Length == 0 || days is <= 0 or > 3650) return (null, Err("要说清楚给哪个客户续多少天"));
+            var all = await customers.ListAsync(ct);
+            var hit = long.TryParse(keyword, out var cid)
+                ? all.FirstOrDefault(c => c.Id == cid)
+                : all.FirstOrDefault(c => c.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+            if (hit is null) return (null, Err($"没找到客户「{keyword}」"));
+            var title = $"需要你确认：给客户「{hit.Name}」续 {days} 天？" +
+                        (hit.ExpiresAt is { } e ? $"当前到期 {e.Add(PanelOffset):yyyy-MM-dd HH:mm}（北京时间）。" : "当前是长期有效，续期后变成 {天数} 起算的到期。");
+            return (new AiPending("customer_extend", hit.Id, hit.Name, true, title, CustomerId: hit.Id, Days: days), title);
+        }
+
         var (entry, _) = await ResolveNodeAsync(Arg(args, "node"), ct);
         if (entry is null) return (null, Err("没找到这个节点"));
 
@@ -507,6 +569,17 @@ internal sealed class AiAssistantService(
                 ? $"需要你确认：启用「#{entry.Id} {name}」？"
                 : $"需要你确认：停用「#{entry.Id} {name}」？停用后这个节点的客户端会立刻连不上。";
             return (new AiPending("node_toggle", entry.Id, name, enable, title), title);
+        }
+
+        if (call.Name == "set_node_quota")
+        {
+            var gb = ArgNum(args, "gb") ?? -1;
+            if (gb < 0) return (null, Err("配额要给一个不小于 0 的 GB 数"));
+            var bytes = (long)Math.Round(gb * 1024 * 1024 * 1024);
+            var quotaTitle = gb == 0
+                ? $"需要你确认：把「#{entry.Id} {name}」的配额改成不限？"
+                : $"需要你确认：把「#{entry.Id} {name}」的配额改成 {gb:0.##} GB？已超配额的话会立刻停用。";
+            return (new AiPending("node_quota", entry.Id, name, true, quotaTitle, QuotaBytes: bytes), quotaTitle);
         }
 
         var resetTitle = $"需要你确认：把「#{entry.Id} {name}」的累计用量清零？配额会重新开始算。";
@@ -619,6 +692,16 @@ internal sealed class AiAssistantService(
         var s = Arg(e, name);
         return int.TryParse(s, out var i) ? i : null;
     }
+
+    private static double? ArgNum(JsonElement e, string name)
+        => e.TryGetProperty(name, out var v)
+            ? v.ValueKind switch
+            {
+                JsonValueKind.Number => v.GetDouble(),
+                JsonValueKind.String when double.TryParse(v.GetString(), out var d) => d,
+                _ => null
+            }
+            : null;
 
     private static bool? ArgBool(JsonElement e, string name)
     {

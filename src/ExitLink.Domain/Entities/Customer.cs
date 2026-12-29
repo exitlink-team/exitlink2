@@ -10,6 +10,9 @@ public class Customer
     public string Name { get; set; } = string.Empty;
     public string? Note { get; set; }
 
+    /// <summary>客户分组/标签（例：门店、试用、批发），用于筛选和按组批量续费。</summary>
+    public string? GroupName { get; set; }
+
     /// <summary>自助页 token，泄露等于用量公开，面板里可以一键重置。</summary>
     public string Token { get; set; } = string.Empty;
 

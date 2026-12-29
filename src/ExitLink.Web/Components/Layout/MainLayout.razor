@@ -2,6 +2,11 @@
 @implements IDisposable
 @inject PanelUpdates Updates
 @inject ExitLink.Application.Ops.IPanelNotificationService Notices
+@inject ExitLink.Application.Security.IRoleService RoleGate
+@inject ExitLink.Application.Security.IUserAdminService UserAdmin
+@inject AuthenticationStateProvider AuthState
+@inject NavigationManager Nav
+@using ExitLink.Application.Security
 @using System.Reflection
 @using System.Security.Claims
 
@@ -69,9 +74,18 @@
                         </div>
                     </ChildContent>
                 </MudMenu>
-                <MudText Typo="Typo.body2" Class="me-3 app-user">
-                    @(context.User.FindFirst(ClaimTypes.GivenName)?.Value ?? context.User.Identity?.Name)
-                </MudText>
+                <a href="/settings/users" class="app-user-chip" title="我的资料 / 用户与角色">
+                    @if (!string.IsNullOrWhiteSpace(_avatar))
+                    {
+                        <img class="app-user-avatar" src="@($"data:image/png;base64,{_avatar}")" alt="" />
+                    }
+                    else
+                    {
+                        <span class="app-user-avatar app-user-avatar-empty">@MeFirst</span>
+                    }
+                    <span class="app-user-name">@(context.User.Identity?.Name)</span>
+                    <span class="app-user-role">@_myRole</span>
+                </a>
                 <form method="post" action="/auth/logout" style="display:inline">
                     <AntiforgeryToken />
                     <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Text" Color="Color.Inherit"
@@ -101,13 +115,21 @@
 
 @code {
     private IReadOnlyList<ExitLink.Domain.Entities.PanelNotification> _notices = [];
+    private HashSet<string>? _perms;
+    private string _myRole = "";
+    private string? _avatar;
+    private string _me = "";
     private int _unread;
     private Timer? _noticeTimer;
     private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
 
+    private string MeFirst => _me.Length > 0 ? _me[..1].ToUpperInvariant() : "?";
+
     protected override async Task OnInitializedAsync()
     {
+        Nav.LocationChanged += OnLocationChanged;
         Updates.Changed += Refresh;
+        await LoadIdentityAsync();
         await LoadNoticesAsync();
         // 后台巡检是异步写库的，铃铛每 20 秒自己刷一次，不用手动刷新页面。
         _noticeTimer = new Timer(_ => _ = InvokeAsync(async () =>
@@ -115,6 +137,43 @@
             await LoadNoticesAsync();
             StateHasChanged();
         }), null, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(20));
+    }
+
+    private async Task LoadIdentityAsync()
+    {
+        try
+        {
+            var state = await AuthState.GetAuthenticationStateAsync();
+            _me = state.User.Identity?.Name ?? "";
+            if (_me.Length == 0) return;
+            var (role, perms) = await RoleGate.ResolveAsync(_me, CancellationToken.None);
+            _myRole = role;
+            _perms = perms;
+            _avatar = await UserAdmin.AvatarOfAsync(_me, CancellationToken.None);
+            GuardNav(Nav.Uri);
+        }
+        catch { /* 未登录 / 库未就绪时不影响渲染 */ }
+    }
+
+    /// <summary>没有这个板块权限就送去 /denied，避免客服靠直接改地址看到全站。</summary>
+    private void GuardNav(string uri)
+    {
+        if (_perms is null) return;
+        var path = new Uri(uri).AbsolutePath;
+        if (path.StartsWith("/denied") || path.StartsWith("/login", StringComparison.OrdinalIgnoreCase)) return;
+        var key = PermissionCatalog.KeyForPath(path);
+        if (key is null) return;
+        if (_perms.Contains(key)) return;
+        Nav.NavigateTo("/denied");
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        _ = InvokeAsync(() =>
+        {
+            GuardNav(e.Location);
+            StateHasChanged();
+        });
     }
 
     private async Task LoadNoticesAsync()
@@ -150,6 +209,7 @@
 
     public void Dispose()
     {
+        Nav.LocationChanged -= OnLocationChanged;
         Updates.Changed -= Refresh;
         _noticeTimer?.Dispose();
     }

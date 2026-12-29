@@ -23,6 +23,13 @@
         </MudText>
     </div>
     <div class="d-flex align-center gap-2">
+        <MudSelect T="string" Value="_group" ValueChanged="OnGroupAsync" Dense="true" Variant="Variant.Outlined"
+                   Margin="Margin.Dense" Class="cust-group-filter" Clearable="true" Label="分组">
+            <MudSelectItem T="string" Value="@((string?)null)">全部分组</MudSelectItem>
+            @foreach (var g in _groups) { <MudSelectItem T="string" Value="@g">@g</MudSelectItem> }
+        </MudSelect>
+        <MudTextField @bind-Value="_keyword" Placeholder="搜客户名" Variant="Variant.Outlined" Margin="Margin.Dense"
+                      Immediate="true" DebounceInterval="350" OnDebounceIntervalElapsed="ReloadAsync" Class="cust-search" />
         <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh"
                    OnClick="LoadAsync">刷新</MudButton>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
@@ -47,6 +54,8 @@
         <span class="cust-sep"></span>
         <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(_selected.Count == 0)"
                    OnClick="BatchQuotaAsync">批量设置配额 / 到期</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_selected.Count == 0)"
+                   StartIcon="@Icons.Material.Filled.Autorenew" OnClick="BatchRenewAsync">批量续费</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(_selected.Count != 1)"
                    Title="一个节点只能归一个客户，所以这条一次只处理一个客户：请只勾一个"
                    OnClick="BatchAssignAsync">分配节点</MudButton>
@@ -84,6 +93,7 @@ else
               MultiSelection="true" @bind-SelectedItems="_selected" RowClassFunc="@RowClass">
         <HeaderContent>
             <MudTh>客户</MudTh>
+            <MudTh>分组</MudTh>
             <MudTh>节点</MudTh>
             <MudTh>已用 / 配额</MudTh>
             <MudTh>最近到期</MudTh>
@@ -100,6 +110,13 @@ else
                         <span class="mud-text-secondary" style="font-size:12px">@context.Note</span>
                     }
                 </div>
+            </MudTd>
+            <MudTd>
+                @if (!string.IsNullOrWhiteSpace(context.GroupName))
+                {
+                    <span class="cust-group-chip">@context.GroupName</span>
+                }
+                else { <span class="mud-text-secondary">—</span> }
             </MudTd>
             <MudTd>@context.EnabledNodes / @context.NodeCount</MudTd>
             <MudTd>
@@ -209,6 +226,14 @@ else
             <MudTd><span class="mud-text-secondary">@context.Reason</span></MudTd>
         </RowTemplate>
     </MudTable>
+
+    <div class="cust-pager">
+        <span>共 @_total 个客户</span>
+        <span class="cust-sep"></span>
+        <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="@(_page == 0)" OnClick="PrevPageAsync">上一页</MudButton>
+        <span class="cust-page-num">第 @(_page + 1) / @PageCount 页</span>
+        <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="@(_page >= PageCount - 1)" OnClick="NextPageAsync">下一页</MudButton>
+    </div>
 }
 
 @code {
@@ -216,6 +241,13 @@ else
     private bool _loading = true;
     private bool _busy;
     private List<CustomerRow> _rows = [];
+    private int _page;
+    private const int PageSize = 20;
+    private int _total;
+    private List<string> _groups = [];
+    private string? _group;
+    private string? _keyword;
+    private int PageCount => Math.Max(1, (int)Math.Ceiling(_total / (double)PageSize));
     private List<ForecastRow> _forecast = [];
     private HashSet<CustomerRow> _selected = [];
 
@@ -226,11 +258,41 @@ else
         _loading = true;
         try
         {
-            _rows = (await CustomersSvc.ListAsync(CancellationToken.None)).ToList();
+            var overview = await CustomersSvc.OverviewAsync(_group, _keyword, CancellationToken.None);
+            _total = overview.Total;
+            _groups = overview.Groups;
+            if (_page > 0 && _page >= PageCount) _page = Math.Max(0, PageCount - 1);
+            _rows = (await CustomersSvc.ListAsync(_group, _keyword, _page * PageSize, PageSize, CancellationToken.None)).ToList();
             _forecast = (await Forecast.ListAsync(10, CancellationToken.None)).ToList();
         }
         catch (Exception ex) { Snackbar.Add("读取失败：" + ex.Message, Severity.Error); }
         finally { _loading = false; }
+    }
+
+    private async Task PrevPageAsync() { if (_page == 0) return; _page--; _selected.Clear(); await LoadAsync(); }
+
+    private async Task NextPageAsync() { if (_page >= PageCount - 1) return; _page++; _selected.Clear(); await LoadAsync(); }
+
+    private async Task ReloadAsync() { _page = 0; _selected.Clear(); await LoadAsync(); }
+
+    private async Task OnGroupAsync(string? g) { _group = string.IsNullOrWhiteSpace(g) ? null : g; await ReloadAsync(); }
+
+    private async Task BatchRenewAsync()
+    {
+        var dlg = await Dialogs.ShowAsync<CustomerRenewDialog>($"批量续费 {_selected.Count} 个客户",
+            new DialogParameters { ["Count"] = _selected.Count, ["Names"] = string.Join("、", _selected.Select(x => x.Name).Take(3)) },
+            new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is not { Canceled: false, Data: int days }) return;
+        try
+        {
+            var n = await CustomersSvc.BatchRenewAsync(_selected.Select(x => x.Id).ToList(), days, CancellationToken.None);
+            await Ops.RecordAuditAsync("页面", "批量续费", "customer", null, $"{n} 个客户", $"统一顺延 {days} 天", CancellationToken.None);
+            Snackbar.Add($"已给 {n} 个客户续 {days} 天", Severity.Success);
+            _selected.Clear();
+            await LoadAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
     }
 
     private async Task CreateAsync()
@@ -247,7 +309,7 @@ else
             var row = await CustomersSvc.CreateAsync(new CustomerCreateRequest(
                 r.Name, r.Note,
                 r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null,
-                r.SelfServiceEnabled, r.NodeIds, r.ExpiresAtUtc), CancellationToken.None);
+                r.SelfServiceEnabled, r.NodeIds, r.ExpiresAtUtc, r.GroupName), CancellationToken.None);
             await Ops.RecordAuditAsync("页面", "新建客户", "customer", row.Id, row.Name,
                 r.NodeIds.Count > 0 ? $"初始节点 {r.NodeIds.Count} 个" : null, CancellationToken.None);
             Snackbar.Add(r.SelfServiceEnabled
@@ -403,6 +465,7 @@ else
             ["QuotaValue"] = c.QuotaBytes is { } q ? q / 1024d / 1024 / 1024 : (double?)null,
             ["SelfService"] = c.SelfServiceEnabled,
             ["ExpiresAtValue"] = c.CustomerExpiresAt,
+            ["GroupValue"] = c.GroupName,
             ["SubmitText"] = "保存"
         };
         var dialog = await Dialogs.ShowAsync<CustomerCreateDialog>("编辑客户", parameters,
@@ -411,7 +474,7 @@ else
         if (result is not { Canceled: false, Data: CustomerCreateResult r }) return;
 
         await CustomersSvc.UpdateAsync(c.Id, r.Name, r.Note,
-            r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null, c.Enabled, r.ExpiresAtUtc, CancellationToken.None);
+            r.QuotaGb is { } g ? (long)(g * 1024 * 1024 * 1024) : null, c.Enabled, r.ExpiresAtUtc, r.GroupName, CancellationToken.None);
         await CustomersSvc.SetSelfServiceAsync(c.Id, r.SelfServiceEnabled, CancellationToken.None);
         await Ops.RecordAuditAsync("页面", "编辑客户", "customer", c.Id, r.Name, null, CancellationToken.None);
         Snackbar.Add("已保存", Severity.Success);
@@ -432,7 +495,7 @@ else
 
     private async Task ToggleAsync(CustomerRow c)
     {
-        await CustomersSvc.UpdateAsync(c.Id, c.Name, c.Note, c.QuotaBytes, !c.Enabled, c.CustomerExpiresAt, CancellationToken.None);
+        await CustomersSvc.UpdateAsync(c.Id, c.Name, c.Note, c.QuotaBytes, !c.Enabled, c.CustomerExpiresAt, c.GroupName, CancellationToken.None);
         await Ops.RecordAuditAsync("页面", c.Enabled ? "停用客户" : "启用客户", "customer", c.Id, c.Name, null, CancellationToken.None);
         await LoadAsync();
     }

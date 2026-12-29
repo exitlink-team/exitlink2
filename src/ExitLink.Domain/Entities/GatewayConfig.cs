@@ -116,6 +116,40 @@ public class GatewayConfig
     public int DigestHour { get; set; } = 9;
     public DateTime? DigestLastAt { get; set; }
 
+    // === v1.11：账号角色 / 自动备份 / 邮件 / 告警去重 / 维护窗口 ===
+
+    /// <summary>同一类告警的静默时间（分钟）：这段时间内重复触发只发一次，默认 30。</summary>
+    public int AlertSilenceMinutes { get; set; } = 30;
+
+    /// <summary>维护窗口结束时间（UTC）。在此之前不告警、不自动摘除节点。</summary>
+    public DateTime? MaintenanceUntil { get; set; }
+
+    /// <summary>每天自动生成一次加密备份包。</summary>
+    public bool BackupEnabled { get; set; } = true;
+
+    /// <summary>自动备份的执行小时（北京时间 0~23）。</summary>
+    public int BackupHour { get; set; } = 4;
+
+    /// <summary>本地保留几份备份，超出的删最旧。</summary>
+    public int BackupKeep { get; set; } = 7;
+
+    /// <summary>自动备份包的口令（至少 8 位；改了口令旧包仍用旧口令解）。</summary>
+    public string? BackupPassword { get; set; }
+
+    /// <summary>客户到期前 7 / 3 / 1 天提醒一次。</summary>
+    public bool CustomerExpiryRemind { get; set; } = true;
+
+    /// <summary>SMTP 主机；留空表示不发邮件。</summary>
+    public string? SmtpHost { get; set; }
+    public int SmtpPort { get; set; } = 465;
+    public string? SmtpUser { get; set; }
+    public string? SmtpPassword { get; set; }
+    public string? SmtpFrom { get; set; }
+    /// <summary>收件人，多个用逗号分隔。</summary>
+    public string? SmtpTo { get; set; }
+    /// <summary>465 端口用 SSL，587 一般用 STARTTLS。</summary>
+    public bool SmtpSsl { get; set; } = true;
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

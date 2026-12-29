@@ -43,6 +43,13 @@ namespace ExitLink.Application.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Scopes")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("summary,nodes,customers,usage");
+
                     b.Property<string>("Token")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -113,6 +120,10 @@ namespace ExitLink.Application.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GroupName")
+                        .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Name")
@@ -198,7 +209,22 @@ namespace ExitLink.Application.Migrations
                     b.Property<int>("AlertQuotaPercent")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("AlertSilenceMinutes")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("AlertWebhookUrl")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("BackupEnabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("BackupHour")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("BackupKeep")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("BackupPassword")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("BootstrapTemplate")
@@ -211,6 +237,9 @@ namespace ExitLink.Application.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("CustomerExpiryRemind")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("DigestEnabled")
                         .HasColumnType("INTEGER");
 
@@ -222,6 +251,9 @@ namespace ExitLink.Application.Migrations
 
                     b.Property<int>("ExpireGraceDays")
                         .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("MaintenanceUntil")
+                        .HasColumnType("TEXT");
 
                     b.Property<bool>("PanelLanOnly")
                         .HasColumnType("INTEGER");
@@ -278,6 +310,27 @@ namespace ExitLink.Application.Migrations
 
                     b.Property<bool>("SinglePortEnabled")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("SmtpFrom")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SmtpHost")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SmtpPassword")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("SmtpPort")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("SmtpSsl")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SmtpTo")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SmtpUser")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("TelegramBotToken")
                         .HasColumnType("TEXT");
@@ -532,6 +585,38 @@ namespace ExitLink.Application.Migrations
                     b.ToTable("PanelNotification", (string)null);
                 });
 
+            modelBuilder.Entity("ExitLink.Domain.Entities.PanelRole", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsSystem")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Permissions")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("PanelRole", (string)null);
+                });
+
             modelBuilder.Entity("ExitLink.Domain.Entities.Protocol", b =>
                 {
                     b.Property<long>("Id")
@@ -713,8 +798,16 @@ namespace ExitLink.Application.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("AvatarBase64")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
+
+                    b.Property<bool>("Enabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(true);
 
                     b.Property<DateTime?>("LastLoginAt")
                         .HasColumnType("TEXT");
@@ -722,6 +815,13 @@ namespace ExitLink.Application.Migrations
                     b.Property<string>("PasswordHash")
                         .IsRequired()
                         .HasColumnType("TEXT");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("admin");
 
                     b.Property<bool>("TotpEnabled")
                         .HasColumnType("INTEGER");

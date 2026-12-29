@@ -5,6 +5,7 @@
 @using QRCoder
 @using MudBlazor
 @inject IOpsService Ops
+@inject ICustomerService CustomersSvc
 @inject NavigationManager Nav
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
@@ -83,6 +84,30 @@
                 </MudItem>
             </MudGrid>
 
+            @if (_info.ExpiresAt is { } exp && !_expired && (exp - DateTime.UtcNow).TotalDays <= 7)
+            {
+                <div class="me-banner">
+                    <MudIcon Icon="@Icons.Material.Filled.EventBusy" Size="Size.Small" />
+                    <span>@((exp - DateTime.UtcNow).TotalDays <= 1 ? "今天/明天就到期了" : $"还有 {(int)(exp - DateTime.UtcNow).TotalDays} 天到期")，到期后节点会同时停用，续费后才恢复。</span>
+                </div>
+            }
+
+            <div class="me-curve">
+                <div class="me-curve-head">
+                    <span class="me-curve-title">近 14 天用量</span>
+                    <span class="me-curve-sub">@(_seriesTotal > 0 ? $"合计 {Gb(_seriesTotal)}" : "还没有流量记录")</span>
+                </div>
+                @if (_seriesTotal > 0)
+                {
+                    <MudChart ChartType="ChartType.Bar" ChartSeries="@_series" XAxisLabels="@_labels" Width="100%" Height="160px"
+                              ChartOptions="@_seriesOptions" />
+                }
+                else
+                {
+                    <div class="me-curve-empty">过一个小时再来，这里会按天画出你用了多少。</div>
+                }
+            </div>
+
             @if (_info.NodeAliases.Count > 0)
             {
                 <div class="me-nodes">
@@ -132,6 +157,11 @@
         ShowLegend = false
     };
 
+    private List<ChartSeries> _series = [];
+    private string[] _labels = [];
+    private long _seriesTotal;
+    private ChartOptions _seriesOptions = new() { YAxisTicks = 4, ShowLegend = false };
+
     private string SubUrl => new Uri(new Uri(Nav.BaseUri), $"sub/{Token}").ToString();
 
     protected override async Task OnInitializedAsync()
@@ -157,6 +187,31 @@
             var usedPct = Math.Clamp(_used * 100d / quota, 0, 100);
             _chartData = [usedPct, 100 - usedPct];
         }
+
+        try
+        {
+            if (_info.CustomerId is { } cid)
+            {
+                var series = await CustomersSvc.DailySeriesAsync(cid, 14, CancellationToken.None);
+                _seriesTotal = series.Sum(x => x.Bytes);
+                if (_seriesTotal > 0)
+                {
+                    _labels = series.Select(x => x.Date.ToString("MM-dd")).ToArray();
+                    _series = [new ChartSeries { Name = "流量", Data = series.Select(x => Math.Round(x.Bytes / 1048576d, 1)).ToArray() }];
+                }
+            }
+            else if (_info.EntryId is { } eid)
+            {
+                var trend = await Ops.GetEntryTrendAsync(eid, 14, CancellationToken.None);
+                _seriesTotal = trend.Sum(x => x.UpBytes + x.DownBytes);
+                if (_seriesTotal > 0)
+                {
+                    _labels = trend.Select(x => x.Date.ToString("MM-dd")).ToArray();
+                    _series = [new ChartSeries { Name = "流量", Data = trend.Select(x => Math.Round((x.UpBytes + x.DownBytes) / 1048576d, 1)).ToArray() }];
+                }
+            }
+        }
+        catch { }
 
         using var data = QRCodeGenerator.GenerateQrCode(SubUrl, QRCodeGenerator.ECCLevel.M);
         using var png = new PngByteQRCode(data);

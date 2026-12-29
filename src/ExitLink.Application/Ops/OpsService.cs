@@ -85,7 +85,9 @@ public record SelfServiceInfo(
     long? QuotaBytes,
     DateTime? ExpiresAt,
     DateTime? LastUsedAt,
-    IReadOnlyList<string> NodeAliases);
+    IReadOnlyList<string> NodeAliases,
+    long? CustomerId = null,
+    long? EntryId = null);
 
 public record EntryOpsBatch(
     IReadOnlyCollection<long> Ids,
@@ -701,7 +703,9 @@ public sealed class OpsService(
                 new[] { customer.ExpiresAt, mine.Count == 0 ? null : mine.Min(n => n.ExpiresAt) }
                     .Where(x => x is not null).Min(),
                 customer.UpdatedAt,
-                mine.Select(n => LinkAliasName(n.Remark, n.Address, OutboundMode.Socks5Landing)).ToList());
+                mine.Select(n => LinkAliasName(n.Remark, n.Address, OutboundMode.Socks5Landing)).ToList(),
+                customer.Id,
+                null);
         }
 
         if (!sub.Enabled) return null;
@@ -720,7 +724,9 @@ public sealed class OpsService(
             nodes.Count == 1 ? nodes[0].QuotaBytes : null,
             nodes.Count == 0 ? null : nodes.Min(n => n.ExpiresAt),
             sub.LastUsedAt,
-            nodes.Select(n => LinkAliasName(n.Remark, n.Address, OutboundMode.Socks5Landing)).ToList());
+            nodes.Select(n => LinkAliasName(n.Remark, n.Address, OutboundMode.Socks5Landing)).ToList(),
+            null,
+            nodes.Count == 1 ? nodes[0].Id : sub.IpEntryId);
     }
 
     public async Task<IReadOnlyList<EntryTrendPoint>> GetEntryTrendAsync(long id, int days, CancellationToken ct)
