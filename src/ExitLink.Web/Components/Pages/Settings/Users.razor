@@ -69,7 +69,7 @@ else
         </div>
         <table class="tool-table mt-2">
             <thead>
-                <tr><th>账号</th><th>角色</th><th>状态</th><th>两步验证</th><th>最近登录</th><th></th></tr>
+                <tr><th>账号</th><th>角色</th><th>客户范围</th><th>状态</th><th>两步验证</th><th>最近登录</th><th></th></tr>
             </thead>
             <tbody>
                 @foreach (var u in _users)
@@ -101,16 +101,36 @@ else
                             </MudSelect>
                         </td>
                         <td>
+                            <button type="button" class="scope-pill @(u.ScopeCount > 0 ? "scope-pill-on" : "")"
+                                    @onclick="() => EditScopeAsync(u)"
+                                    title="点这里设置这个账号能看哪些客户">
+                                <MudIcon Icon="@Icons.Material.Filled.FilterAlt" Size="Size.Small" />
+                                @(u.ScopeCount > 0 ? $"{u.ScopeCount} 个客户" : "全部客户")
+                            </button>
+                        </td>
+                        <td>
                             <span class="api-pill @(u.Enabled ? "api-pill-on" : "api-pill-off")">@(u.Enabled ? "启用" : "停用")</span>
                         </td>
                         <td>@(u.Totp ? "已开启" : "—")</td>
                         <td>@(u.LastLoginAt is { } t ? t.AddHours(8).ToString("MM-dd HH:mm") : "从未")</td>
                         <td class="row-actions">
-                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => ResetPasswordAsync(u))">重置密码</MudButton>
-                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="@(u.Name == "admin")"
-                                       OnClick="@(() => ToggleAsync(u))">@(u.Enabled ? "停用" : "启用")</MudButton>
-                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="@(u.Name == "admin" || u.IsMe)"
-                                       OnClick="@(() => DeleteAsync(u))">删除</MudButton>
+                            <div class="row-acts">
+                                <MudTooltip Text="重置密码">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Key" OnClick="@(() => ResetPasswordAsync(u))" />
+                                </MudTooltip>
+                                <MudTooltip Text="客户范围">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.FilterAlt" OnClick="@(() => EditScopeAsync(u))" />
+                                </MudTooltip>
+                                <MudMenu Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small" AnchorOrigin="Origin.BottomRight"
+                                         TransformOrigin="Origin.TopRight" Class="row-menu" Dense="true">
+                                    <MudMenuItem Icon="@Icons.Material.Filled.FilterAlt" OnClick="@(() => EditScopeAsync(u))">设置客户范围</MudMenuItem>
+                                    <MudMenuItem Icon="@Icons.Material.Filled.PowerSettingsNew" Disabled="@(u.Name == "admin")"
+                                                 OnClick="@(() => ToggleAsync(u))">@(u.Enabled ? "停用账号" : "启用账号")</MudMenuItem>
+                                    <MudDivider Class="my-1" />
+                                    <MudMenuItem Icon="@Icons.Material.Filled.Delete" Class="menu-danger" Disabled="@(u.Name == "admin" || u.IsMe)"
+                                                 OnClick="@(() => DeleteAsync(u))">删除账号</MudMenuItem>
+                                </MudMenu>
+                            </div>
                         </td>
                     </tr>
                 }
@@ -258,6 +278,25 @@ else
             await LoadAsync();
         }
         catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); await LoadAsync(); }
+    }
+
+    private async Task EditScopeAsync(UserRow u)
+    {
+        var selected = await UserSvc.ScopeOfAsync(u.Name, CancellationToken.None) ?? Array.Empty<long>();
+        var dlg = await Dialogs.ShowAsync<ExitLink.Web.Components.Pages.Ops.CustomerScopeDialog>("客户范围",
+            new DialogParameters { ["Name"] = u.Name, ["UserId"] = u.Id, ["Selected"] = selected },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is not { Canceled: false, Data: long[] ids }) return;
+        try
+        {
+            await UserSvc.SetScopeAsync(u.Id, ids, CancellationToken.None);
+            await Ops.RecordAuditAsync("页面", "设置客户范围", "SystemUser", u.Id, u.Name,
+                ids.Length == 0 ? "改为可见全部客户" : $"限定 {ids.Length} 个客户", CancellationToken.None);
+            Snackbar.Add(ids.Length == 0 ? $"「{u.Name}」现在能看全部客户" : $"「{u.Name}」只能看 {ids.Length} 个客户", Severity.Success);
+            await LoadAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
     }
 
     private async Task ResetPasswordAsync(UserRow u)

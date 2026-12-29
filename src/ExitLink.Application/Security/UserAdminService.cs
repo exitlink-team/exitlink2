@@ -6,7 +6,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ExitLink.Application.Security;
 
-public sealed record UserRow(long Id, string Name, string Role, bool Enabled, string? Avatar, DateTime? LastLoginAt, bool Totp, bool IsMe, string Display = "");
+public sealed record UserRow(long Id, string Name, string Role, bool Enabled, string? Avatar, DateTime? LastLoginAt, bool Totp, bool IsMe, string Display = "", string? Scope = null)
+{
+    public int ScopeCount => string.IsNullOrWhiteSpace(Scope) ? 0 : Scope.Split(',', StringSplitOptions.RemoveEmptyEntries).Length;
+}
 
 /// <summary>「我的账号」页要显示的东西。</summary>
 public sealed record MyProfile(long Id, string Username, string DisplayName, string Role, string? Avatar, DateTime? LastLoginAt, bool Totp);
@@ -21,6 +24,12 @@ public interface IUserAdminService
     Task DeleteAsync(long id, string? me, CancellationToken ct);
     Task SaveAvatarAsync(string me, string? base64, CancellationToken ct);
     Task<string?> AvatarOfAsync(string name, CancellationToken ct);
+
+    /// <summary>这个账号只能看哪些客户（null = 全部）。分销/客服子账号用。</summary>
+    Task<IReadOnlyList<long>?> ScopeOfAsync(string? name, CancellationToken ct);
+
+    /// <summary>设置客户范围；传空集合表示能看全部。</summary>
+    Task SetScopeAsync(long id, IReadOnlyCollection<long> customerIds, CancellationToken ct);
 
     /// <summary>「我的账号」：读自己的资料。</summary>
     Task<MyProfile?> MyProfileAsync(string? me, CancellationToken ct);
@@ -39,8 +48,27 @@ public sealed class UserAdminService(
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
         return await db.Users.OrderBy(u => u.Id)
-            .Select(u => new UserRow(u.Id, u.Username, u.Role, u.Enabled, u.AvatarBase64, u.LastLoginAt, u.TotpEnabled, u.Username == me, u.DisplayName))
+            .Select(u => new UserRow(u.Id, u.Username, u.Role, u.Enabled, u.AvatarBase64, u.LastLoginAt, u.TotpEnabled, u.Username == me, u.DisplayName, u.ScopeCustomers))
             .ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<long>?> ScopeOfAsync(string? name, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var raw = await db.Users.Where(u => u.Username == name).Select(u => u.ScopeCustomers).FirstOrDefaultAsync(ct);
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        return raw.Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(x => long.TryParse(x.Trim(), out var v) ? v : 0).Where(x => x > 0).ToArray();
+    }
+
+    public async Task SetScopeAsync(long id, IReadOnlyCollection<long> customerIds, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct) ?? throw new InvalidOperationException("账号不存在");
+        user.ScopeCustomers = customerIds.Count == 0 ? null : string.Join(",", customerIds.Distinct().Take(200));
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task CreateAsync(string name, string password, string role, CancellationToken ct)

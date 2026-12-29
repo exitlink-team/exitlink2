@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using ExitLink.Application.Data;
 using ExitLink.Application.IpPool;
 using ExitLink.Domain.Entities;
@@ -69,7 +70,8 @@ public record AuditEntry(
     long? TargetId,
     string? TargetName,
     string? Detail,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    bool HasSnapshot = false);
 
 /// <summary>单节点某一天的用量。</summary>
 public record EntryTrendPoint(DateOnly Date, long UpBytes, long DownBytes);
@@ -139,6 +141,10 @@ public interface IOpsService
 
     /// <summary>按时间倒序取审计记录；keyword 会在动作、对象名、详情里模糊匹配。</summary>
     Task<IReadOnlyList<AuditEntry>> ListAuditAsync(int take, string? keyword, CancellationToken ct);
+
+    /// <summary>带改动前/后快照的审计，供回滚使用。</summary>
+    Task SaveSnapshotAuditAsync(string? actor, string action, string targetType, long? targetId, string? targetName,
+        string? detail, string? beforeJson, string? afterJson, CancellationToken ct);
     Task SaveGatewayOpsAsync(GatewayOpsSettings settings, CancellationToken ct);
 
     /// <summary>自动保存用：写库但不写审计，避免每改一个输入框就多一条审计。</summary>
@@ -487,8 +493,18 @@ public sealed class OpsService(
         if (edit.Status is { } status && status != entry.Status)
             await entries.ChangeStatusAsync(edit.Id, status, ct);
 
-        await RecordAuditAsync(Actor, "entry.update", "entry", edit.Id, entry.Remark ?? entry.Address,
-            DescribeEdit(edit, entry), ct);
+        var before = JsonSerializer.Serialize(new
+        {
+            current.Remark, current.QuotaBytes, current.ExpiresAt, current.GroupName,
+            current.RateLimitMbps, current.AutoRemoveOnFailure, Status = current.Status.ToString()
+        });
+        var after = JsonSerializer.Serialize(new
+        {
+            entry.Remark, entry.QuotaBytes, entry.ExpiresAt, entry.GroupName,
+            entry.RateLimitMbps, entry.AutoRemoveOnFailure, Status = entry.Status.ToString()
+        });
+        await SaveSnapshotAuditAsync(Actor, "entry.update", "entry", edit.Id, entry.Remark ?? entry.Address,
+            DescribeEdit(edit, entry), before, after, ct);
     }
 
     /// <summary>把一次编辑翻译成人话，审计里能直接看懂改了什么。</summary>
@@ -748,8 +764,12 @@ public sealed class OpsService(
         return result;
     }
 
-    public async Task RecordAuditAsync(string? actor, string action, string targetType, long? targetId,
+    public Task RecordAuditAsync(string? actor, string action, string targetType, long? targetId,
         string? targetName, string? detail, CancellationToken ct)
+        => SaveSnapshotAuditAsync(actor, action, targetType, targetId, targetName, detail, null, null, ct);
+
+    public async Task SaveSnapshotAuditAsync(string? actor, string action, string targetType, long? targetId,
+        string? targetName, string? detail, string? beforeJson, string? afterJson, CancellationToken ct)
     {
         db.AuditLogs.Add(new AuditLog
         {
@@ -759,6 +779,8 @@ public sealed class OpsService(
             TargetId = targetId,
             TargetName = Truncate(targetName, 128),
             Detail = Truncate(detail, 1024),
+            BeforeJson = beforeJson,
+            AfterJson = afterJson,
             CreatedAt = DateTime.UtcNow
         });
         await db.SaveChangesAsync(ct);
@@ -775,7 +797,8 @@ public sealed class OpsService(
         }
         return await query.OrderByDescending(a => a.Id)
             .Take(Math.Clamp(take, 1, 500))
-            .Select(a => new AuditEntry(a.Id, a.Actor, a.Action, a.TargetType, a.TargetId, a.TargetName, a.Detail, a.CreatedAt))
+            .Select(a => new AuditEntry(a.Id, a.Actor, a.Action, a.TargetType, a.TargetId, a.TargetName, a.Detail, a.CreatedAt,
+                !string.IsNullOrEmpty(a.BeforeJson)))
             .ToListAsync(ct);
     }
 

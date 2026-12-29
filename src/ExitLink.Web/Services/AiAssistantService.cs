@@ -20,7 +20,8 @@ public sealed record AiTrace(string Tool, string Title, string Summary);
 
 /// <summary>需要用户点一下才能执行的写操作。</summary>
 public sealed record AiPending(string Kind, long EntryId, string EntryName, bool Enable, string Title,
-    long? QuotaBytes = null, long? CustomerId = null, int? Days = null);
+    long? QuotaBytes = null, long? CustomerId = null, int? Days = null,
+    int? RateMbps = null, int? ConnLimit = null, string? PlanName = null);
 
 public sealed record AiContext(long? EntryId, string? EntryName, int? Minutes,
     IReadOnlyCollection<string>? Perms = null, string? Role = null);
@@ -49,6 +50,7 @@ internal sealed class AiAssistantService(
     NodeProbeService prober,
     NodeSpeedTestService speedTest,
     ICustomerService customers,
+    ExitLink.Application.Ops.IPlanService plans,
     ILogger<AiAssistantService> log) : IAiAssistantService
 {
     private const int MaxRounds = 5;
@@ -80,6 +82,8 @@ internal sealed class AiAssistantService(
         ["subscription_list"] = "customers",
         ["customer_list"] = "customers",
         ["extend_customer"] = "customers",
+        ["set_customer_limit"] = "customers",
+        ["apply_plan"] = "customers",
         ["traffic_today"] = "traffic"
     };
 
@@ -183,6 +187,29 @@ internal sealed class AiAssistantService(
                     days = new { type = "integer", description = "续多少天，常用 30 / 90 / 365" }
                 },
                 required = new[] { "customer", "days" }
+            }),
+        Tool("set_customer_limit", "改单个客户的限速与并发上限（rateMbps=每个客户端限速 Mbps，0 或省略表示不限；conn=并发连接上限，0 表示不限）。属于写操作，调用后界面会弹确认。",
+            new
+            {
+                type = "object",
+                properties = new
+                {
+                    customer = new { type = "string", description = "客户名字或 ID" },
+                    rateMbps = new { type = "integer", description = "限速 Mbps，0 表示不限" },
+                    conn = new { type = "integer", description = "并发连接上限，0 表示不限" }
+                },
+                required = new[] { "customer" }
+            }),
+        Tool("apply_plan", "把某个套餐套到客户身上：按套餐天数顺延到期、按套餐流量改配额、并记下套餐名。属于写操作，调用后界面会弹确认。",
+            new
+            {
+                type = "object",
+                properties = new
+                {
+                    customer = new { type = "string", description = "客户名字或 ID" },
+                    plan = new { type = "string", description = "套餐名（可写部分关键字），用套餐列表里的名字" }
+                },
+                required = new[] { "customer", "plan" }
             })
     };
 
@@ -252,7 +279,8 @@ internal sealed class AiAssistantService(
 
                 foreach (var call in calls)
                 {
-                    if (call.Name is "node_toggle" or "node_reset_usage" or "set_node_quota" or "extend_customer")
+                    if (call.Name is "node_toggle" or "node_reset_usage" or "set_node_quota" or "extend_customer"
+                        or "set_customer_limit" or "apply_plan")
                     {
                         var (pending, note) = await MakePendingAsync(call, ct);
                         if (pending is null) { messages.Add(ToolMsg(call.Id, note)); continue; }
@@ -261,6 +289,8 @@ internal sealed class AiAssistantService(
                             "node_toggle" => pending.Enable ? "准备启用节点" : "准备停用节点",
                             "node_reset_usage" => "准备清零用量",
                             "set_node_quota" => "准备改配额",
+                            "set_customer_limit" => "准备改客户限速",
+                            "apply_plan" => "准备套用套餐",
                             _ => "准备续期客户"
                         };
                         traces.Add(new AiTrace(call.Name, label, pending.Title));
@@ -312,6 +342,28 @@ internal sealed class AiAssistantService(
                 await ops.RecordAuditAsync("AI 助手", "客户续期", "Customer", customerId, pending.EntryName,
                     $"由 AI 助手续 {days} 天", ct);
                 return ($"已给客户「{pending.EntryName}」续 {days} 天。", null);
+            }
+
+            if (pending.Kind == "customer_limit" && pending.CustomerId is { } limId)
+            {
+                await customers.SetLimitsAsync(limId, pending.RateMbps, pending.ConnLimit, ct);
+                var txt = $"限速 {(pending.RateMbps is > 0 ? pending.RateMbps + " Mbps" : "不限")}、并发 {(pending.ConnLimit is > 0 ? pending.ConnLimit.ToString() : "不限")}";
+                await ops.RecordAuditAsync("AI 助手", "改客户限速", "Customer", limId, pending.EntryName, $"由 AI 助手改成 {txt}", ct);
+                return ($"已把客户「{pending.EntryName}」改成{txt}。", null);
+            }
+
+            if (pending.Kind == "customer_plan" && pending.CustomerId is { } planId && pending.PlanName is { } planName)
+            {
+                var plan = (await plans.ListAsync(ct)).FirstOrDefault(x => x.Name == planName);
+                if (plan is null) return (null, "套餐不存在了，可能刚被删");
+                if (plan.Days is > 0) await customers.BatchRenewAsync([planId], plan.Days, ct);
+                var quota = plan.QuotaGb > 0 ? (long?)((long)plan.QuotaGb * 1024 * 1024 * 1024) : null;
+                if (quota is not null)
+                    await customers.BatchEditAsync(new ExitLink.Application.Ops.CustomerBatchEdit([planId], true, quota, false, null), ct);
+                await customers.SetPlanAsync(planId, plan.Name, quota, plan.Days, ct);
+                await ops.RecordAuditAsync("AI 助手", "套用套餐", "Customer", planId, pending.EntryName,
+                    $"由 AI 助手套用套餐「{plan.Name}」：{plan.Days} 天 / {(quota is null ? "不限" : $"{quota / 1024d / 1024 / 1024:0.##} GB")}", ct);
+                return ($"已把套餐「{plan.Name}」套到客户「{pending.EntryName}」：顺延 {plan.Days} 天，配额 {(quota is null ? "不限" : $"{quota / 1024d / 1024 / 1024:0.##} GB")}。", null);
             }
 
             if (pending.Kind == "node_reset_usage")
@@ -599,15 +651,49 @@ internal sealed class AiAssistantService(
     {
         var args = ParseArgs(call.Args);
 
+        async Task<CustomerRow?> FindCustomerAsync(string keyword)
+        {
+            var all = await customers.ListAsync(ct);
+            return long.TryParse(keyword, out var cid)
+                ? all.FirstOrDefault(c => c.Id == cid)
+                : all.FirstOrDefault(c => c.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (call.Name is "set_customer_limit" or "apply_plan")
+        {
+            var kw = (Arg(args, "customer") ?? "").Trim();
+            if (kw.Length == 0) return (null, Err("要说清楚是哪个客户"));
+            var c = await FindCustomerAsync(kw);
+            if (c is null) return (null, Err($"没找到客户「{kw}」"));
+
+            if (call.Name == "set_customer_limit")
+            {
+                var rate = (int)(ArgNum(args, "rateMbps") ?? 0);
+                var conn = (int)(ArgNum(args, "conn") ?? 0);
+                if (rate < 0 || conn < 0) return (null, Err("限速和并发不能是负数"));
+                var t = $"需要你确认：把客户「{c.Name}」改成限速 {(rate > 0 ? rate + " Mbps" : "不限")}、并发 {(conn > 0 ? conn.ToString() : "不限")}？（0 或留空表示不限）";
+                return (new AiPending("customer_limit", c.Id, c.Name, true, t, CustomerId: c.Id,
+                    RateMbps: rate > 0 ? rate : null, ConnLimit: conn > 0 ? conn : null), t);
+            }
+
+            var planKey = (Arg(args, "plan") ?? "").Trim();
+            if (planKey.Length == 0) return (null, Err("要说清楚套哪个套餐"));
+            var allPlans = await plans.ListAsync(ct);
+            var plan = allPlans.FirstOrDefault(x => x.Name.Contains(planKey, StringComparison.OrdinalIgnoreCase));
+            if (plan is null) return (null, Err($"没找到套餐「{planKey}」，现在有：{string.Join("、", allPlans.Select(x => x.Name))}"));
+
+            var title = $"需要你确认：给客户「{c.Name}」套用套餐「{plan.Name}」？顺延 {plan.Days} 天，" +
+                        $"配额 {(plan.QuotaGb > 0 ? $"{plan.QuotaGb} GB" : "不限")}，价格 ¥{plan.Price:0.##}（只记给你自己看）。";
+            return (new AiPending("customer_plan", c.Id, c.Name, true, title, CustomerId: c.Id, Days: plan.Days,
+                PlanName: plan.Name), title);
+        }
+
         if (call.Name == "extend_customer")
         {
             var keyword = (Arg(args, "customer") ?? "").Trim();
             var days = (int)(ArgNum(args, "days") ?? 0);
             if (keyword.Length == 0 || days is <= 0 or > 3650) return (null, Err("要说清楚给哪个客户续多少天"));
-            var all = await customers.ListAsync(ct);
-            var hit = long.TryParse(keyword, out var cid)
-                ? all.FirstOrDefault(c => c.Id == cid)
-                : all.FirstOrDefault(c => c.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+            var hit = await FindCustomerAsync(keyword);
             if (hit is null) return (null, Err($"没找到客户「{keyword}」"));
             var title = $"需要你确认：给客户「{hit.Name}」续 {days} 天？" +
                         (hit.ExpiresAt is { } e ? $"当前到期 {e.Add(PanelOffset):yyyy-MM-dd HH:mm}（北京时间）。" : "当前是长期有效，续期后变成 {天数} 起算的到期。");

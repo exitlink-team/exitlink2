@@ -167,6 +167,7 @@ builder.Services.AddScoped<LineQualityService>();
 builder.Services.AddScoped<TroubleshootBundleService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IRenewalService, ExitLink.Application.Ops.RenewalService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IPlanService, ExitLink.Application.Ops.PlanService>();
+builder.Services.AddScoped<ExitLink.Application.Ops.IRollbackService, ExitLink.Application.Ops.RollbackService>();
 builder.Services.AddScoped<ExitLink.Application.Proxy.IProxyLogService, ExitLink.Application.Proxy.ProxyLogService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IAuditActor, ExitLink.Web.Services.HttpAuditActor>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IPanelNotificationService, ExitLink.Application.Ops.PanelNotificationService>();

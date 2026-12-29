@@ -1,0 +1,76 @@
+@inject ExitLink.Application.Ops.ICustomerService Customers
+@inject ISnackbar Snackbar
+
+<MudDialog Class="ui-dialog">
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.FilterAlt" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">「@Name」能看哪些客户</div>
+                <div class="dlg-sub">一个都不勾＝能看全部客户（管理员/主管这样用）；勾了就只看勾中的这几个，别的客户的列表、详情、日志都看不到</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="scope-toolbar">
+            <MudTextField @bind-Value="_kw" Immediate="true" Placeholder="搜客户名 / 备注 / 分组" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                          Class="scope-search" Clearable="true" />
+            <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => _checked.Clear())">全部清空</MudButton>
+        </div>
+        <div class="scope-list">
+            @if (_filtered.Count == 0)
+            {
+                <div class="dlg-empty">没有匹配的客户</div>
+            }
+            else
+            {
+                @foreach (var c in _filtered)
+                {
+                    <label class="scope-item @(_checked.Contains(c.Id) ? "scope-item-on" : "")">
+                        <MudCheckBox T="bool" Value="@_checked.Contains(c.Id)" ValueChanged="@(v => Toggle(c.Id, v))" Dense="true" Color="Color.Primary" />
+                        <span class="scope-name">@c.Name</span>
+                        <span class="scope-meta">@(c.GroupName ?? "未分组") · @c.NodeCount 个节点</span>
+                    </label>
+                }
+            }
+        </div>
+        <div class="scope-tip">已选 @_checked.Count 个@(_checked.Count == 0 ? "，等于全部可见" : "；只对「客户」相关页面与 AI 提问生效")</div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Save">保存范围</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public string Name { get; set; } = "";
+    [Parameter] public long UserId { get; set; }
+    [Parameter] public IReadOnlyCollection<long> Selected { get; set; } = Array.Empty<long>();
+
+    private readonly HashSet<long> _checked = new();
+    private List<ExitLink.Application.Ops.CustomerRow> _all = new();
+    private string _kw = "";
+
+    private List<ExitLink.Application.Ops.CustomerRow> _filtered => _all
+        .Where(c => string.IsNullOrWhiteSpace(_kw)
+            || c.Name.Contains(_kw, StringComparison.OrdinalIgnoreCase)
+            || (c.Note ?? "").Contains(_kw, StringComparison.OrdinalIgnoreCase)
+            || (c.GroupName ?? "").Contains(_kw, StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        foreach (var id in Selected) _checked.Add(id);
+        _all = (await Customers.ListAsync(CancellationToken.None)).ToList();
+    }
+
+    private void Toggle(long id, bool on)
+    {
+        if (on) _checked.Add(id); else _checked.Remove(id);
+    }
+
+    private void Cancel() => Dialog.Cancel();
+    private void Save() => Dialog.Close(DialogResult.Ok(_checked.ToArray()));
+}

@@ -12,7 +12,7 @@
 @using System.Reflection
 @using System.Security.Claims
 
-<MudThemeProvider />
+<MudThemeProvider Theme="_theme" @bind-IsDarkMode="_dark" />
 <MudPopoverProvider />
 <MudDialogProvider />
 <MudSnackbarProvider />
@@ -37,6 +37,9 @@
                     <MudIcon Icon="@Icons.Material.Filled.Search" Style="font-size:18px" />
                     <span class="app-search-hint">搜索</span>
                     <kbd class="app-search-kbd">Ctrl K</kbd>
+                </button>
+                <button type="button" class="app-theme-btn" @onclick="ToggleThemeAsync" title="切换深浅色" aria-label="切换深浅色">
+                    <MudIcon Icon="@(_dark ? Icons.Material.Filled.LightMode : Icons.Material.Filled.DarkMode)" Style="font-size:18px" />
                 </button>
                 <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" Dense="true" Class="app-notice"
                          AriaLabel="通知">
@@ -131,6 +134,8 @@
     private string? _avatar;
     private string _me = "";
     private int _unread;
+    private bool _dark;
+    private static readonly MudTheme _theme = new();
     private Timer? _noticeTimer;
     private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
 
@@ -154,6 +159,24 @@
     {
         if (!firstRender) return;
         try { await SearchJS.InvokeVoidAsync("exitlinkBindHotkey"); } catch { }
+        try
+        {
+            var saved = await SearchJS.InvokeAsync<string?>("exitlinkGetTheme");
+            if (saved == "dark" && !_dark) { _dark = true; ApplyThemeAttr(true); StateHasChanged(); }
+        }
+        catch { }
+    }
+
+    private async Task ToggleThemeAsync()
+    {
+        _dark = !_dark;
+        ApplyThemeAttr(_dark);
+        try { await SearchJS.InvokeVoidAsync("exitlinkSetTheme", _dark ? "dark" : "light"); } catch { }
+    }
+
+    private void ApplyThemeAttr(bool dark)
+    {
+        try { SearchJS.InvokeVoidAsync("exitlinkApplyTheme", dark ? "dark" : "light"); } catch { }
     }
 
     private async Task OpenSearchAsync()

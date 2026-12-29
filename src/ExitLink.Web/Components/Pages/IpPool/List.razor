@@ -75,6 +75,15 @@
         </MudGrid>
     </MudPaper>
 
+    <div class="ip-pool-density-row">
+        <span class="ip-pool-density-label">表格密度</span>
+        <div class="seg-toggle">
+            <button type="button" class="@LooseBtnClass" @onclick="SetLoose">宽松</button>
+            <button type="button" class="@CompactBtnClass" @onclick="SetCompact">紧凑</button>
+        </div>
+        <span class="ip-pool-density-hint">@(_compact ? "一屏能多看几行" : "行高更舒展")</span>
+    </div>
+
     <MudPaper Class="app-toolbar ip-pool-selection-toolbar" Elevation="0">
         <div class="ip-pool-selection-toolbar-actions">
             <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.ContentCopy"
@@ -96,7 +105,7 @@
         </div>
     </MudPaper>
 
-    <MudTable T="IpEntryListItem" ServerData="LoadPageAsync" @ref="_table" Class="app-table ip-pool-table" Dense="true" Hover="true"
+    <MudTable T="IpEntryListItem" ServerData="LoadPageAsync" @ref="_table" Class="@TableClass" Dense="true" Hover="true"
               Bordered="false" Striped="true" Elevation="0" @bind-RowsPerPage="_rowsPerPage"
               FixedHeader="true" FixedFooter="true" Height="100%"
               Virtualize="true" OverscanCount="6" ItemSize="72">
@@ -270,6 +279,19 @@
     private int _rowsPerPage = 20;
     private readonly HashSet<long> _probing = new();
     private bool _probingAll;
+    private bool _compact;
+    private string LooseBtnClass => _compact ? "seg-btn" : "seg-btn seg-btn-on";
+    private string CompactBtnClass => _compact ? "seg-btn seg-btn-on" : "seg-btn";
+    private void SetLoose() => SetDensity(false);
+    private void SetCompact() => SetDensity(true);
+
+    private string TableClass => _compact ? "app-table ip-pool-table is-compact" : "app-table ip-pool-table";
+
+    private void SetDensity(bool compact)
+    {
+        _compact = compact;
+        try { JS.InvokeVoidAsync("exitlinkSetDensity", compact ? "compact" : "loose"); } catch { }
+    }
     private int _probeAllDone;
     private int _probeAllTotal;
     private string _probeAllText => _probeAllTotal == 0 ? "检测中…" : $"检测中 {_probeAllDone}/{_probeAllTotal}";
@@ -397,7 +419,10 @@
         try
         {
             if (firstRender)
+            {
                 await RestoreFilterStateAsync();
+                try { _compact = await JS.InvokeAsync<string?>("exitlinkGetDensity") == "compact"; } catch { }
+            }
 
             await JS.InvokeVoidAsync("exitLinkIpPoolSelection.init", _currentPageIds);
             if (_resetClientSelectionPending)

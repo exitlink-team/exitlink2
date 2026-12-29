@@ -13,6 +13,9 @@
 @inject NavigationManager Nav
 @inject IDialogService Dialogs
 @inject IRenewalService Renewals
+@inject ExitLink.Application.Security.IUserAdminService UserSvc
+@inject ExitLink.Application.Ops.IAuditActor Actor
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Auth
 
 <PageTitle>客户 · ExitLink</PageTitle>
 
@@ -35,6 +38,38 @@
                    OnClick="LoadAsync">刷新</MudButton>
         <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.LocalOffer"
                    OnClick="OpenPlansAsync">套餐</MudButton>
+        <MudMenu Icon="@Icons.Material.Filled.ViewColumn" Size="Size.Small" Class="cust-view-menu view-menu" Dense="true"
+                 AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
+            <ActivatorContent>
+                <MudTooltip Text="自定义列 / 我的视图">
+                    <MudIconButton Icon="@Icons.Material.Filled.ViewColumn" Size="Size.Small" />
+                </MudTooltip>
+            </ActivatorContent>
+            <ChildContent>
+                <div class="view-menu-head">列显示</div>
+                <MudMenuItem OnClick="SetColGroup">
+                    <MudIcon Icon="@(ColGroup ? Icons.Material.Filled.CheckBox : Icons.Material.Filled.CheckBoxOutlineBlank)" Size="Size.Small" Class="view-menu-tick" />分组
+                </MudMenuItem>
+                <MudMenuItem OnClick="SetColNodes">
+                    <MudIcon Icon="@(ColNodes ? Icons.Material.Filled.CheckBox : Icons.Material.Filled.CheckBoxOutlineBlank)" Size="Size.Small" Class="view-menu-tick" />节点
+                </MudMenuItem>
+                <MudMenuItem OnClick="SetColUsed">
+                    <MudIcon Icon="@(ColUsed ? Icons.Material.Filled.CheckBox : Icons.Material.Filled.CheckBoxOutlineBlank)" Size="Size.Small" Class="view-menu-tick" />已用 / 配额
+                </MudMenuItem>
+                <MudMenuItem OnClick="SetColExpiry">
+                    <MudIcon Icon="@(ColExpiry ? Icons.Material.Filled.CheckBox : Icons.Material.Filled.CheckBoxOutlineBlank)" Size="Size.Small" Class="view-menu-tick" />最近到期
+                </MudMenuItem>
+                <MudMenuItem OnClick="SetColSelfurl">
+                    <MudIcon Icon="@(ColSelfurl ? Icons.Material.Filled.CheckBox : Icons.Material.Filled.CheckBoxOutlineBlank)" Size="Size.Small" Class="view-menu-tick" />自助地址
+                </MudMenuItem>
+                <MudMenuItem OnClick="SetColStatus">
+                    <MudIcon Icon="@(ColStatus ? Icons.Material.Filled.CheckBox : Icons.Material.Filled.CheckBoxOutlineBlank)" Size="Size.Small" Class="view-menu-tick" />状态
+                </MudMenuItem>
+                <MudDivider Class="my-1" />
+                <MudMenuItem Icon="@Icons.Material.Filled.Save" OnClick="SaveViewAsync">存成我的视图</MudMenuItem>
+                <MudMenuItem Icon="@Icons.Material.Filled.RestartAlt" OnClick="ResetViewAsync">恢复默认列</MudMenuItem>
+            </ChildContent>
+        </MudMenu>
         <MudButton Variant="Variant.Outlined" Color="Color.Warning" Size="Size.Small"
                    StartIcon="@Icons.Material.Filled.Autorenew" OnClick="OpenRenewalsAsync"
                    Class="@(_renewPending > 0 ? "cust-renew-hot" : "")">续费申请 @(_renewPending > 0 ? $"({_renewPending})" : "")</MudButton>
@@ -95,16 +130,16 @@ else if (_rows.Count == 0)
 }
 else
 {
-    <MudTable Items="_rows" Elevation="0" Dense="true" Hover="true" Class="app-table"
+    <MudTable Items="_rows" Elevation="0" Dense="true" Hover="true" Class="app-table" Breakpoint="Breakpoint.None"
               MultiSelection="true" @bind-SelectedItems="_selected" RowClassFunc="@RowClass">
         <HeaderContent>
             <MudTh>客户</MudTh>
-            <MudTh>分组</MudTh>
-            <MudTh>节点</MudTh>
-            <MudTh>已用 / 配额</MudTh>
-            <MudTh>最近到期</MudTh>
-            <MudTh>自助地址</MudTh>
-            <MudTh>状态</MudTh>
+            @if (Col("group")) { <MudTh>分组</MudTh> }
+            @if (Col("nodes")) { <MudTh>节点</MudTh> }
+            @if (Col("used")) { <MudTh>已用 / 配额</MudTh> }
+            @if (Col("expiry")) { <MudTh>最近到期</MudTh> }
+            @if (Col("selfurl")) { <MudTh>自助地址</MudTh> }
+            @if (Col("status")) { <MudTh>状态</MudTh> }
             <MudTh Style="text-align: right;">操作</MudTh>
         </HeaderContent>
         <RowTemplate>
@@ -117,6 +152,8 @@ else
                     }
                 </div>
             </MudTd>
+            @if (Col("group"))
+            {
             <MudTd>
                 @if (!string.IsNullOrWhiteSpace(context.GroupName))
                 {
@@ -124,7 +161,10 @@ else
                 }
                 else { <span class="mud-text-secondary">—</span> }
             </MudTd>
-            <MudTd>@context.EnabledNodes / @context.NodeCount</MudTd>
+            }
+            @if (Col("nodes")) { <MudTd>@context.EnabledNodes / @context.NodeCount</MudTd> }
+            @if (Col("used"))
+            {
             <MudTd>
                 @Gb(context.UsedBytes) / @(context.QuotaBytes is { } q ? Gb(q) : "不限")
                 @if (context.QuotaBytes is { } quota && quota > 0)
@@ -133,6 +173,9 @@ else
                                        Class="mt-1" Style="height:5px;border-radius:3px" />
                 }
             </MudTd>
+            }
+            @if (Col("expiry"))
+            {
             <MudTd>
                 @if (context.ExpiresAt is { } exp)
                 {
@@ -148,6 +191,9 @@ else
                     <span class="mud-text-secondary">长期</span>
                 }
             </MudTd>
+            }
+            @if (Col("selfurl"))
+            {
             <MudTd>
                 @if (context.SelfServiceEnabled)
                 {
@@ -158,11 +204,15 @@ else
                     <span class="mud-text-secondary">未开启</span>
                 }
             </MudTd>
+            }
+            @if (Col("status"))
+            {
             <MudTd>
                 <MudChip T="string" Size="Size.Small" Color="@(context.Enabled ? Color.Success : Color.Default)">
                     @(context.Enabled ? "启用" : "停用")
                 </MudChip>
             </MudTd>
+            }
             <MudTd Style="text-align: right;">
                 <div class="cust-actions">
                     <MudTooltip Text="复制自助地址">
@@ -261,7 +311,22 @@ else
     private List<ForecastRow> _forecast = [];
     private HashSet<CustomerRow> _selected = [];
 
-    protected override Task OnInitializedAsync() => LoadAsync();
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var saved = await JS.InvokeAsync<string?>("exitlinkGetCustCols");
+            if (!string.IsNullOrWhiteSpace(saved))
+            {
+                var keys = saved.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
+                if (keys.Count > 0) _cols = keys;
+            }
+            var name = await JS.InvokeAsync<string?>("exitlinkGetCustViewName");
+            if (!string.IsNullOrWhiteSpace(name)) _viewName = name;
+        }
+        catch { }
+        await LoadAsync();
+    }
 
     private async Task LoadAsync()
     {
@@ -272,7 +337,17 @@ else
             _total = overview.Total;
             _groups = overview.Groups;
             if (_page > 0 && _page >= PageCount) _page = Math.Max(0, PageCount - 1);
-            _rows = (await CustomersSvc.ListAsync(_group, _keyword, _page * PageSize, PageSize, CancellationToken.None)).ToList();
+            var scopeIds = await UserSvc.ScopeOfAsync(Actor.Name, CancellationToken.None);
+            _scopeIds = scopeIds?.ToHashSet();
+            var all = await CustomersSvc.ListAsync(_group, _keyword, scopeIds is null ? _page * PageSize : 0,
+                scopeIds is null ? PageSize : 0, CancellationToken.None);
+            if (scopeIds is not null)
+            {
+                var scoped = all.Where(c => scopeIds.Contains(c.Id)).ToList();
+                _total = scoped.Count;
+                _rows = scoped.Skip(_page * PageSize).Take(PageSize).ToList();
+            }
+            else _rows = all.ToList();
             _forecast = (await Forecast.ListAsync(10, CancellationToken.None)).ToList();
             _renewPending = await Renewals.PendingCountAsync(CancellationToken.None);
         }
@@ -281,6 +356,49 @@ else
     }
 
     private int _renewPending;
+    private HashSet<long>? _scopeIds;
+    private HashSet<string> _cols = new() { "group", "nodes", "used", "expiry", "selfurl", "status" };
+    private bool Col(string key) => _cols.Contains(key);
+    private bool ColGroup => Col("group");
+    private bool ColNodes => Col("nodes");
+    private bool ColUsed => Col("used");
+    private bool ColExpiry => Col("expiry");
+    private bool ColSelfurl => Col("selfurl");
+    private bool ColStatus => Col("status");
+    private string _viewName = "我的视图";
+
+    private void SetColGroup() => SetCol("group");
+    private void SetColNodes() => SetCol("nodes");
+    private void SetColUsed() => SetCol("used");
+    private void SetColExpiry() => SetCol("expiry");
+    private void SetColSelfurl() => SetCol("selfurl");
+    private void SetColStatus() => SetCol("status");
+
+    private void SetCol(string key)
+    {
+        if (!_cols.Remove(key)) _cols.Add(key);
+        PersistCols();
+    }
+
+    private void PersistCols()
+    {
+        try { JS.InvokeVoidAsync("exitlinkSetCustCols", string.Join(",", _cols)); } catch { }
+    }
+
+    private async Task SaveViewAsync()
+    {
+        PersistCols();
+        try { await JS.InvokeVoidAsync("exitlinkSetCustViewName", _viewName); } catch { }
+        Snackbar.Add($"已存成「{_viewName}」，下次打开客户页就是这个列布局", Severity.Success);
+    }
+
+    private async Task ResetViewAsync()
+    {
+        _cols = new HashSet<string> { "group", "nodes", "used", "expiry", "selfurl", "status" };
+        PersistCols();
+        Snackbar.Add("已恢复默认列", Severity.Success);
+    }
+    private bool ScopeLimited => _scopeIds is not null;
 
     private async Task OpenPlansAsync()
     {
@@ -531,7 +649,9 @@ else
         await CustomersSvc.SetLimitsAsync(c.Id, r.RateLimitMbps, r.ConnLimit, CancellationToken.None);
         if (!string.IsNullOrWhiteSpace(r.PlanName))
             await CustomersSvc.SetPlanAsync(c.Id, r.PlanName, r.QuotaGb is { } pg2 ? (long)(pg2 * 1024 * 1024 * 1024) : null, null, CancellationToken.None);
-        await Ops.RecordAuditAsync("页面", "编辑客户", "customer", c.Id, r.Name, null, CancellationToken.None);
+        var snapBefore = System.Text.Json.JsonSerializer.Serialize(new { c.Name, c.Note, QuotaBytes = c.QuotaBytes, c.CustomerExpiresAt, c.GroupName, c.Enabled, c.RateLimitMbps, c.ConnLimit });
+        var snapAfter = System.Text.Json.JsonSerializer.Serialize(new { Name = r.Name, r.Note, QuotaBytes = r.QuotaGb is { } sg ? (long?)(sg * 1024 * 1024 * 1024) : null, r.ExpiresAtUtc, r.GroupName, Enabled = c.Enabled, r.RateLimitMbps, r.ConnLimit });
+        await Ops.SaveSnapshotAuditAsync("页面", "编辑客户", "customer", c.Id, r.Name, "改动前快照已保存，可在审计日志里回滚", snapBefore, snapAfter, CancellationToken.None);
         Snackbar.Add("已保存", Severity.Success);
         await LoadAsync();
     }
@@ -550,7 +670,10 @@ else
 
     private async Task ToggleAsync(CustomerRow c)
     {
+        var snap0 = System.Text.Json.JsonSerializer.Serialize(new { c.Name, c.Note, QuotaBytes = c.QuotaBytes, c.CustomerExpiresAt, c.GroupName, c.Enabled, c.RateLimitMbps, c.ConnLimit });
         await CustomersSvc.UpdateAsync(c.Id, c.Name, c.Note, c.QuotaBytes, !c.Enabled, c.CustomerExpiresAt, c.GroupName, CancellationToken.None);
+        var snap1 = System.Text.Json.JsonSerializer.Serialize(new { c.Name, c.Note, QuotaBytes = c.QuotaBytes, c.CustomerExpiresAt, c.GroupName, Enabled = !c.Enabled, c.RateLimitMbps, c.ConnLimit });
+        await Ops.SaveSnapshotAuditAsync("页面", c.Enabled ? "停用客户" : "启用客户", "customer", c.Id, c.Name, "可在审计日志里回滚", snap0, snap1, CancellationToken.None);
         await Ops.RecordAuditAsync("页面", c.Enabled ? "停用客户" : "启用客户", "customer", c.Id, c.Name, null, CancellationToken.None);
         await LoadAsync();
     }

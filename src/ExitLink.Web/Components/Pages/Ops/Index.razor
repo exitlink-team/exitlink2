@@ -17,6 +17,7 @@
 @inject NavigationManager Nav
 @inject IJSRuntime JS
 @inject IDialogService Dialog
+@inject ExitLink.Application.Ops.IRollbackService Rollback
 
 <PageTitle>运维中心 - ExitLink</PageTitle>
 
@@ -530,6 +531,7 @@
                 <MudTh>动作</MudTh>
                 <MudTh>对象</MudTh>
                 <MudTh>详情</MudTh>
+                <MudTh Align="Right">回滚</MudTh>
             </HeaderContent>
             <RowTemplate>
                 <MudTd DataLabel="时间">@context.CreatedAt.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
@@ -540,6 +542,17 @@
                     <div class="ops-entry-sub">@context.TargetType@(context.TargetId is { } id ? $" #{id}" : string.Empty)</div>
                 </MudTd>
                 <MudTd DataLabel="详情" Class="mud-text-secondary">@context.Detail</MudTd>
+                <MudTd DataLabel="回滚" Align="Right">
+                    @if (context.HasSnapshot)
+                    {
+                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Undo"
+                                       title="回滚到这条改动之前" OnClick="() => RollbackAsync(context.Id)" />
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">—</MudText>
+                    }
+                </MudTd>
             </RowTemplate>
             <NoRecordsContent>
                 <MudText Typo="Typo.body2" Class="mud-text-secondary py-4">还没有审计记录。</MudText>
@@ -550,6 +563,23 @@
 
 @code {
     private IReadOnlyList<EntryOpsInfo> _entries = Array.Empty<EntryOpsInfo>();
+    private bool _rolling;
+
+    private async Task RollbackAsync(long auditId)
+    {
+        if (_rolling) return;
+        var ok = await Dialog.ShowMessageBox("回滚确认", "把这条记录改动的对象恢复到改动之前的状态？回滚也会写一条审计，可以再滚回去。",
+            yesText: "回滚", cancelText: "取消");
+        if (ok != true) return;
+        _rolling = true;
+        try
+        {
+            var r = await Rollback.RollbackAsync(auditId, "页面", CancellationToken.None);
+            Snackbar.Add(r.Message, r.Ok ? Severity.Success : Severity.Warning);
+            if (r.Ok) { await LoadAuditAsync(); await ReloadAsync(); }
+        }
+        finally { _rolling = false; }
+    }
     private IReadOnlyList<SubscriptionInfo> _subs = Array.Empty<SubscriptionInfo>();
     private HashSet<EntryOpsInfo> _selected = new();
     private bool _loading = true;
