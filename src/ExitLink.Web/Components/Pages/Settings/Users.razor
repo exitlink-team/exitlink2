@@ -156,13 +156,20 @@ else
                             @if (r.IsSystem) { <span class="ui-pill">内置</span> }
                             <span class="role-users">@r.Users 个账号</span>
                         </div>
-                        @if (!r.IsSystem)
-                        {
-                            <button class="role-del" title="删除角色" @onclick="@(() => DeleteRoleAsync(r))">
-                                <MudIcon Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" />
+                        <div class="role-tools">
+                            <button class="role-icon" title="@(r.IsSystem ? "内置角色，只能看不能改" : "编辑名称和备注")"
+                                    disabled="@r.IsSystem" @onclick="@(() => EditRoleAsync(r))">
+                                <MudIcon Icon="@Icons.Material.Filled.EditNote" Size="Size.Small" />
                             </button>
-                        }
+                            @if (!r.IsSystem)
+                            {
+                                <button class="role-icon role-icon-danger" title="删除角色" @onclick="@(() => DeleteRoleAsync(r))">
+                                    <MudIcon Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" />
+                                </button>
+                            }
+                        </div>
                     </div>
+                    <div class="role-note @(string.IsNullOrWhiteSpace(r.Note) ? "is-empty" : "")">@(string.IsNullOrWhiteSpace(r.Note) ? "没写备注" : r.Note)</div>
                     <div class="role-perms">
                         @foreach (var item in PermissionCatalog.All)
                         {
@@ -308,24 +315,29 @@ else
         if (on) perms.Add(key); else perms.Remove(key);
         try
         {
-            await Roles.SaveAsync(role.Id, role.Name, perms, CancellationToken.None);
+            await Roles.SaveAsync(role.Id, role.Name, role.Note, perms, CancellationToken.None);
             await LoadAsync();
         }
         catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
     }
 
-    private async Task CreateRoleAsync()
+    private async Task CreateRoleAsync() => await ShowRoleDialogAsync(null);
+
+    private async Task EditRoleAsync(RoleRow role) => await ShowRoleDialogAsync(role);
+
+    private async Task ShowRoleDialogAsync(RoleRow? role)
     {
-        var name = await Dialogs.ShowMessageBox("新建角色",
-            "输入角色名（例：财务、只读客服），建好后在卡片里勾权限。",
-            yesText: "下一步", cancelText: "取消");
-        if (name != true) return;
-        // 用同一套输入框简化：直接建一个空权限角色，再勾
+        var dlg = await Dialogs.ShowAsync<RoleEditDialog>(role is null ? "新建角色" : "编辑角色",
+            new DialogParameters { ["Role"] = role },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is not { Canceled: false, Data: RoleEditResult r }) return;
         try
         {
-            await Roles.SaveAsync(null, "新角色" + DateTime.Now.ToString("HHmmss"), [], CancellationToken.None);
+            await Roles.SaveAsync(r.Id, r.Name, r.Note, r.Perms, CancellationToken.None);
+            await Ops.RecordAuditAsync("页面", r.Id is null ? "新建角色" : "编辑角色", "PanelRole", r.Id, r.Name, r.Note, CancellationToken.None);
             await LoadAsync();
-            Snackbar.Add("已新建角色，记得勾上要开放的板块", Severity.Success);
+            Snackbar.Add(r.Id is null ? $"已新建角色「{r.Name}」" : $"「{r.Name}」已保存", Severity.Success);
         }
         catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
     }

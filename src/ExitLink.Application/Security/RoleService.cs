@@ -4,12 +4,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ExitLink.Application.Security;
 
-public sealed record RoleRow(long Id, string Name, bool IsSystem, List<string> Perms, int Users);
+public sealed record RoleRow(long Id, string Name, bool IsSystem, List<string> Perms, int Users, string Note = "");
 
 public interface IRoleService
 {
     Task<List<RoleRow>> ListAsync(CancellationToken ct);
-    Task SaveAsync(long? id, string name, IReadOnlyCollection<string> perms, CancellationToken ct);
+    Task SaveAsync(long? id, string name, string? note, IReadOnlyCollection<string> perms, CancellationToken ct);
     Task DeleteAsync(long id, CancellationToken ct);
     /// <summary>当前用户名所属角色与可用板块；找不到角色时退回 admin 全开。</summary>
     Task<(string Role, HashSet<string> Perms)> ResolveAsync(string? username, CancellationToken ct);
@@ -27,13 +27,16 @@ public sealed class RoleService(IDbContextFactory<AppDbContext> dbf) : IRoleServ
         var users = await db.Users.GroupBy(u => u.Role).Select(g => new { g.Key, N = g.Count() }).ToListAsync(ct);
         return roles.Select(r => new RoleRow(r.Id, r.Name, r.IsSystem,
             PermissionCatalog.Parse(r.Permissions).OrderBy(x => x).ToList(),
-            users.FirstOrDefault(u => u.Key == r.Name)?.N ?? 0)).ToList();
+            users.FirstOrDefault(u => u.Key == r.Name)?.N ?? 0,
+            r.Note ?? string.Empty)).ToList();
     }
 
-    public async Task SaveAsync(long? id, string name, IReadOnlyCollection<string> perms, CancellationToken ct)
+    public async Task SaveAsync(long? id, string name, string? note, IReadOnlyCollection<string> perms, CancellationToken ct)
     {
         var clean = (name ?? string.Empty).Trim();
         if (clean.Length is 0 or > 32) throw new InvalidOperationException("角色名写 1~32 个字");
+        var noteText = (note ?? string.Empty).Trim();
+        if (noteText.Length > 200) throw new InvalidOperationException("备注最多 200 个字");
         // admin 永远全开，避免把超级管理员锁在门外。
         var csv = clean.Equals(PermissionCatalog.AdminRole, StringComparison.OrdinalIgnoreCase)
             ? PermissionCatalog.AllKeys
@@ -47,12 +50,13 @@ public sealed class RoleService(IDbContextFactory<AppDbContext> dbf) : IRoleServ
             if (role.IsSystem && !role.Name.Equals(clean, StringComparison.Ordinal))
                 throw new InvalidOperationException("内置角色不能改名");
             role.Permissions = csv;
+            role.Note = noteText;
             role.Name = clean;
         }
         else
         {
             if (await db.Roles.AnyAsync(r => r.Name == clean, ct)) throw new InvalidOperationException("已经有一个同名角色");
-            db.Roles.Add(new PanelRole { Name = clean, Permissions = csv });
+            db.Roles.Add(new PanelRole { Name = clean, Permissions = csv, Note = noteText });
         }
         await db.SaveChangesAsync(ct);
     }
@@ -91,10 +95,32 @@ public sealed class RoleService(IDbContextFactory<AppDbContext> dbf) : IRoleServ
 
     public static async Task EnsureDefaultsAsync(AppDbContext db, CancellationToken ct)
     {
-        if (await db.Roles.AnyAsync(ct)) return;
+        if (await db.Roles.AnyAsync(ct))
+        {
+            // 老库升级上来的内置角色没有备注，补一句，免得卡片上显示「没写备注」。
+            var fixedAny = false;
+            foreach (var role in await db.Roles.Where(r => r.IsSystem).ToListAsync(ct))
+            {
+                if (!string.IsNullOrWhiteSpace(role.Note)) continue;
+                role.Note = role.Name.Equals(PermissionCatalog.AdminRole, StringComparison.OrdinalIgnoreCase)
+                    ? "主账号角色，全部板块永远可见，不能改权限"
+                    : "查用量、看到期、回客户问题用；改配置和看代理日志不进";
+                fixedAny = true;
+            }
+            if (fixedAny) await db.SaveChangesAsync(ct);
+            return;
+        }
         db.Roles.AddRange(
-            new PanelRole { Name = PermissionCatalog.AdminRole, IsSystem = true, Permissions = PermissionCatalog.AllKeys },
-            new PanelRole { Name = "客服", IsSystem = true, Permissions = PermissionCatalog.SupportDefaults });
+            new PanelRole
+            {
+                Name = PermissionCatalog.AdminRole, IsSystem = true, Permissions = PermissionCatalog.AllKeys,
+                Note = "主账号角色，全部板块永远可见，不能改权限",
+            },
+            new PanelRole
+            {
+                Name = "客服", IsSystem = true, Permissions = PermissionCatalog.SupportDefaults,
+                Note = "查用量、看到期、回客户问题用；改配置和看代理日志不进",
+            });
         await db.SaveChangesAsync(ct);
     }
 }

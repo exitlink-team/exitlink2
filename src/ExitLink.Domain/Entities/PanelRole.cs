@@ -12,6 +12,9 @@ public class PanelRole
     /// <summary>内置角色不能删除、不能改名。</summary>
     public bool IsSystem { get; set; }
 
+    /// <summary>备注：这个角色是给谁用的、能看到什么，写一句话免得以后忘了。</summary>
+    public string Note { get; set; } = string.Empty;
+
     /// <summary>板块 key，逗号分隔：dashboard,nodes,online,traffic,customers,ops,tools,proxylogs,settings,update。</summary>
     public string Permissions { get; set; } = string.Empty;
 

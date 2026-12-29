@@ -61,6 +61,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasIndex(x => x.Name).IsUnique();
             e.Property(x => x.Name).IsRequired().HasMaxLength(32);
             e.Property(x => x.Permissions).IsRequired().HasMaxLength(512).HasDefaultValue("");
+            e.Property(x => x.Note).IsRequired().HasMaxLength(200).HasDefaultValue("");
         });
 
         b.Entity<IpEntry>(e =>
