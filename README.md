@@ -116,7 +116,7 @@ sudo bash install.sh --loopback --local .  # 仅本机访问
 | | 正式版 | 测试版 |
 | --- | --- | --- |
 | 地址 | `releases/latest/download/...` | 测试包在 `releases/download/vX.Y.Z-test.N/...`，升级脚本固定用 `releases/download/test-channel/...` |
-| 版本号 | `v1.9.2.1` | `v1.10.0-test.1` |
+| 版本号 | `v1.9.2.1` | `v1.10.0-test.3` |
 | 谁在跑 | 生产服务器 | 只给自己验收的测试机 |
 
 正式版的 `latest` 链接天然不包含预发布版，所以测试版发多少都不会把正式版的下载链接改掉。
@@ -144,6 +144,27 @@ curl -fL --retry 3 -o /root/exitlink-deploy.sh \
 https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-deploy.sh
 bash /root/exitlink-deploy.sh
 ```
+
+### v1.10 测试版带了什么
+
+三批按顺序发在同一条测试通道上，`bash /root/exitlink-test-upgrade.sh` 会一路跟到最新那批。
+
+| 批次 | 内容 |
+| --- | --- |
+| `test.1` | 客户维度（客户名下看用量）、用量预测、每日摘要推送、一键排障报告 |
+| `test.2` | 上游连续失败自动切备用节点、加密备份/恢复（`.elbk`，AES-256-GCM + PBKDF2）、运行设置「预览改动」diff、客户自助页订阅/Clash 修复与复制订阅地址修复（TOTP 早已内置） |
+| `test.3` | 运维中心 → 工具箱：30 秒抓包（tcpdump → `.pcap` 下载）、只读 API Token + `/api/v1`；趋势弹窗里加「服务器侧测速曲线」（24 小时延迟/带宽，可一键测速）；AI 助手新增 `speed_test`、`customer_list`、`traffic_today` |
+
+只读 API 的用法（令牌在 运维中心 → 工具箱 创建，只显示一次）：
+
+```bash
+curl -H "Authorization: Bearer <token>" http://<面板地址>/api/v1/summary
+curl -H "Authorization: Bearer <token>" http://<面板地址>/api/v1/nodes
+curl -H "Authorization: Bearer <token>" http://<面板地址>/api/v1/customers
+curl -H "Authorization: Bearer <token>" "http://<面板地址>/api/v1/usage?days=7"
+```
+
+抓包需要服务器上有 `tcpdump` 且面板有 `CAP_NET_RAW`：`yum install -y tcpdump` 或 `apt-get install -y tcpdump`；Docker 部署的容器通常没这个权限，在外层机手动 `tcpdump -i any -w /tmp/a.pcap` 一样能抓。
 
 ### 命令行管理
 
