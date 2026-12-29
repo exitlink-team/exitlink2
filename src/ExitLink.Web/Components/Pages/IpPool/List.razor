@@ -231,20 +231,38 @@
                                OnClick="() => OnProbe(context.Id)">
                         @(_probing.Contains(context.Id) ? "检测中" : "检测")
                     </MudButton>
-                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" title="编辑"
-                                   Disabled="@(!CanModify(context))"
-                                   OnClick="() => OnEdit(context.Id)" />
-                    <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" title="复制客户端链接"
-                                   Disabled="@(!CanModify(context))"
-                                   OnClick="() => OnShowLinks(context.Id)" />
-                    <MudIconButton
-                        Icon="@(context.Status == EntryStatus.Enabled ? Icons.Material.Filled.PauseCircle : Icons.Material.Filled.PlayCircle)"
-                        Size="Size.Small" title="@(context.Status == EntryStatus.Enabled ? "停用" : "启用")"
-                        Disabled="@(!CanModify(context))"
-                        OnClick="() => OnToggle(context)" />
-                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" title="删除"
-                                   Disabled="@(!CanModify(context))"
-                                   OnClick="() => OnDelete(context)" />
+                    <MudTooltip Text="编辑节点">
+                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small"
+                                       Disabled="@(!CanModify(context))"
+                                       OnClick="() => OnEdit(context.Id)" />
+                    </MudTooltip>
+                    <MudMenu Class="ip-pool-menu" Dense="true" MaxHeight="800"
+                             AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
+                        <ActivatorContent>
+                            <MudTooltip Text="更多操作">
+                                <MudIconButton Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small" />
+                            </MudTooltip>
+                        </ActivatorContent>
+                        <ChildContent>
+                            <MudMenuItem Icon="@Icons.Material.Filled.ContentCopy" Class="cust-menu-item"
+                                         Disabled="@(!CanModify(context))"
+                                         OnClick="() => OnShowLinks(context.Id)">复制客户端链接 / 扫码</MudMenuItem>
+                            <MudMenuItem Icon="@Icons.Material.Filled.QrCode" Class="cust-menu-item"
+                                         Disabled="@(!CanModify(context))"
+                                         OnClick="() => OnShowLinks(context.Id, qrCode: true)">只看导入二维码</MudMenuItem>
+                            <MudDivider Class="cust-menu-div" />
+                            <MudMenuItem Icon="@(context.Status == EntryStatus.Enabled ? Icons.Material.Filled.PauseCircle : Icons.Material.Filled.PlayCircle)"
+                                         Class="cust-menu-item"
+                                         Disabled="@(!CanModify(context))"
+                                         OnClick="() => OnToggle(context)">
+                                @(context.Status == EntryStatus.Enabled ? "停用这个节点" : "启用这个节点")
+                            </MudMenuItem>
+                            <MudDivider Class="cust-menu-div" />
+                            <MudMenuItem Icon="@Icons.Material.Filled.Delete" Class="cust-menu-item cust-menu-danger"
+                                         Disabled="@(!CanModify(context))"
+                                         OnClick="() => OnDelete(context)">删除节点</MudMenuItem>
+                        </ChildContent>
+                    </MudMenu>
                 </div>
             </MudTd>
         </RowTemplate>

@@ -199,7 +199,10 @@
                                 <td>@(t.LastUsedAt?.ToLocalTime().ToString("MM-dd HH:mm") ?? "—")</td>
                                 <td>@t.Calls</td>
                                 <td class="row-actions">
-                                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => ToggleAsync(t))">@(t.Enabled ? "停用" : "启用")</MudButton>
+                                    <MudTooltip Text="@(t.Enabled ? "停用这个令牌" : "启用这个令牌")">
+                                        <MudIconButton Icon="@(t.Enabled ? Icons.Material.Filled.PauseCircle : Icons.Material.Filled.PlayCircle)"
+                                                       Size="Size.Small" OnClick="@(() => ToggleAsync(t))" />
+                                    </MudTooltip>
                                     <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => RotateAsync(t))">轮换</MudButton>
                                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="@(() => DeleteAsync(t))">删除</MudButton>
                                 </td>
