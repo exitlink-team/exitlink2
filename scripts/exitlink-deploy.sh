@@ -380,13 +380,20 @@ ensure_image() {
         local _entry
         _entry=$(image_entrypoint)
         if [[ $_entry == *exitlink-server* ]]; then
-            ok "运行环境镜像 $IMAGE 已存在（要重建加 --rebuild-image）"
-            return 0
+            # 老镜像里可能没有 iproute2（tc 命令），那样限速下发到网卡用不了，顺手补一次重建。
+            if [[ $DRY_RUN -eq 0 ]] && ! docker run --rm --entrypoint sh "$IMAGE" -c 'command -v tc >/dev/null' >/dev/null 2>&1; then
+                warn "运行环境镜像里没有 tc（iproute2），限速下发用不了，自动重建一次镜像。"
+                REBUILD_IMAGE=1
+            else
+                ok "运行环境镜像 $IMAGE 已存在（要重建加 --rebuild-image）"
+                return 0
+            fi
+        else
+            # 机器上有一份同名镜像，但不是本脚本构建的（例如别人用 docker run/commit 做过），
+            # 它的启动命令可能是 bash —— 没终端时立刻退出，表现为 Restarting (0)、日志空白。
+            warn "镜像 $IMAGE 已存在但启动命令不对（entrypoint=\"${_entry:-空}\"，应为 ./exitlink-server），自动重建。"
+            REBUILD_IMAGE=1
         fi
-        # 机器上有一份同名镜像，但不是本脚本构建的（例如别人用 docker run/commit 做过），
-        # 它的启动命令可能是 bash —— 没终端时立刻退出，表现为 Restarting (0)、日志空白。
-        warn "镜像 $IMAGE 已存在但启动命令不对（entrypoint=\"${_entry:-空}\"，应为 ./exitlink-server），自动重建。"
-        REBUILD_IMAGE=1
     fi
 
     say "构建运行环境镜像 $IMAGE（Debian 12 + 程序需要的运行库）"
