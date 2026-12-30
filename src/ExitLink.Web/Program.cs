@@ -138,6 +138,8 @@ builder.Services.AddSingleton<PacketCaptureService>();
 builder.Services.AddScoped<BackupService>();
 builder.Services.AddScoped<ApiTokenService>();
 builder.Services.AddSingleton<TrafficHistory>();
+builder.Services.AddHostedService<MetricsRollupWorker>();
+builder.Services.AddHostedService<DailyHealthWorker>();
 builder.Services.AddSingleton<MonitoringService>();
 builder.Services.AddSingleton<XrayTrafficSnapshotProvider>();
 builder.Services.AddSingleton<IXrayTrafficSnapshotProvider>(sp => sp.GetRequiredService<XrayTrafficSnapshotProvider>());
@@ -164,6 +166,8 @@ builder.Services.AddScoped<ExitLink.Application.Ops.ICustomerService, ExitLink.A
 builder.Services.AddScoped<ExitLink.Application.Ops.IForecastService, ExitLink.Application.Ops.ForecastService>();
 builder.Services.AddScoped<TroubleshootReportService>();
 builder.Services.AddScoped<LineQualityService>();
+builder.Services.AddScoped<MetricsHistoryService>();
+builder.Services.AddScoped<HealthCheckService>();
 builder.Services.AddScoped<TroubleshootBundleService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IRenewalService, ExitLink.Application.Ops.RenewalService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IPlanService, ExitLink.Application.Ops.PlanService>();

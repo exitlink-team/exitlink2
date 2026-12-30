@@ -134,6 +134,51 @@
     </div>
 }
 
+@if (_attr is not null && _attr.Total >= 0)
+{
+    var a = _attr;
+    var worst = new[] { a.Segments[0], a.Segments[1], a.Segments[2] }.OrderByDescending(x => x.Failed).First();
+    <div class="attr-card">
+        <div class="attr-head">
+            <div class="attr-head-main">
+                <div class="attr-title">
+                    归因
+                    <span class="pill @(a.Failed == 0 ? "pill-ok" : worst.Failed == 0 ? "pill-warn" : "pill-bad")">@a.Verdict</span>
+                </div>
+                <div class="attr-detail">@a.VerdictDetail</div>
+            </div>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Hub" OnClick="RunAttributeAsync">
+                重新归因
+            </MudButton>
+        </div>
+        <div class="attr-chain">
+            @foreach (var seg in a.Segments)
+            {
+                <div class="attr-seg @(seg.Failed > 0 ? "has-fail" : "") @(seg == worst && worst.Failed > 0 ? "is-worst" : "")">
+                    <div class="attr-seg-title">@seg.Title</div>
+                    <div class="attr-seg-nums"><b>@seg.Total</b> 条事件@(seg.Failed > 0 ? $" · 失败 {seg.Failed}" : " · 无失败")</div>
+                    <div class="attr-seg-hint">@seg.Hint</div>
+                </div>
+                @if (seg != a.Segments[2])
+                {
+                    <div class="attr-arrow">→</div>
+                }
+            }
+        </div>
+        @if (!string.IsNullOrWhiteSpace(a.Suggest))
+        {
+            <div class="attr-suggest">@a.Suggest</div>
+        }
+        @if (a.Evidence.Count > 0)
+        {
+            <div class="attr-evidence">
+                <div class="attr-evidence-title">最近失败样本</div>
+                @foreach (var line in a.Evidence) { <div class="attr-evidence-line">@line</div> }
+            </div>
+        }
+    </div>
+}
+
 @if (_page is not null)
 {
     <div class="plog-table">
@@ -411,6 +456,8 @@
         }
     }
 
+    private ProxyAttribution? _attr;
+
     private async Task LoadAsync()
     {
         _loading = true;
@@ -418,8 +465,22 @@
             _clientIp, _onlyFailed);
         _page = await Logs.QueryAsync(query, CancellationToken.None);
         _status = await Logs.GetStatusAsync(CancellationToken.None);
+        await RunAttributeAsync();
         RefreshFileStatus();
         _loading = false;
+    }
+
+    private async Task RunAttributeAsync()
+    {
+        try
+        {
+            var query = new ProxyLogQuery(BuildFrom(), DateTime.UtcNow, _entryId, null, null, _keyword, 1, 50, _clientIp, _onlyFailed);
+            _attr = await Logs.AttributeAsync(query, CancellationToken.None);
+        }
+        catch
+        {
+            _attr = null;
+        }
     }
 
     private async Task ReloadAsync()

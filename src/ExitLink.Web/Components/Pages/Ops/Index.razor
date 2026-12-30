@@ -19,6 +19,7 @@
 @inject IDialogService Dialog
 @inject ExitLink.Application.Ops.IRollbackService Rollback
 @inject ExitLink.Web.Services.RateLimitShaper Shaper
+@inject ExitLink.Web.Services.HealthCheckService Health
 
 <PageTitle>运维中心 - ExitLink</PageTitle>
 
@@ -26,6 +27,50 @@
 
 <MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-4">
     <MudTabPanel Text="巡检与告警" Icon="@Icons.Material.Filled.MonitorHeart">
+        <MudPaper Class="hc-card" Elevation="0">
+            <div class="hc-head">
+                <div class="hc-head-main">
+                    <div class="hc-title">
+                        一键体检
+                        @if (_health is not null)
+                        {
+                            <span class="pill @(_health.Overall == HealthLevel.Bad ? "pill-bad" : _health.Overall == HealthLevel.Warn ? "pill-warn" : "pill-ok")">
+                                @_health.Headline
+                            </span>
+                        }
+                    </div>
+                    <div class="hc-sub">
+                        换机器、客户报障、发版验收前先点一下：数据库、Xray、出网、DNS、磁盘、句柄、限速、节点、告警一次过一遍。
+                        @if (_health is not null) { <span> · 上次体检 @_health.RunAt.LocalDateTime.ToString("MM-dd HH:mm:ss")</span> }
+                    </div>
+                </div>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.MonitorHeart" Disabled="_healthBusy" OnClick="RunHealthAsync">
+                    @(_healthBusy ? "体检中…" : "开始体检")
+                </MudButton>
+            </div>
+
+            @if (_health is not null)
+            {
+                <div class="hc-grid">
+                    @foreach (var item in _health.Items)
+                    {
+                        <div class="hc-item hc-@item.Level.ToString().ToLowerInvariant()">
+                            <div class="hc-item-head">
+                                <i class="hc-dot"></i>
+                                <span class="hc-item-title">@item.Title</span>
+                            </div>
+                            <div class="hc-item-summary">@item.Summary</div>
+                            @if (!string.IsNullOrWhiteSpace(item.Detail))
+                            {
+                                <div class="hc-item-detail" title="@item.Detail">@item.Detail</div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </MudPaper>
+
         <MudText Typo="Typo.body2" Class="mud-text-secondary mb-3">
             这一页的设置分 6 组，点标题展开/收起。改完统一点最下面的「保存运维设置」。
         </MudText>
@@ -639,6 +684,26 @@
 @code {
     private IReadOnlyList<EntryOpsInfo> _entries = Array.Empty<EntryOpsInfo>();
     private bool _rolling;
+    private HealthReport? _health;
+    private bool _healthBusy;
+
+    private async Task RunHealthAsync()
+    {
+        if (_healthBusy) return;
+        _healthBusy = true;
+        try
+        {
+            _health = await Health.RunAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("体检失败：" + ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _healthBusy = false;
+        }
+    }
 
     private async Task RollbackAsync(long auditId)
     {
@@ -801,6 +866,9 @@
             _totpEnabled = user.TotpEnabled;
             _userName = user.Username;
         }
+
+        // 进页面先跑一次体检，省得每次都要点按钮
+        await RunHealthAsync();
     }
 
     private async Task LoadAuditAsync()

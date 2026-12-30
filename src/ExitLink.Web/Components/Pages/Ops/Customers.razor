@@ -229,6 +229,8 @@ else
                             </MudTooltip>
                         </ActivatorContent>
                         <ChildContent>
+                            <MudMenuItem Icon="@Icons.Material.Filled.PersonSearch" Class="cust-menu-item"
+                                         OnClick="@(() => DetailAsync(context))">客户详情（用量 / 节点 / 续费）</MudMenuItem>
                             <MudMenuItem Icon="@Icons.Material.Filled.Badge" Class="cust-menu-item"
                                          OnClick="@(() => EditAsync(context))">编辑客户（名称 / 额度 / 到期）</MudMenuItem>
                             <MudMenuItem Icon="@Icons.Material.Filled.AccountTree" Class="cust-menu-item"
@@ -624,6 +626,13 @@ else
         Snackbar.Add($"已删除 {changed} 个客户", Severity.Success);
         _selected.Clear();
         await LoadAsync();
+    }
+
+    private async Task DetailAsync(CustomerRow c)
+    {
+        var parameters = new DialogParameters { ["CustomerId"] = c.Id };
+        await Dialogs.ShowAsync<CustomerDetailDialog>(c.Name + " · 详情", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true });
     }
 
     private async Task EditAsync(CustomerRow c)

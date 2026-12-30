@@ -12,6 +12,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<GatewayConfig> GatewayConfigs => Set<GatewayConfig>();
     public DbSet<SubscriptionToken> Subscriptions => Set<SubscriptionToken>();
     public DbSet<EntryTrafficDaily> EntryTrafficDailies => Set<EntryTrafficDaily>();
+    public DbSet<MetricsHour> MetricsHours => Set<MetricsHour>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<ProxyLogEvent> ProxyLogEvents => Set<ProxyLogEvent>();
     public DbSet<PanelNotification> PanelNotifications => Set<PanelNotification>();
@@ -157,6 +158,14 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasKey(x => new { x.IpEntryId, x.Date });
             e.Ignore(x => x.TotalBytes);
             e.HasIndex(x => x.Date);
+        });
+
+        b.Entity<MetricsHour>(e =>
+        {
+            e.ToTable("MetricsHour");
+            e.HasKey(x => new { x.IpEntryId, x.Hour });
+            e.Ignore(x => x.TotalBytes);
+            e.HasIndex(x => x.Hour);
         });
 
         b.Entity<PanelNotification>(e =>

@@ -573,6 +573,36 @@ namespace ExitLink.Application.Migrations
                     b.ToTable("IpEntryProtocol", (string)null);
                 });
 
+            modelBuilder.Entity("ExitLink.Domain.Entities.MetricsHour", b =>
+                {
+                    b.Property<long>("IpEntryId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("Hour")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("DownlinkBytes")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("LastIps")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("PeakIps")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("UplinkBytes")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("IpEntryId", "Hour");
+
+                    b.HasIndex("Hour");
+
+                    b.ToTable("MetricsHour", (string)null);
+                });
+
             modelBuilder.Entity("ExitLink.Domain.Entities.NodeSpeedSample", b =>
                 {
                     b.Property<long>("Id")

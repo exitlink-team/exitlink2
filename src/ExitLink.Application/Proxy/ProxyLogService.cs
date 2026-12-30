@@ -57,6 +57,20 @@ public record ProxyLogQuery(
     string? ClientIp = null,
     bool OnlyFailed = false);
 
+/// <summary>归因结果里的一段链路。</summary>
+public record AttrSegment(string Key, string Title, string Hint, int Total, int Failed);
+
+/// <summary>归因：把一段时间内的事件按三段链路归堆，给一句结论 + 依据。</summary>
+public record ProxyAttribution(
+    int Total,
+    int Failed,
+    IReadOnlyList<AttrSegment> Segments,
+    IReadOnlyDictionary<string, int> CategoryCounts,
+    string Verdict,
+    string VerdictDetail,
+    string? Suggest,
+    IReadOnlyList<string> Evidence);
+
 public record ProxyLogPage(
     IReadOnlyList<ProxyLogRow> Rows,
     int Total,
@@ -89,6 +103,9 @@ public interface IProxyLogService
     Task<ProxyLogStatus> GetStatusAsync(CancellationToken ct);
 
     Task<IReadOnlyList<ProxyLogEntryOption>> GetEntryOptionsAsync(CancellationToken ct);
+
+    /// <summary>按当前筛选条件做「归因」：三段链路各挂了多少事件、失败多少，给一句人话结论。</summary>
+    Task<ProxyAttribution> AttributeAsync(ProxyLogQuery query, CancellationToken ct);
 
     /// <summary>删掉早于 retentionDays 天的记录，返回删除条数。</summary>
     Task<int> PurgeAsync(int retentionDays, CancellationToken ct);
@@ -189,6 +206,90 @@ public class ProxyLogService(AppDbContext db) : IProxyLogService
             .OrderBy(e => e.Id)
             .Select(e => new ProxyLogEntryOption(e.Id, e.Remark ?? e.Address, e.GroupName))
             .ToListAsync(ct);
+
+    private static readonly HashSet<string> InSegment = new(StringComparer.OrdinalIgnoreCase)
+        { "tcp.accepted", "tcp.rejected", "auth.failed", "conn.reset", "conn.eof" };
+    private static readonly HashSet<string> DialSegment = new(StringComparer.OrdinalIgnoreCase)
+        { "dial.ok", "dial.failed", "dial.timeout", "dial.refused", "net.unreachable" };
+    private static readonly HashSet<string> TargetSegment = new(StringComparer.OrdinalIgnoreCase)
+        { "tls.ok", "tls.failed", "dns.failed" };
+
+    public async Task<ProxyAttribution> AttributeAsync(ProxyLogQuery query, CancellationToken ct)
+    {
+        // 归因看的是「一段时间内的分布」，不分页：把筛选条件原样套上，只取类别计数。
+        var baseQuery = Filter(db.ProxyLogEvents.AsNoTracking(), query with { Page = 1, PageSize = int.MaxValue });
+
+        var grouped = await baseQuery
+            .GroupBy(x => new { x.Category, x.Level })
+            .Select(g => new { g.Key.Category, g.Key.Level, Count = g.Count() })
+            .ToListAsync(ct);
+
+        var counts = grouped
+            .GroupBy(g => g.Category)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Count));
+        var failedByCategory = grouped
+            .Where(g => g.Level == "error" || IsFailure(g.Category))
+            .GroupBy(g => g.Category)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Count));
+
+        int Sum(IEnumerable<string> keys, bool failedOnly)
+            => keys.Sum(k => failedOnly
+                ? failedByCategory.GetValueOrDefault(k)
+                : counts.GetValueOrDefault(k));
+
+        var segIn = new AttrSegment("client", "客户 → 本机入口", "接入、鉴权、握手", Sum(InSegment, false), Sum(InSegment, true));
+        var segDial = new AttrSegment("dial", "本机 → 出口节点", "拨号、DNS、链路", Sum(DialSegment, false), Sum(DialSegment, true));
+        var segTarget = new AttrSegment("target", "出口节点 → 目标站点", "TLS 握手、重置", Sum(TargetSegment, false), Sum(TargetSegment, true));
+
+        var total = counts.Values.Sum();
+        var failed = failedByCategory.Values.Sum();
+
+        (string Verdict, string Detail, string? Suggest) verdict;
+        if (total == 0)
+        {
+            verdict = ("这段时间没有事件", "换更长的时间范围，或确认采集是否开着（Xray 日志级别要 info 以上）。", null);
+        }
+        else if (segIn.Failed >= Math.Max(segDial.Failed, segTarget.Failed) && segIn.Failed > 0)
+        {
+            verdict = ("断在客户这一侧", $"本机入口段失败 {segIn.Failed} 次（拒绝 {counts.GetValueOrDefault("tcp.rejected")}、鉴权失败 {counts.GetValueOrDefault("auth.failed")}）。",
+                "先核对这个客户的订阅是否最新、协议和端口是否对得上；这类失败换线路没用。");
+        }
+        else if (segDial.Failed > 0 && segDial.Failed >= segTarget.Failed)
+        {
+            var timeout = counts.GetValueOrDefault("dial.timeout");
+            verdict = ("断在本机 → 出口节点这一段", $"拨号失败 {segDial.Failed} 次，其中超时 {timeout} 次。",
+                "看这个节点的最近探测和线路质量；节点本身不通就换节点，别在客户端上折腾。");
+        }
+        else if (segTarget.Failed > 0)
+        {
+            verdict = ("断在出口节点 → 目标站点这一段", $"握手/解析失败 {segTarget.Failed} 次（TLS {counts.GetValueOrDefault("tls.failed")}、DNS {counts.GetValueOrDefault("dns.failed")}）。",
+                "链路是通的，是目标站点一侧拒绝或解析不了：多见于网站风控、地区限制、目标域名本身挂了。");
+        }
+        else
+        {
+            verdict = ("这一段没看到失败", $"共 {total} 条事件，其中成功 {total - failed} 条。",
+                "客户再说断，就把时间点往前挪到他复现的那几分钟再看。");
+        }
+
+        var evidence = await baseQuery
+            .Where(x => x.Level == "error" || FailureCategories.Contains(x.Category))
+            .OrderByDescending(x => x.CreatedAt)
+            .Take(5)
+            .Select(x => $"{x.CreatedAt.AddHours(8):HH:mm:ss} {(x.EntryName ?? ("#" + x.EntryId))} · {x.Category} · {x.Message}")
+            .ToListAsync(ct);
+
+        return new ProxyAttribution(total, failed, new[] { segIn, segDial, segTarget }, counts,
+            verdict.Verdict, verdict.Detail, verdict.Suggest, evidence);
+    }
+
+    private static readonly string[] FailureCategories =
+    {
+        "tcp.rejected", "auth.failed", "dial.failed", "dial.timeout", "dial.refused",
+        "dns.failed", "tls.failed", "conn.reset", "net.unreachable", "conn.eof"
+    };
+
+    private static bool IsFailure(string category) => FailureCategories.Contains(category);
+
 
     public async Task<int> PurgeAsync(int retentionDays, CancellationToken ct)
     {
