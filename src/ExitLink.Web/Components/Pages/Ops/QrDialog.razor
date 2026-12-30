@@ -1,0 +1,31 @@
+@using QRCoder
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@Title</MudText>
+    </TitleContent>
+    <DialogContent>
+        <div class="ops-qr-box">
+            <img src="@_qr" alt="二维码" width="220" height="220" />
+            <div class="ops-link-text mt-2">@Url</div>
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="() => MudDialog.Close()">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public string Url { get; set; } = string.Empty;
+    [Parameter] public string Title { get; set; } = "扫码导入";
+
+    private string? _qr;
+
+    protected override void OnInitialized()
+    {
+        using var data = QRCodeGenerator.GenerateQrCode(Url, QRCodeGenerator.ECCLevel.M);
+        using var png = new PngByteQRCode(data);
+        _qr = "data:image/png;base64," + Convert.ToBase64String(png.GetGraphic(7));
+    }
+}

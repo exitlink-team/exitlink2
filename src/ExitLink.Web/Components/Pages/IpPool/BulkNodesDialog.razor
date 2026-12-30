@@ -1,0 +1,107 @@
+@using MudBlazor
+@using ExitLink.Application.IpPool
+@using ExitLink.Domain.Enums
+
+@inject IIpEntryService Service
+@inject ISnackbar Snackbar
+@inject IDialogService Dialog
+
+<MudDialog>
+    <TitleContent>
+        <div class="bn-title">
+            <span>批量改节点</span>
+            <span class="bn-count">@_ids.Count 个选中</span>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="bn-body">
+            <div class="bn-row">
+                <div class="bn-field">
+                    <MudAutocomplete T="string" @bind-Value="_group" Label="分组" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                     SearchFunc="SearchGroups" ResetValueOnEmptyText="false" CoerceText="false"
+                                     Placeholder="选一个现有分组，或直接输入新名字" Class="bn-group" />
+                    <div class="bn-hint">留空表示不改分组；填了「清空」清掉分组。</div>
+                </div>
+                <div class="bn-field bn-field-status">
+                    <MudSelect T="EntryStatus?" @bind-Value="_status" Label="状态" Variant="Variant.Outlined" Margin="Margin.Dense">
+                        <MudSelectItem T="EntryStatus?" Value="@((EntryStatus?)null)">不修改</MudSelectItem>
+                        <MudSelectItem T="EntryStatus?" Value="@EntryStatus.Enabled">启用</MudSelectItem>
+                        <MudSelectItem T="EntryStatus?" Value="@EntryStatus.Disabled">停用</MudSelectItem>
+                    </MudSelect>
+                </div>
+            </div>
+            <div class="bn-preview">@Preview</div>
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy || !HasChange" OnClick="ApplyAsync">
+            @(_busy ? "处理中…" : "应用")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public IReadOnlyList<long> Ids { get; set; } = Array.Empty<long>();
+    [Parameter] public IReadOnlyList<string> Groups { get; set; } = Array.Empty<string>();
+
+    private List<long> _ids = new();
+    private string? _group;
+    private EntryStatus? _status;
+    private bool _busy;
+    private string? _lastSnapshot;
+
+    protected override void OnParametersSet()
+    {
+        _ids = Ids.ToList();
+        _lastSnapshot ??= null;
+    }
+
+    private bool HasChange => _group is not null || _status is not null;
+
+    private string Preview
+    {
+        get
+        {
+            if (!HasChange) return "选好要改的分组或状态，再点应用。";
+            var parts = new List<string>();
+            if (_group is not null)
+                parts.Add(string.IsNullOrWhiteSpace(_group) ? "清空分组" : $"分组 → {_group.Trim()}");
+            if (_status is { } st) parts.Add(st == EntryStatus.Enabled ? "状态 → 启用" : "状态 → 停用");
+            return string.Join("，", parts);
+        }
+    }
+
+    private Task<IEnumerable<string>> SearchGroups(string value, CancellationToken ct)
+    {
+        var list = Groups.AsEnumerable();
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            var v = value.Trim();
+            list = list.Where(g => g.Contains(v, StringComparison.OrdinalIgnoreCase));
+        }
+        return Task.FromResult(list);
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task ApplyAsync()
+    {
+        _busy = true;
+        try
+        {
+            var changed = await Service.BulkUpdateAsync(_ids, _group, _status, CancellationToken.None);
+            Snackbar.Add($"已更新 {changed} 个节点", Severity.Success);
+            MudDialog.Close(DialogResult.Ok(true));
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("批量改失败：" + ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

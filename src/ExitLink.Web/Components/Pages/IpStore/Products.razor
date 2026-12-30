@@ -1,0 +1,160 @@
+@page "/ops/ip-products"
+@attribute [Authorize]
+@using ExitLink.Application.Data
+@using ExitLink.Domain.Entities
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject ISnackbar Snackbar
+
+<PageTitle>商品与价格 - ExitLink</PageTitle>
+
+<section class="app-page">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">售卖</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">商品与价格</MudText>
+            <div class="app-page-subtitle">官网的商品卡就是这里的数据。停用后官网立即下架，已下的订单不受影响。</div>
+        </div>
+        <div class="app-page-actions">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="NewProduct">新建商品</MudButton>
+        </div>
+    </div>
+
+    @if (_editing is not null)
+    {
+        <MudPaper Elevation="0" Class="ui-card">
+            <div class="ui-card-head">
+                <div class="ui-head-main"><h3 class="ui-card-title">@(_editing.Id == 0 ? "新建商品" : "编辑商品")</h3></div>
+            </div>
+            <div class="form-grid">
+                <MudTextField @bind-Value="_editing.Name" Label="名称" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudTextField @bind-Value="_editing.Code" Label="编码" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudSelect T="string" @bind-Value="_editing.IpType" Label="类型" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    @foreach (var t in IpStockTypes.All) { <MudSelectItem T="string" Value="@t.Key">@t.Label</MudSelectItem> }
+                </MudSelect>
+                <MudTextField @bind-Value="_editing.Region" Label="区域（留空=全部）" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudNumericField @bind-Value="_editing.PriceCents" T="int" Label="单价（分 / 个 / 月）" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudNumericField @bind-Value="_editing.Months" T="int" Label="默认时长（月）" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudNumericField @bind-Value="_editing.MinQty" T="int" Label="起售数量" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudNumericField @bind-Value="_editing.MaxQty" T="int" Label="单次上限" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudNumericField @bind-Value="_editing.BandwidthMbps" T="int" Label="带宽 Mbps" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudNumericField @bind-Value="_editing.Concurrency" T="int" Label="并发" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudTextField @bind-Value="_editing.Description" Label="一句话描述" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <div class="switch-row">
+                    <MudSwitch @bind-Value="_editing.Enabled" Label="上架" Color="Color.Primary" />
+                    <MudSwitch @bind-Value="_editing.InstantDelivery" Label="下单即开通" Color="Color.Primary" />
+                </div>
+            </div>
+            <div class="form-actions">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync">保存</MudButton>
+                <MudButton Variant="Variant.Text" OnClick="@(() => _editing = null)">取消</MudButton>
+            </div>
+        </MudPaper>
+    }
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main"><h3 class="ui-card-title">商品列表</h3><span class="ui-card-sub">@_products.Count 个</span></div>
+        </div>
+        <MudTable Items="_products" Elevation="0" Dense="true" Hover="true" Class="app-table" Breakpoint="Breakpoint.None">
+            <HeaderContent>
+                <MudTh>商品</MudTh><MudTh>类型</MudTh><MudTh>区域</MudTh>
+                <MudTh Style="text-align:right">价格</MudTh><MudTh Style="text-align:right">起售 / 上限</MudTh>
+                <MudTh>交付</MudTh><MudTh>状态</MudTh><MudTh Style="text-align:right">操作</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd>
+                    <div class="cell-2l"><b>@context.Name</b><span class="mono small">@context.Code</span></div>
+                </MudTd>
+                <MudTd><span class="tag-solid">@IpStockTypes.Label(context.IpType)</span></MudTd>
+                <MudTd>@(string.IsNullOrEmpty(context.Region) ? "全部" : context.Region)</MudTd>
+                <MudTd Style="text-align:right"><span class="mono">¥@((context.PriceCents / 100m).ToString("0.##"))</span></MudTd>
+                <MudTd Style="text-align:right"><span class="mono">@context.MinQty / @context.MaxQty</span></MudTd>
+                <MudTd>@(context.InstantDelivery ? "下单即开通" : "收款后开通")</MudTd>
+                <MudTd><span class="tag-solid @(context.Enabled ? "ok" : "bad")">@(context.Enabled ? "在售" : "下架")</span></MudTd>
+                <MudTd Style="text-align:right">
+                    <MudTooltip Text="编辑"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Edit" OnClick="@(() => Edit(context))" /></MudTooltip>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent><div class="empty-cell">还没有商品。点右上角新建一个。</div></NoRecordsContent>
+        </MudTable>
+    </MudPaper>
+</section>
+
+<style>
+    .form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;max-width:980px}
+    .switch-row{display:flex;align-items:center;gap:22px}
+    .form-actions{display:flex;gap:10px;align-items:center;margin-top:14px}
+    .empty-cell{padding:26px;text-align:center;color:#8a94a6;font-size:13px}
+    .mono{font-family:var(--mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums}
+    .small{font-size:12px;color:#66707f}
+    .cell-2l{display:flex;flex-direction:column;line-height:1.35}
+    .tag-solid{display:inline-flex;align-items:center;height:21px;padding:0 8px;border-radius:4px;font-size:11.5px;
+        background:#f1f4f9;color:#3b4657;border:1px solid #e2e8f1}
+    .tag-solid.ok{background:#eaf8f1;border-color:#bfe8d4;color:#0a7d5a}
+    .tag-solid.bad{background:#fdf0ef;border-color:#f5c9c4;color:#b42318}
+    @@media(max-width:980px){.form-grid{grid-template-columns:1fr}}
+</style>
+
+@code {
+    private List<IpProduct> _products = new();
+    private IpProduct? _editing;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _products = await db.IpProducts.AsNoTracking().OrderBy(p => p.Sort).ThenBy(p => p.Id).ToListAsync();
+    }
+
+    private void NewProduct()
+        => _editing = new IpProduct
+        {
+            Code = "ip-" + DateTime.Now.ToString("HHmmss"),
+            Name = "",
+            IpType = IpStockTypes.Native,
+            PriceCents = 3900,
+            Months = 1,
+            MinQty = 1,
+            MaxQty = 50,
+            BandwidthMbps = 20,
+            Concurrency = 50,
+            Enabled = true
+        };
+
+    private void Edit(IpProduct p)
+        => _editing = new IpProduct
+        {
+            Id = p.Id, Code = p.Code, Name = p.Name, IpType = p.IpType, Region = p.Region, Billing = p.Billing,
+            PriceCents = p.PriceCents, MinQty = p.MinQty, MaxQty = p.MaxQty, Months = p.Months,
+            BandwidthMbps = p.BandwidthMbps, Concurrency = p.Concurrency, InstantDelivery = p.InstantDelivery,
+            Enabled = p.Enabled, Sort = p.Sort, Description = p.Description
+        };
+
+    private async Task SaveAsync()
+    {
+        if (_editing is null) return;
+        if (string.IsNullOrWhiteSpace(_editing.Name) || string.IsNullOrWhiteSpace(_editing.Code))
+        { Snackbar.Add("名称和编码都要填", Severity.Warning); return; }
+        await using var db = await DbFactory.CreateDbContextAsync();
+        if (_editing.Id == 0)
+        {
+            _editing.CreatedAt = DateTime.UtcNow;
+            db.IpProducts.Add(_editing);
+        }
+        else
+        {
+            var row = await db.IpProducts.FirstOrDefaultAsync(p => p.Id == _editing.Id);
+            if (row is null) { Snackbar.Add("商品不存在", Severity.Error); return; }
+            row.Code = _editing.Code; row.Name = _editing.Name; row.IpType = _editing.IpType; row.Region = _editing.Region;
+            row.PriceCents = _editing.PriceCents; row.MinQty = _editing.MinQty; row.MaxQty = _editing.MaxQty;
+            row.Months = _editing.Months; row.BandwidthMbps = _editing.BandwidthMbps; row.Concurrency = _editing.Concurrency;
+            row.InstantDelivery = _editing.InstantDelivery; row.Enabled = _editing.Enabled; row.Description = _editing.Description;
+        }
+        await db.SaveChangesAsync();
+        Snackbar.Add("已保存", Severity.Success);
+        _editing = null;
+        await LoadAsync();
+    }
+}

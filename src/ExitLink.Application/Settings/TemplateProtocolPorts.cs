@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ExitLink.Application.Common;
 using ExitLink.Domain.Entities;
 using ExitLink.Domain.Enums;
 using ExitLink.Domain.ValueObjects;
@@ -23,13 +24,7 @@ public static class TemplateProtocolPorts
         var changes = new List<ProtocolPortChange>();
         foreach (var protocol in protocols)
         {
-            var inboundProtocol = protocol.Code switch
-            {
-                ProtocolCode.Vless => "vless",
-                ProtocolCode.Vmess => "vmess",
-                ProtocolCode.Socks => "socks",
-                _ => null
-            };
+            var inboundProtocol = InboundProtocolNames.For(protocol.Code);
             if (inboundProtocol is null || string.IsNullOrWhiteSpace(protocol.InboundTag)) continue;
 
             var tag = protocol.InboundTag.Trim();
@@ -62,8 +57,10 @@ public static class TemplateProtocolPorts
         var occupied = apiPorts.ToHashSet();
         foreach (var protocol in enabled)
         {
+            var inboundName = InboundProtocolNames.For(protocol.Code)
+                ?? throw new InvalidOperationException($"未知入站协议：{protocol.Code}");
             var inbound = inbounds.FirstOrDefault(n => ReadString(n, "tag") == protocol.InboundTag &&
-                string.Equals(ReadString(n, "protocol"), protocol.Code.ToString(), StringComparison.OrdinalIgnoreCase));
+                string.Equals(ReadString(n, "protocol"), inboundName, StringComparison.OrdinalIgnoreCase));
             if (inbound is null) throw new InvalidOperationException($"模板缺少入站：{protocol.InboundTag}");
             if (!TryReadListenPorts(inbound["port"], out var ports))
                 throw new InvalidOperationException($"{protocol.DisplayName} 监听端口无效");

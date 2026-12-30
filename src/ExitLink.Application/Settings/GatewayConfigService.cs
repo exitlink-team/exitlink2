@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
 using ExitLink.Application.Abstractions;
+using ExitLink.Application.Common;
 using ExitLink.Application.Crypto;
 using ExitLink.Application.Data;
 using ExitLink.Application.IpPool;
@@ -18,12 +19,17 @@ public sealed class GatewayConfigService(
     public async Task<GatewayConfigDto> GetAsync(CancellationToken ct)
     {
         var cfg = await db.GatewayConfigs.AsNoTracking().OrderBy(g => g.Id).FirstAsync(ct);
-        var enabled = await db.Protocols.AsNoTracking().Where(p => p.Enabled).Select(p => p.Code).ToListAsync(ct);
+        var protocols = await db.Protocols.AsNoTracking().ToListAsync(ct);
+        var enabled = protocols.Where(p => p.Enabled).Select(p => p.Code).ToList();
+        var https = protocols.FirstOrDefault(p => p.Code == ProtocolCode.Https);
+        var (certFile, keyFile) = HttpsCertificateSettings.Read(https?.SettingsJson);
         return new GatewayConfigDto(
             cfg.RealityPrivateKey, cfg.RealityPublicKey, cfg.RealityShortIds, cfg.RealityDest,
             cfg.RealityServerNames, cfg.RealityFlow, cfg.RealitySpx, cfg.PublicHost,
             cfg.BootstrapTemplate, cfg.UpdatedAt,
-            enabled.Contains(ProtocolCode.Vless), enabled.Contains(ProtocolCode.Vmess), enabled.Contains(ProtocolCode.Socks));
+            enabled.Contains(ProtocolCode.Vless), enabled.Contains(ProtocolCode.Vmess), enabled.Contains(ProtocolCode.Socks),
+            enabled.Contains(ProtocolCode.Http), enabled.Contains(ProtocolCode.Https),
+            certFile, keyFile);
     }
 
     public async Task UpdateAsync(GatewayConfigDto dto, CancellationToken ct)
@@ -53,11 +59,15 @@ public sealed class GatewayConfigService(
             ProtocolCode.Vless => dto.VlessEnabled,
             ProtocolCode.Vmess => dto.VmessEnabled,
             ProtocolCode.Socks => dto.SocksEnabled,
+            ProtocolCode.Http => dto.HttpEnabled,
+            ProtocolCode.Https => dto.HttpsEnabled,
             _ => false
         }).ToList();
         TemplateProtocolPorts.ValidateEnabled(enabled, template);
-        if (dto.SocksEnabled && !protocols.Any(p => p.Code == ProtocolCode.Socks && p.Enabled))
+        if ((dto.SocksEnabled || dto.HttpEnabled || dto.HttpsEnabled) && !protocols.Any(p =>
+                InboundProtocolNames.IsAccountProtocol(p.Code) && p.Enabled))
             await SocksUserNames.LoadActiveAsync(db, ct);
+        ValidateHttpsCertificate(dto);
 
         foreach (var protocol in protocols)
         {
@@ -65,6 +75,16 @@ public sealed class GatewayConfigService(
             if (protocol.Enabled == isEnabled) continue;
             protocol.Enabled = isEnabled;
             protocol.UpdatedAt = DateTime.UtcNow;
+        }
+        var httpsProtocol = protocols.FirstOrDefault(p => p.Code == ProtocolCode.Https);
+        if (httpsProtocol is not null)
+        {
+            var settings = HttpsCertificateSettings.Write(httpsProtocol.SettingsJson, dto.HttpsCertFile, dto.HttpsKeyFile);
+            if (!string.Equals(settings, httpsProtocol.SettingsJson, StringComparison.Ordinal))
+            {
+                httpsProtocol.SettingsJson = settings;
+                httpsProtocol.UpdatedAt = DateTime.UtcNow;
+            }
         }
         TemplateProtocolPorts.Align(protocols, template);
         cfg.RealityPrivateKey = dto.RealityPrivateKey.Trim();
@@ -140,6 +160,15 @@ public sealed class GatewayConfigService(
         return IPAddress.TryParse(host, out _) || Uri.CheckHostName(host) is UriHostNameType.Dns or UriHostNameType.IPv4
             ? host
             : throw new InvalidOperationException("统一对外入口地址格式不正确，请填写有效域名或 IP");
+    }
+
+    /// <summary>证书文件和私钥文件必须成对出现；都留空时由程序生成自签证书。</summary>
+    private static void ValidateHttpsCertificate(GatewayConfigDto dto)
+    {
+        var hasCert = !string.IsNullOrWhiteSpace(dto.HttpsCertFile);
+        var hasKey = !string.IsNullOrWhiteSpace(dto.HttpsKeyFile);
+        if (hasCert != hasKey)
+            throw new InvalidOperationException("HTTPS 证书需要同时填写证书文件和私钥文件；两项都留空则使用自动生成的自签证书。");
     }
 
     private static string NormalizeCsv(string s)

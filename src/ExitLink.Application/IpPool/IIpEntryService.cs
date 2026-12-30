@@ -10,7 +10,8 @@ public record IpEntryFilter(
     int Page = 1,
     int PageSize = 20,
     IReadOnlyCollection<long>? EntryIds = null,
-    string? CountryCode = null);
+    string? CountryCode = null,
+    string? GroupName = null);
 
 public record IpEntryListItem(
     long Id,
@@ -30,7 +31,12 @@ public record IpEntryListItem(
     IReadOnlyList<ProtocolCode> Protocols,
     OutboundMode OutboundMode,
     string OutboundEndpoint = "",
-    string? CountryCode = null);
+    string? CountryCode = null,
+    DateTime? LastProbeAt = null,
+    bool? LastProbeOk = null,
+    int? LastProbeLatencyMs = null,
+    string? LastProbeError = null,
+    string? GroupName = null);
 
 public record IpEntryCreateInput(
     string Address,
@@ -61,9 +67,10 @@ public record IpEntryQuery(
     int Page = 1,
     int PageSize = 20,
     IReadOnlyCollection<long>? EntryIds = null,
-    string? CountryCode = null)
+    string? CountryCode = null,
+    string? GroupName = null)
 {
-    public IpEntryFilter ToFilter() => new(Search, Status, CreatedFrom, CreatedTo, Page, PageSize, EntryIds, CountryCode);
+    public IpEntryFilter ToFilter() => new(Search, Status, CreatedFrom, CreatedTo, Page, PageSize, EntryIds, CountryCode, GroupName);
 }
 
 public record IpEntryInput(
@@ -93,7 +100,15 @@ public record IpEntryLinkShareInfo(
     string OutboundEndpoint,
     string Alias,
     IReadOnlyDictionary<string, string> Links,
-    string Uuid);
+    string Uuid)
+{
+    /// <summary>
+    /// 与 Links 同键的小火煎（Shadowrocket）导入链接，只包含 HTTP / HTTPS 两个协议。
+    /// Links 里是明文链接（浏览器、curl、系统代理用），这里是 base64 写法（小火煎扫码 / 导入用）。
+    /// </summary>
+    public IReadOnlyDictionary<string, string> RocketLinks { get; init; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+}
 
 public interface IIpEntryService
 {
@@ -104,6 +119,15 @@ public interface IIpEntryService
     Task DeleteAsync(long id, CancellationToken ct);
     Task<int> DeleteManyAsync(IReadOnlyCollection<long> ids, CancellationToken ct);
     Task ChangeStatusAsync(long id, EntryStatus status, CancellationToken ct);
+
+    /// <summary>
+    /// 批量改：一次把选中节点的分组、状态改掉。两个参数都传 null 时什么都不做。
+    /// 分组传空字符串表示「清空分组」。
+    /// </summary>
+    Task<int> BulkUpdateAsync(IReadOnlyCollection<long> ids, string? groupName, EntryStatus? status, CancellationToken ct);
+
+    /// <summary>现有分组名（去重），用于批量改和筛选时的下拉选项。</summary>
+    Task<IReadOnlyList<string>> ListGroupsAsync(CancellationToken ct);
     Task<IReadOnlyList<string>> BuildLinksAsync(long id, CancellationToken ct);
     Task<IReadOnlyDictionary<string, string>> BuildLabeledLinksAsync(long id, CancellationToken ct);
     Task<IpEntryLinkShareInfo> BuildLinkShareInfoAsync(long id, CancellationToken ct);

@@ -1,0 +1,62 @@
+@using ExitLink.Web.Services
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.Article" Size="Size.Small" />
+            <MudText Typo="Typo.h6">@Report.Subject</MudText>
+            <MudChip T="string" Size="Size.Small">共 @Report.Rows 条</MudChip>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudTabs Elevation="0" Rounded="true" PanelClass="pt-3" Class="report-tabs">
+            <MudTabPanel Text="报告（Markdown）">
+                <pre class="report-md">@Report.Markdown</pre>
+            </MudTabPanel>
+            <MudTabPanel Text="发给客户的话">
+                <MudPaper Elevation="0" Class="report-client">@Report.ClientText</MudPaper>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">
+                    这段话里没有「IP 不行」之类结论，也只讲能观测到的事实；发之前按客户情况补一句称呼就行。
+                </MudText>
+            </MudTabPanel>
+        </MudTabs>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="CopyMarkdownAsync" StartIcon="@Icons.Material.Filled.ContentCopy">复制报告</MudButton>
+        <MudButton OnClick="CopyClientAsync" StartIcon="@Icons.Material.Filled.Chat">复制话术</MudButton>
+        <MudButton OnClick="DownloadAsync" StartIcon="@Icons.Material.Filled.Download">下载 .md</MudButton>
+        <MudButton Variant="Variant.Filled" OnClick="() => MudDialog.Close()">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public TroubleshootReport Report { get; set; } = default!;
+
+    private async Task CopyMarkdownAsync()
+    {
+        if (!await JS.InvokeAsync<bool>("exitlinkCopy", Report.Markdown)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
+        Snackbar.Add("报告已复制（Markdown）", Severity.Success);
+    }
+
+    private async Task CopyClientAsync()
+    {
+        if (!await JS.InvokeAsync<bool>("exitlinkCopy", Report.ClientText)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
+        Snackbar.Add("发给客户的话已复制", Severity.Success);
+    }
+
+    private async Task DownloadAsync()
+    {
+        var name = Report.Subject.Replace(' ', '-') + ".md";
+        try
+        {
+            await JS.InvokeVoidAsync("exitlinkDownload.text", name, Report.Markdown);
+        }
+        catch
+        {
+            Snackbar.Add("浏览器拦住了下载，用「复制报告」也行", Severity.Warning);
+        }
+    }
+}

@@ -11,7 +11,7 @@ internal static class SocksUserNames
 {
     public static async Task EnsureAvailableAsync(AppDbContext db, long id, string user, CancellationToken ct)
     {
-        if (!await db.Protocols.AnyAsync(p => p.Code == ProtocolCode.Socks && p.Enabled, ct)) return;
+        if (!await db.Protocols.AnyAsync(p => (p.Code == ProtocolCode.Socks || p.Code == ProtocolCode.Http || p.Code == ProtocolCode.Https) && p.Enabled, ct)) return;
         var directUuid = Guid.TryParseExact(user, "D", out var guid) && guid.ToString("D") == user
             ? guid.ToString("N") : null;
         if (await db.IpEntries.AnyAsync(e => e.Id != id && e.Status == EntryStatus.Enabled &&

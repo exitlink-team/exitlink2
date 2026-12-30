@@ -1,0 +1,27 @@
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.Autorenew" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">申请续费</div>
+                <div class="dlg-sub">留一句想续多久 / 续多少，服务商在面板里能直接看到</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudTextField @bind-Value="_note" T="string" Label="续费需求（可空）" Variant="Variant.Outlined"
+                      Lines="3" MaxLength="500" Placeholder="例：再续 30 天，流量 100G" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="() => Dialog.Cancel()">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Submit">提交申请</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    private string? _note;
+    private void Submit() => Dialog.Close(DialogResult.Ok(_note));
+}

@@ -1,0 +1,1431 @@
+@page "/ops"
+@attribute [Authorize]
+@using QRCoder
+@using ExitLink.Application.Data
+@using ExitLink.Application.Ops
+@using ExitLink.Application.Users
+@using ExitLink.Domain.Entities
+@using ExitLink.Domain.Enums
+@using Microsoft.EntityFrameworkCore
+@inject IOpsService Ops
+@inject ExitLink.Web.Services.IWebhookNotifier Notifier
+@inject ExitLink.Application.Ops.IPanelNotificationService Notices
+@inject ExitLink.Web.Services.ProxyCertificateService ProxyCert
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject IConfiguration Config
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject IDialogService Dialog
+@inject ExitLink.Application.Ops.IRollbackService Rollback
+@inject ExitLink.Web.Services.RateLimitShaper Shaper
+@inject ExitLink.Web.Services.HealthCheckService Health
+
+<PageTitle>运维中心 - ExitLink</PageTitle>
+
+<MudText Typo="Typo.h5" Class="mb-3">运维中心</MudText>
+
+<MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-4">
+    <MudTabPanel Text="巡检与告警" Icon="@Icons.Material.Filled.MonitorHeart">
+        <MudPaper Class="hc-card" Elevation="0">
+            <div class="hc-head">
+                <div class="hc-head-main">
+                    <div class="hc-title">
+                        一键体检
+                        @if (_health is not null)
+                        {
+                            <span class="pill @(_health.Overall == HealthLevel.Bad ? "pill-bad" : _health.Overall == HealthLevel.Warn ? "pill-warn" : "pill-ok")">
+                                @_health.Headline
+                            </span>
+                        }
+                    </div>
+                    <div class="hc-sub">
+                        换机器、客户报障、发版验收前先点一下：数据库、Xray、出网、DNS、磁盘、句柄、限速、节点、告警一次过一遍。
+                        @if (_health is not null) { <span> · 上次体检 @_health.RunAt.LocalDateTime.ToString("MM-dd HH:mm:ss")</span> }
+                    </div>
+                </div>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.MonitorHeart" Disabled="_healthBusy" OnClick="RunHealthAsync">
+                    @(_healthBusy ? "体检中…" : "开始体检")
+                </MudButton>
+            </div>
+
+            @if (_health is not null)
+            {
+                <div class="hc-grid">
+                    @foreach (var item in _health.Items)
+                    {
+                        <div class="hc-item hc-@item.Level.ToString().ToLowerInvariant()">
+                            <div class="hc-item-head">
+                                <i class="hc-dot"></i>
+                                <span class="hc-item-title">@item.Title</span>
+                            </div>
+                            <div class="hc-item-summary">@item.Summary</div>
+                            @if (!string.IsNullOrWhiteSpace(item.Detail))
+                            {
+                                <div class="hc-item-detail" title="@item.Detail">@item.Detail</div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </MudPaper>
+
+        <MudText Typo="Typo.body2" Class="mud-text-secondary mb-3">
+            这一页的设置分 6 组，点标题展开/收起。改完统一点最下面的「保存运维设置」。
+        </MudText>
+
+        <MudExpansionPanels MultiExpansion="true" Elevation="0" Class="ops-setting-groups">
+            <MudExpansionPanel Text="告警通道" Icon="@Icons.Material.Filled.NotificationsActive" Expanded="true" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    节点挂了、快到期、快超额都从这里推出去。webhook 和 Telegram 至少填一个，也可以都填。
+                </MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_webhook" @bind-Value:after="SaveGatewayQuietAsync" Label="告警 webhook 地址" Variant="Variant.Outlined"
+                                      HelperText="POST JSON；企业微信 / 飞书机器人、自建网关都可以。留空=不推送" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_tgToken" @bind-Value:after="SaveGatewayQuietAsync" Label="Telegram Bot Token" Variant="Variant.Outlined"
+                                      HelperText="找 BotFather 建机器人拿 token；和 Chat ID 都填了才推" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_tgChatId" @bind-Value:after="SaveGatewayQuietAsync" Label="Telegram Chat ID" Variant="Variant.Outlined"
+                                      HelperText="个人 id 是正数，群是负数（-100…）；先把机器人拉进群再发一条" />
+                    </MudItem>
+                    <MudItem xs="12">
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="SendTestAlertAsync"
+                                   StartIcon="@Icons.Material.Filled.Send">发一条测试通知</MudButton>
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+
+            <MudExpansionPanel Text="巡检与自动处置" Icon="@Icons.Material.Filled.MonitorHeart" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    巡检器每 @Interval 秒直连一次节点的上游 SOCKS5 落地，「端口通 + 账号密码对」才算健康；
+                    连续失败 @Threshold 次，开了「自动摘除」的节点自动下线，没开的只发告警、状态不动。
+                </MudText>
+                <div class="ops-patrol-switch">
+                    <MudSwitch T="bool" Value="_patrolEnabled" ValueChanged="OnPatrolChanged" Color="Color.Primary" Label="开启上游健康巡检" />
+                    <span class="mud-text-caption mud-text-secondary">
+                        默认开启：每 @Interval 秒直连一次节点的上游 SOCKS5 做连通性检查。关掉后不再探测、也不会自动摘除，
+                        到期 / 超额停用、站内通知照旧；适合临时维护或上游本来就不稳定时先压一压误报。
+                    </span>
+                </div>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="4">
+                        <MudNumericField @bind-Value="_alertDays" @bind-Value:after="SaveGatewayQuietAsync" T="int" Label="到期前多少天提醒" Variant="Variant.Outlined"
+                                         Min="0" Max="60" HelperText="0=不提醒；只发提醒，不改节点状态" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudNumericField @bind-Value="_alertQuotaPct" @bind-Value:after="SaveGatewayQuietAsync" T="int" Label="用量到多少百分比提醒" Variant="Variant.Outlined"
+                                         Min="0" Max="100" HelperText="0=不提醒；到 95% 以上会升级成警告级别" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudNumericField @bind-Value="_graceDays" @bind-Value:after="SaveGatewayQuietAsync" T="int" Label="到期后宽限几天自动删除" Variant="Variant.Outlined"
+                                         Min="0" Max="365" HelperText="0=只停用永不删除；填 3 就是到期停用 3 天后连节点一起删" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudSwitch T="bool" Value="_digestEnabled" ValueChanged="OnDigestChanged" Color="Color.Primary"
+                                   Label="每天推一条摘要" />
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                            到期、快超额、上游异常各几条，早上一眼看清楚；走同一条 webhook / Telegram。
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudNumericField @bind-Value="_digestHour" @bind-Value:after="SaveGatewayQuietAsync" T="int" Label="摘要几点发（北京时间）"
+                                         Variant="Variant.Outlined" Min="0" Max="23" Disabled="@(!_digestEnabled)"
+                                         HelperText="服务器按小时检查，到点后一小时内发一次" />
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+
+            <MudExpansionPanel Text="HTTPS 入站证书" Icon="@Icons.Material.Filled.Lock" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    HTTPS 入站要正式证书才不被客户端报警。用 Cloudflare DNS-01 签，不需要开放 80 端口。
+                </MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="6">
+                        <MudTextField @bind-Value="_certDomain" @bind-Value:after="SaveGatewayQuietAsync" Label="HTTPS 入站证书域名" Variant="Variant.Outlined"
+                                      HelperText="A 记录指向本机、Cloudflare 里改成「仅 DNS」，再配下面的 Token" />
+                    </MudItem>
+                    <MudItem xs="12" md="6">
+                        <MudTextField @bind-Value="_cfToken" @bind-Value:after="SaveGatewayQuietAsync" Label="Cloudflare API Token" Variant="Variant.Outlined"
+                                      HelperText="权限只要 Zone → DNS → Edit；填了就每 6 小时自动续期" />
+                    </MudItem>
+                    <MudItem xs="12">
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="RenewCertificateAsync"
+                                   StartIcon="@Icons.Material.Filled.VerifiedUser">立即签发 / 续期证书</MudButton>
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+
+            <MudExpansionPanel Text="面板安全与对外地址" Icon="@Icons.Material.Filled.Shield" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    决定「谁能打开面板」和「链接里写哪个地址」。白名单填错会把自己锁在门外，改完先在别的窗口验证一次。
+                </MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="6">
+                        <MudSwitch T="bool" Value="_lanOnly" ValueChanged="OnLanOnlyChanged" Color="Color.Warning" Label="面板只对内网开放" />
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                            开启后只有回环 / 10.x / 172.16-31.x / 192.168.x 来源（或白名单 IP）能打开管理页；订阅 /sub 与自测 /check 照旧公开。远程管理请走 VPN 或 SSH 隧道（ssh -L 5080:127.0.0.1:5080）。
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="12" md="6">
+                        <MudTextField @bind-Value="_publicHost" @bind-Value:after="SaveGatewayQuietAsync" Label="对外访问地址（生成链接/订阅用）" Variant="Variant.Outlined"
+                                      HelperText="留空自动取本机公网 IP；域名也可以填" />
+                    </MudItem>
+                    <MudItem xs="12">
+                        <MudTextField @bind-Value="_allowList" @bind-Value:after="SaveGatewayQuietAsync" Label="面板 IP 白名单" Variant="Variant.Outlined" Lines="3"
+                                      HelperText="逗号分隔，支持 1.2.3.4 和 10.0.0.0/8。留空=不限制" />
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+
+            <MudExpansionPanel Text="代理日志" Icon="@Icons.Material.Filled.ReceiptLong" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    采集 Xray 接入/错误日志，并对每个启用节点做 TCP / TLS 握手探测，用于排查「问题出在哪一段」。
+                </MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="3">
+                        <MudSwitch T="bool" Value="_proxyLogEnabled" ValueChanged="OnProxyLogEnabledChanged"
+                                   Color="Color.Primary" Label="开启采集" />
+                    </MudItem>
+                    <MudItem xs="12" md="3">
+                        <MudNumericField @bind-Value="_proxyLogDays" @bind-Value:after="SaveProxyLogQuietAsync" T="int" Label="日志保留天数" Variant="Variant.Outlined"
+                                         Min="1" Max="30" HelperText="默认 7 天，过期自动删除" />
+                    </MudItem>
+                    <MudItem xs="12" md="3">
+                        <MudSelect @bind-Value="_proxyLogLevel" @bind-Value:after="SaveProxyLogQuietAsync" T="string" Label="Xray 日志级别" Variant="Variant.Outlined"
+                                   HelperText="改开关或级别会自动重启一次 Xray">
+                            <MudSelectItem T="string" Value="@("info")">info（推荐）</MudSelectItem>
+                            <MudSelectItem T="string" Value="@("debug")">debug（排查期临时开）</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" md="3">
+                        <MudNumericField @bind-Value="_proxyProbeMinutes" @bind-Value:after="SaveProxyLogQuietAsync" T="int" Label="主动探测间隔（分钟）" Variant="Variant.Outlined"
+                                         Min="0" Max="240" HelperText="0=不探测；每轮做 TCP / TLS 握手计时" />
+                    </MudItem>
+                    <MudItem xs="12">
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="/ops/proxy-logs"
+                                   StartIcon="@Icons.Material.Filled.OpenInNew">打开代理日志</MudButton>
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+
+            <MudExpansionPanel Text="入站协议与节点限速" Icon="@Icons.Material.Filled.Speed" Class="ops-setting-group">
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="6">
+                        <MudSwitch T="bool" Value="_singlePort" ValueChanged="OnSinglePortChanged" Color="Color.Warning" Label="单端口多协议（实验）" />
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                            开启后 VLESS 走 TLS 443，非 VLESS 流量 fallback 到本机 HTTP 代理端口。会改动 Xray 启动配置，改完重启面板生效，建议先在测试机验证。
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="12">
+                        <div class="tc-card">
+                            <div class="tc-head">
+                                <div class="tc-head-main">
+                                    <div class="tc-title">
+                                        限速下发到网卡
+                                        @if (_shaper is null) { <span class="pill">读取中</span> }
+                                        else if (_shaper.Applied) { <span class="pill pill-ok">已生效</span> }
+                                        else if (!_shaper.Supported) { <span class="pill pill-warn">未生效</span> }
+                                        else { <span class="pill pill-bad">未下发</span> }
+                                    </div>
+                                    <div class="tc-sub">
+                                        @if (_shaper is null) { <span>正在读取限速状态…</span> }
+                                        else if (!string.IsNullOrWhiteSpace(_shaper.Reason)) { <span>@_shaper.Reason</span> }
+                                        else { <span>节点 / 客户限速已按 mark 落到 @_shaper.Interface 上；规则变了会自动重建。</span> }
+                                    </div>
+                                </div>
+                                <MudSwitch T="bool" Value="_tcAuto" ValueChanged="ToggleTcAutoAsync" Color="Color.Primary"
+                                           Label="自动下发" Class="tc-switch" />
+                            </div>
+
+                            @if (_shaper is not null)
+                            {
+                                <div class="tc-stats">
+                                    <div><span>网卡</span><b>@(_shaper.Interface ?? "—")</b></div>
+                                    <div><span>整形桶</span><b>@_shaper.Rules.Count</b>
+                                        <em>节点 @_shaper.Nodes · 客户 @_shaper.Customers</em></div>
+                                    <div><span>上次下发</span><b>@(_shaper.AppliedAt is { } at ? at.Add(PanelOffset).ToString("MM-dd HH:mm:ss") : "还没下发过")</b></div>
+                                    <div><span>运行环境</span><b>@(_shaper.Supported ? "可下发（root + tc）" : "不可下发")</b></div>
+                                </div>
+
+                                @if (_shaper.Rules.Count > 0)
+                                {
+                                    <div class="table-wrap">
+                                        <table class="ui-table tc-table">
+                                            <thead>
+                                                <tr><th style="width:96px">层</th><th>对象</th><th style="width:110px">速率</th><th style="width:130px">mark</th></tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var r in _shaper.Rules)
+                                                {
+                                                    <tr>
+                                                        <td>
+                                                            @if (r.Kind == "customer") { <span class="tc-tag tc-tag-cust">客户合计</span> }
+                                                            else { <span class="tc-tag tc-tag-node">单节点</span> }
+                                                        </td>
+                                                        <td>@r.Label
+                                                            @if (r.Nodes > 1) { <span class="ui-dim">· @r.Nodes 个节点共用</span> }
+                                                        </td>
+                                                        <td class="ui-mono">@r.RateMbps Mbps</td>
+                                                        <td class="ui-mono ui-dim">@($"0x{r.Mark:x8}")</td>
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="tc-empty">还没有节点或客户填了限速。填了以后这里会自动出现对应的桶，不用再手动跑脚本。</div>
+                                }
+                            }
+
+                            <div class="offpeak-row">
+                                <MudSwitch T="bool" Value="_offPeak" ValueChanged="SaveOffPeakAsync" Color="Color.Primary" Size="Size.Small"
+                                           Label="时段限速（闲时放开）" />
+                                <MudNumericField @bind-Value="_offPeakStart" T="int" Label="从（点）" Min="0" Max="23"
+                                                 Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true"
+                                                 Class="fld-110" Disabled="@(!_offPeak)" OnBlur="SaveOffPeakAsync" />
+                                <MudNumericField @bind-Value="_offPeakEnd" T="int" Label="到（点，不含）" Min="0" Max="24"
+                                                 Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true"
+                                                 Class="fld-130" Disabled="@(!_offPeak)" OnBlur="SaveOffPeakAsync" />
+                                <MudNumericField @bind-Value="_offPeakPercent" T="int" Label="倍数 %" Min="100" Max="1000" Step="50"
+                                                 Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true"
+                                                 Class="fld-130" Disabled="@(!_offPeak)" OnBlur="SaveOffPeakAsync" />
+                                <span class="offpeak-hint">@OffPeakHint</span>
+                            </div>
+
+                            <div class="tc-actions">
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="@(_tcBusy || _shaper is { Supported: false })"
+                                           OnClick="ApplyTcAsync" StartIcon="@Icons.Material.Filled.PlayArrow">立即下发</MudButton>
+                                <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="@(_tcBusy || _shaper is { Supported: false })"
+                                           OnClick="ClearTcAsync" StartIcon="@Icons.Material.Filled.LayersClear">清空限速</MudButton>
+                                <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_tcBusy"
+                                           OnClick="CopyTcScriptAsync" StartIcon="@Icons.Material.Filled.ContentCopy">复制等效脚本</MudButton>
+                                <MudButton Variant="Variant.Text" Size="Size.Small" Href="/ops/tc-node.sh"
+                                           StartIcon="@Icons.Material.Filled.Download">下载脚本（手动兜底）</MudButton>
+                            </div>
+                            <div class="tc-note">
+                                <div>只整形「服务器发出」方向，也就是客户下载速度。面板只负责按 mark 算规则，真正删改网卡的是这里的 tc 命令。</div>
+                                <div>
+                                    显示「未生效」时：<b>容器部署</b>重跑一次最新部署命令即可（脚本已自带 NET_ADMIN 和 iproute2，会重建容器）；
+                                    <b>原生安装</b>确认面板是以 root 跑的；不想动容器就「下载脚本」拿到宿主机 root 执行一次。
+                                </div>
+                            </div>
+                        </div>
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+            <MudExpansionPanel Text="AI 助手（每个页面右下角浮窗）" Icon="@Icons.Material.Filled.AutoAwesome" Class="ops-setting-group">
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-3">
+                    填一个 OpenAI 兼容接口就能在「代理日志」页右下角让 AI 分析某条线路某段时间的包。留空则浮窗只提供「复制诊断包」，不联网。
+                </MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_aiBaseUrl" @bind-Value:after="SaveGatewayQuietAsync" Label="接口地址（Base URL）" Variant="Variant.Outlined"
+                                      HelperText="例：https://api.deepseek.com/v1 ；会自动拼 /chat/completions" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_aiModel" @bind-Value:after="SaveGatewayQuietAsync" Label="模型名" Variant="Variant.Outlined"
+                                      HelperText="例：deepseek-chat / qwen-plus / gpt-4o-mini" />
+                    </MudItem>
+                    <MudItem xs="12" md="4">
+                        <MudTextField @bind-Value="_aiApiKey" @bind-Value:after="SaveGatewayQuietAsync" Label="API Key" Variant="Variant.Outlined"
+                                      InputType="InputType.Password" HelperText="只存在本机数据库，请求由面板服务端发出" />
+                    </MudItem>
+                </MudGrid>
+            </MudExpansionPanel>
+        </MudExpansionPanels>
+
+        <MudPaper Elevation="0" Class="ops-save-bar">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveGatewayAsync"
+                       StartIcon="@Icons.Material.Filled.Save">保存运维设置</MudButton>
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                上面 6 组一起保存；日志级别改动要重启 Xray 才生效。
+            </MudText>
+        </MudPaper>
+    </MudTabPanel>
+
+    <MudTabPanel Text="节点运维" Icon="@Icons.Material.Filled.Tune">
+        <MudPaper Elevation="0" Class="app-toolbar ops-toolbar">
+            <MudGrid Spacing="2">
+                <MudItem xs="12" md="4">
+                    <MudTextField @bind-Value="_search" @bind-Value:after="StateHasChanged" Immediate="true"
+                                  Placeholder="搜索备注 / 地址 / ID" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true" />
+                </MudItem>
+                <MudItem xs="6" md="2">
+                    <MudSelect T="EntryStatus?" @bind-Value="_statusFilter" Label="状态"
+                               Variant="Variant.Outlined" Margin="Margin.Dense">
+                        <MudSelectItem Value="@((EntryStatus?)null)">全部</MudSelectItem>
+                        <MudSelectItem Value="@((EntryStatus?)EntryStatus.Enabled)">启用</MudSelectItem>
+                        <MudSelectItem Value="@((EntryStatus?)EntryStatus.Disabled)">停用</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="6" md="2">
+                    <MudSelect T="string?" @bind-Value="_groupFilter" Label="分组" Variant="Variant.Outlined" Margin="Margin.Dense">
+                        <MudSelectItem Value="@((string?)null)">全部分组</MudSelectItem>
+                        @foreach (var g in _groups)
+                        {
+                            <MudSelectItem Value="@((string?)g)">@g</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="4" Class="d-flex align-center flex-wrap gap-2">
+                    <MudChip T="string" Size="Size.Small" Color="@(_selected.Count > 0 ? Color.Primary : Color.Default)">
+                        已选 @_selected.Count / @Filtered.Count
+                    </MudChip>
+                    <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="SelectFilteredAsync">选中当前筛选</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(status: EntryStatus.Enabled))">批量启用</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(status: EntryStatus.Disabled))">批量停用</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(setAutoRemove: true, autoRemove: true))">开自动摘除</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(setAutoRemove: true, autoRemove: false))">关自动摘除</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Warning" OnClick="ResetUsageAsync">清零用量</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Warning" OnClick="ResetPasswordsAsync">重置入口密码</MudButton>
+                </MudItem>
+
+                <MudItem xs="12"><MudDivider Class="my-1" /></MudItem>
+
+                <MudItem xs="6" md="2">
+                    <MudDatePicker @bind-Date="_expiry" Label="到期日期" Variant="Variant.Outlined" Margin="Margin.Dense" DateFormat="yyyy-MM-dd" />
+                </MudItem>
+                <MudItem xs="6" md="2">
+                    <MudTimePicker @bind-Time="_expiryTime" Label="到期时刻" Variant="Variant.Outlined" Margin="Margin.Dense" TimeFormat="HH:mm" />
+                </MudItem>
+                <MudItem xs="6" md="2" Class="d-flex align-center">
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(setExpiry: true))">套用到期</MudButton>
+                </MudItem>
+                <MudItem xs="6" md="3">
+                    <MudNumericField @bind-Value="_quotaGb" T="double?" Label="配额(GB，留空=不限)" Variant="Variant.Outlined" Margin="Margin.Dense" Min="0" />
+                </MudItem>
+                <MudItem xs="6" md="3" Class="d-flex align-center flex-wrap gap-2">
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => BatchAsync(setQuota: true))">套用配额</MudButton>
+                </MudItem>
+
+                <MudItem xs="12" Class="d-flex align-center flex-wrap gap-2">
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="/ops/export.csv" StartIcon="@Icons.Material.Filled.FileDownload">导出 CSV</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="DownloadTemplateAsync" StartIcon="@Icons.Material.Filled.Description">下载导入模板</MudButton>
+                    <form method="post" action="/ops/import.csv" enctype="multipart/form-data" class="d-flex gap-2 align-center">
+                        <input type="file" name="file" accept=".csv,text/csv" class="ops-file-input" />
+                        <button type="submit" class="mud-button-root mud-button mud-button-outlined mud-button-outlined-size-small mud-typography-body2">导入 CSV</button>
+                    </form>
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+
+        <MudTable Items="@Filtered" MultiSelection="true" @bind-SelectedItems="_selected" Dense="true" Hover="true"
+                  Breakpoint="Breakpoint.None" Loading="_loading" Class="ops-entry-table">
+            <HeaderContent>
+                <MudTh>ID</MudTh>
+                <MudTh>节点</MudTh>
+                <MudTh>分组</MudTh>
+                <MudTh>状态</MudTh>
+                <MudTh>用量</MudTh>
+                <MudTh>到期（北京时间）</MudTh>
+                <MudTh>巡检</MudTh>
+                <MudTh>自动摘除</MudTh>
+                <MudTh Class="text-right">操作</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="ID">@context.Id</MudTd>
+                <MudTd DataLabel="节点">
+                    <div class="ops-entry-name">@context.Alias</div>
+                    <div class="ops-entry-sub">@context.Address:@context.Port · @context.SocksUser</div>
+                </MudTd>
+                <MudTd DataLabel="分组">
+                    @if (string.IsNullOrWhiteSpace(context.GroupName))
+                    {
+                        <span class="mud-text-secondary">—</span>
+                    }
+                    else
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" OnClick="@(e => FilterGroup(context.GroupName))">
+                            @context.GroupName
+                        </MudChip>
+                    }
+                </MudTd>
+                <MudTd DataLabel="状态">
+                    <MudChip T="string" Size="Size.Small" Color="@StatusColor(context)" OnClick="@(e => ToggleStatusAsync(context))">
+                        @StatusText(context)
+                    </MudChip>
+                    @if (!string.IsNullOrWhiteSpace(context.AutoDisabledReason))
+                    {
+                        <div class="ops-entry-sub ops-entry-warn">@Trim(context.AutoDisabledReason)</div>
+                    }
+                </MudTd>
+                <MudTd DataLabel="用量">
+                    @if (context.QuotaBytes is { } quota && quota > 0)
+                    {
+                        <MudProgressLinear Value="UsagePercent(context)" Color="@UsageColor(context)" Rounded="true" Size="Size.Small" Class="ops-usage-bar" />
+                        <div class="ops-entry-sub">@Gb(context.UsedBytes) / @Gb(quota)</div>
+                    }
+                    else
+                    {
+                        <div>@Gb(context.UsedBytes)</div>
+                        <div class="ops-entry-sub">不限</div>
+                    }
+                </MudTd>
+                <MudTd DataLabel="到期">
+                    @if (context.ExpiresAt is { } exp)
+                    {
+                        <div class="@ExpiryClass(exp)">@PanelTime(exp)</div>
+                        <div class="ops-entry-sub">@ExpiryHint(exp)</div>
+                    }
+                    else
+                    {
+                        <span class="mud-text-secondary">长期</span>
+                    }
+                </MudTd>
+                <MudTd DataLabel="巡检">
+                    @if (context.HealthFailures > 0)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">@context.HealthFailures 次</MudChip>
+                    }
+                    else
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Success">正常</MudChip>
+                    }
+                    <div class="ops-entry-sub">@(context.LastHealthAt is { } t ? PanelTime(t) : "未巡检")</div>
+                    @if (!string.IsNullOrWhiteSpace(context.HealthError))
+                    {
+                        <div class="ops-entry-sub ops-entry-warn">@Trim(context.HealthError)</div>
+                    }
+                </MudTd>
+                <MudTd DataLabel="自动摘除">
+                    <MudSwitch Value="context.AutoRemoveOnFailure" ValueChanged="@((bool v) => ToggleAutoRemoveAsync(context, v))"
+                               Color="Color.Success" Size="Size.Small" />
+                </MudTd>
+                <MudTd DataLabel="操作" Class="text-right ops-row-actions">
+                    <MudTooltip Text="编辑（备注 / 到期 / 配额 / 上游）">
+                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" OnClick="@(() => EditAsync(context))" />
+                    </MudTooltip>
+                    <MudTooltip Text="7 天用量趋势">
+                        <MudIconButton Icon="@Icons.Material.Filled.ShowChart" Size="Size.Small" OnClick="@(() => ShowTrendAsync(context))" />
+                    </MudTooltip>
+                    <MudTooltip Text="客户端链接 / 二维码">
+                        <MudIconButton Icon="@Icons.Material.Filled.Link" Size="Size.Small" OnClick="@(() => ShowLinksAsync(context))" />
+                    </MudTooltip>
+                    <MudTooltip Text="清零该节点用量">
+                        <MudIconButton Icon="@Icons.Material.Filled.RestartAlt" Size="Size.Small" OnClick="@(() => ResetOneAsync(context))" />
+                    </MudTooltip>
+                    <MudTooltip Text="删除节点">
+                        <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteAsync(context))" />
+                    </MudTooltip>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary py-4">没有匹配的节点，换个关键词或筛选条件试试。</MudText>
+            </NoRecordsContent>
+        </MudTable>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">
+            点状态标签可快速启停；CSV 列：id,address,port,remark,status,expires_at,quota_gb,used_gb,auto_remove,health_failures,last_error（导入只认前 9 列，expires_at 支持 yyyy-MM-dd 或 yyyy-MM-dd HH:mm，按北京时间解析）
+        </MudText>
+    </MudTabPanel>
+
+    <MudTabPanel Text="协议端口" Icon="@Icons.Material.Filled.SettingsEthernet">
+        <MudText Typo="Typo.body2" Class="mb-3">
+            这里是「全局协议端口」：改一次影响全部节点，保存后 Xray 会重启、旧链接全部失效（订阅会自动跟上新端口，客户不用重拿订阅地址）。
+            面板自己的 5080 不在这里，别填同一个号。
+        </MudText>
+        <MudSimpleTable Dense="true" Bordered="true">
+            <thead>
+                <tr><th>协议</th><th>当前端口</th><th>新端口</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var p in _protocols)
+                {
+                    <tr>
+                        <td>@p.DisplayName @(p.Enabled ? "" : "（未启用）")</td>
+                        <td>@p.Port</td>
+                        <td><input type="number" min="1" max="65535" value="@PortValue(p.Id)"
+                                   @onchange="e => SetPortDraft(p.Id, e)" style="width:120px;padding:4px;border:1px solid #cbd5e1;border-radius:6px" /></td>
+                        <td><MudButton Size="Size.Small" Variant="Variant.Text" Disabled="@(!p.Enabled)" OnClick="() => SavePortAsync(p.Id)">保存并重启</MudButton></td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+            保存后 Xray 会做一次配置校验再重启；校验不过会保持原配置，端口不会被改坏。
+        </MudText>
+    </MudTabPanel>
+
+    <MudTabPanel Text="订阅链接" Icon="@Icons.Material.Filled.RssFeed">
+        <MudGrid Class="mb-2">
+            <MudItem xs="12" md="4">
+                <MudTextField @bind-Value="_subName" Label="订阅名称（客户名）" Variant="Variant.Outlined" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudSelect T="long?" @bind-Value="_subEntryId" Label="包含节点" Variant="Variant.Outlined">
+                    <MudSelectItem Value="@((long?)null)">全部启用节点</MudSelectItem>
+                    @foreach (var e in _entries)
+                    {
+                        <MudSelectItem Value="@((long?)e.Id)">@($"{e.Id} - {e.Alias}")</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="4" Class="d-flex align-center">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateSubAsync">生成订阅</MudButton>
+            </MudItem>
+        </MudGrid>
+
+        <MudTable Items="@_subs" Dense="true" Hover="true" Breakpoint="Breakpoint.None" Class="ops-entry-table">
+            <HeaderContent>
+                <MudTh>名称</MudTh>
+                <MudTh>范围</MudTh>
+                <MudTh>订阅地址</MudTh>
+                <MudTh>拉取次数</MudTh>
+                <MudTh>操作</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd>@context.Name</MudTd>
+                <MudTd>@(context.IpEntryId is null ? "全部启用节点" : $"节点 {context.IpEntryId}")</MudTd>
+                <MudTd Class="mud-text-secondary">@SubUrl(context.Token)</MudTd>
+                <MudTd>@context.Hits</MudTd>
+                <MudTd>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => CopyAsync(SubUrl(context.Token))">复制地址</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => ShowQrAsync(SubUrl(context.Token), $"订阅二维码 · {context.Name}"))">二维码</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => CopyAsync(SelfUrl(context.Token))">自助页</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => ResetSubAsync(context.Id)">重置</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="() => DeleteSubAsync(context.Id)">删除</MudButton>
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+
+        <MudText Typo="Typo.body2" Class="mt-3">订阅地址说明</MudText>
+        <MudSimpleTable Dense="true" Bordered="true">
+            <thead><tr><th>地址</th><th>给谁用</th></tr></thead>
+            <tbody>
+                <tr><td>/sub/{token}</td><td>通用：base64 链接列表，v2rayN、小火煎、圈X 都认</td></tr>
+                <tr><td>/sub/{token}/rocket</td><td>小火煎：只输出 HTTP / HTTPS 的小火煎写法</td></tr>
+                <tr><td>/sub/{token}/clash</td><td>Clash / mihomo：直接出 YAML 配置</td></tr>
+                <tr><td>/sub/{token}/plain</td><td>排查用：明文链接，浏览器 / curl 直接看</td></tr>
+                <tr><td>/me/{token}</td><td>客户自助页：余额、到期、节点列表和导入二维码，给客户收藏（公开页，不含密码）</td></tr>
+            </tbody>
+        </MudSimpleTable>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">token 泄露等于链接泄露，客户换人时点「重置」即可作废旧地址。</MudText>
+    </MudTabPanel>
+
+    <MudTabPanel Text="面板安全" Icon="@Icons.Material.Filled.Security">
+        <MudText Typo="Typo.subtitle1" Class="mb-2">两步验证（TOTP）</MudText>
+        @if (_totpEnabled)
+        {
+            <MudAlert Severity="Severity.Success" Class="mb-2">已开启：登录时需要输入验证器的 6 位动态码。</MudAlert>
+            <MudTextField @bind-Value="_totpCode" Label="输入当前 6 位动态码以关闭" Variant="Variant.Outlined" Class="mb-2" />
+            <MudButton Variant="Variant.Outlined" Color="Color.Error" OnClick="DisableTotpAsync">关闭两步验证</MudButton>
+        }
+        else if (_totpSecret is null)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-2">未开启。面板放在公网时必须开：账号密码泄露一次，整套代理就被人白用。</MudAlert>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="StartTotpAsync">开始绑定</MudButton>
+        }
+        else
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-2">用 Google Authenticator / 微软验证器 / 1Password 扫下面的二维码，然后输入 6 位动态码确认。</MudAlert>
+            <div class="d-flex flex-wrap gap-4 align-center mb-3">
+                @if (_totpQr is not null)
+                {
+                    <img src="@_totpQr" alt="两步验证二维码" width="180" height="180" />
+                }
+                <div>
+                    <MudText Typo="Typo.caption">不能扫码就手动输入密钥：</MudText>
+                    <MudText Typo="Typo.body1" Style="word-break:break-all">@_totpSecret</MudText>
+                </div>
+            </div>
+            <MudTextField @bind-Value="_totpCode" Label="6 位动态码" Variant="Variant.Outlined" Class="mb-2" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ConfirmTotpAsync">确认启用</MudButton>
+        }
+
+        <MudDivider Class="my-4" />
+        <MudText Typo="Typo.subtitle1" Class="mb-2">登录防护</MudText>
+        <MudText Typo="Typo.body2">同一用户名 + 来源 IP 连续失败 5 次，锁定 10 分钟；登录失败不会暴露是账号还是密码错。</MudText>
+        <MudText Typo="Typo.body2" Class="mt-2">面板 IP 白名单在「巡检与告警」里配置，生效范围是本面板所有页面（订阅 / sub 与自测页不限制）。</MudText>
+    </MudTabPanel>
+    <MudTabPanel Text="审计日志" Icon="@Icons.Material.Filled.History">
+        <MudText Typo="Typo.body2" Class="mb-3">
+            谁在什么时候改了什么。节点删除后记录仍在；后台自动停用、宽限期清理记为 system。
+        </MudText>
+        <MudGrid Class="mb-2" Spacing="2">
+            <MudItem xs="12" md="5">
+                <MudTextField @bind-Value="_auditKeyword" @bind-Value:after="LoadAuditAsync" Immediate="true"
+                              Placeholder="搜索动作 / 节点名 / 详情 / 操作人" Variant="Variant.Outlined" Margin="Margin.Dense"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true" />
+            </MudItem>
+            <MudItem xs="12" md="7" Class="d-flex align-center gap-2">
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="LoadAuditAsync" StartIcon="@Icons.Material.Filled.Refresh">刷新</MudButton>
+                <MudChip T="string" Size="Size.Small">最近 @_audits.Count 条</MudChip>
+            </MudItem>
+        </MudGrid>
+        <MudTable Items="@_audits" Dense="true" Hover="true" Breakpoint="Breakpoint.None" Loading="_auditLoading" Class="ops-entry-table">
+            <HeaderContent>
+                <MudTh>时间（北京时间）</MudTh>
+                <MudTh>操作人</MudTh>
+                <MudTh>动作</MudTh>
+                <MudTh>对象</MudTh>
+                <MudTh>详情</MudTh>
+                <MudTh Align="Right">回滚</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="时间">@context.CreatedAt.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                <MudTd DataLabel="操作人">@context.Actor</MudTd>
+                <MudTd DataLabel="动作"><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@context.Action</MudChip></MudTd>
+                <MudTd DataLabel="对象">
+                    <div class="ops-entry-name">@(context.TargetName ?? context.TargetType)</div>
+                    <div class="ops-entry-sub">@context.TargetType@(context.TargetId is { } id ? $" #{id}" : string.Empty)</div>
+                </MudTd>
+                <MudTd DataLabel="详情" Class="mud-text-secondary">@context.Detail</MudTd>
+                <MudTd DataLabel="回滚" Align="Right">
+                    @if (context.HasSnapshot)
+                    {
+                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Undo"
+                                       title="回滚到这条改动之前" OnClick="() => RollbackAsync(context.Id)" />
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">—</MudText>
+                    }
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary py-4">还没有审计记录。</MudText>
+            </NoRecordsContent>
+        </MudTable>
+    </MudTabPanel>
+</MudTabs>
+
+@code {
+    private IReadOnlyList<EntryOpsInfo> _entries = Array.Empty<EntryOpsInfo>();
+    private bool _rolling;
+    private HealthReport? _health;
+    private bool _healthBusy;
+
+    private async Task RunHealthAsync()
+    {
+        if (_healthBusy) return;
+        _healthBusy = true;
+        try
+        {
+            _health = await Health.RunAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("体检失败：" + ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _healthBusy = false;
+        }
+    }
+
+    private async Task RollbackAsync(long auditId)
+    {
+        if (_rolling) return;
+        var ok = await Dialog.ShowMessageBox("回滚确认", "把这条记录改动的对象恢复到改动之前的状态？回滚也会写一条审计，可以再滚回去。",
+            yesText: "回滚", cancelText: "取消");
+        if (ok != true) return;
+        _rolling = true;
+        try
+        {
+            var r = await Rollback.RollbackAsync(auditId, "页面", CancellationToken.None);
+            Snackbar.Add(r.Message, r.Ok ? Severity.Success : Severity.Warning);
+            if (r.Ok) { await LoadAuditAsync(); await ReloadAsync(); }
+        }
+        finally { _rolling = false; }
+    }
+    private IReadOnlyList<SubscriptionInfo> _subs = Array.Empty<SubscriptionInfo>();
+    private HashSet<EntryOpsInfo> _selected = new();
+    private bool _loading = true;
+
+    private string? _webhook;
+    private string? _tgToken;
+    private string? _tgChatId;
+    private IReadOnlyList<ProtocolPortInfo> _protocols = Array.Empty<ProtocolPortInfo>();
+    private readonly Dictionary<long, int> _portDraft = new();
+    private string? _allowList;
+    private string? _publicHost;
+    private bool _singlePort;
+    private bool _lanOnly;
+    private string? _certDomain;
+    private string? _cfToken;
+    private bool _patrolEnabled = true;
+    private string? _aiBaseUrl;
+    private string? _aiModel;
+    private string? _aiApiKey;
+    private int _alertDays = 3;
+    private bool _digestEnabled = true;
+    private int _digestHour = 9;
+    private int _alertQuotaPct = 80;
+    private int _graceDays;
+    private bool _proxyLogEnabled = true;
+    private int _proxyLogDays = 7;
+    private string _proxyLogLevel = "info";
+    private int _proxyProbeMinutes = 10;
+    private ExitLink.Web.Services.ShaperStatus? _shaper;
+    private bool _tcAuto = true;
+    private bool _offPeak;
+    private int _offPeakStart = 1;
+    private int _offPeakEnd = 8;
+    private int _offPeakPercent = 200;
+    private bool _tcBusy;
+
+    private DateTime? _expiry;
+    private TimeSpan? _expiryTime = new(23, 59, 0);
+    private double? _quotaGb;
+    private string? _search;
+    private EntryStatus? _statusFilter;
+    private string? _groupFilter;
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
+
+    private string _subName = string.Empty;
+    private long? _subEntryId;
+
+    private string? _totpSecret;
+    private string? _totpQr;
+    private string _totpCode = string.Empty;
+    private bool _totpEnabled;
+    private string _userName = "admin";
+
+    private IReadOnlyList<AuditEntry> _audits = Array.Empty<AuditEntry>();
+    private string? _auditKeyword;
+    private bool _auditLoading = true;
+
+    private int Interval => Config.GetValue("Ops:HealthCheckIntervalSeconds", 180);
+    private int Threshold => Config.GetValue("Ops:FailureThreshold", 3);
+
+    private string OffPeakHint
+    {
+        get
+        {
+            if (!_offPeak) return "关闭时按客户 / 节点填的限速值走。";
+            var start = Math.Clamp(_offPeakStart, 0, 23);
+            var end = Math.Clamp(_offPeakEnd, 0, 24);
+            var pct = Math.Clamp(_offPeakPercent, 100, 1000);
+            return $"每天 {start}:00–{end}:00 把限速值 ×{pct / 100.0:0.##}，其余时间按原值；改完 1 分钟内自动重新下发。";
+        }
+    }
+
+    private async Task SaveOffPeakAsync()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var gw = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(db.GatewayConfigs);
+            if (gw is null) return;
+            gw.OffPeakEnabled = _offPeak;
+            gw.OffPeakStartHour = Math.Clamp(_offPeakStart, 0, 23);
+            gw.OffPeakEndHour = Math.Clamp(_offPeakEnd, 0, 24);
+            gw.OffPeakMultiplierPercent = Math.Clamp(_offPeakPercent, 100, 1000);
+            gw.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+            Snackbar.Add("时段限速已保存", Severity.Success, o => o.VisibleStateDuration = 900);
+        }
+        catch (Exception ex) { Snackbar.Add("保存失败：" + ex.Message, Severity.Error); }
+    }
+
+    private async Task ToggleTcAutoAsync(bool value)
+    {
+        _tcAuto = value;
+        try
+        {
+            await Ops.SetTcAutoApplyAsync(value, CancellationToken.None);
+            _shaper = value ? await Shaper.SyncAsync(false, CancellationToken.None) : Shaper.Status();
+            Snackbar.Add(value ? "限速会自动下发到网卡" : "已关闭自动下发，网卡保持当前状态", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add("保存失败：" + ex.Message, Severity.Error); }
+    }
+
+    private async Task ApplyTcAsync()
+    {
+        _tcBusy = true;
+        try
+        {
+            _shaper = await Shaper.SyncAsync(true, CancellationToken.None);
+            Snackbar.Add(_shaper.Applied ? "已下发到网卡" : _shaper.Reason, _shaper.Applied ? Severity.Success : Severity.Warning);
+        }
+        catch (Exception ex) { Snackbar.Add("下发失败：" + ex.Message, Severity.Error); }
+        finally { _tcBusy = false; }
+    }
+
+    private async Task ClearTcAsync()
+    {
+        var ok = await Dialog.ShowMessageBox("清空限速", "把面板建在网卡上的整形树拆掉？拆完所有节点和客户都不限速（字段还在）。",
+            yesText: "清空", cancelText: "取消");
+        if (ok != true) return;
+        _tcBusy = true;
+        try
+        {
+            _shaper = await Shaper.ClearAsync(CancellationToken.None);
+            Snackbar.Add(_shaper.Reason, Severity.Info);
+        }
+        catch (Exception ex) { Snackbar.Add("清空失败：" + ex.Message, Severity.Error); }
+        finally { _tcBusy = false; }
+    }
+
+    private async Task CopyTcScriptAsync()
+    {
+        var status = _shaper ?? Shaper.Status();
+        var script = ExitLink.Web.Services.RateLimitShaper.PreviewScript(status.Interface ?? "eth0", status.Rules);
+        try
+        {
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", script))
+                throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
+            Snackbar.Add("等效 tc 脚本已复制，可直接在宿主机 root 执行", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add("复制失败：" + ex.Message, Severity.Error); }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ReloadAsync();
+        await LoadAuditAsync();
+        var gateway = await Ops.GetGatewayOpsAsync(CancellationToken.None);
+        _webhook = gateway.AlertWebhookUrl;
+        _allowList = gateway.AdminIpAllowList;
+        _publicHost = gateway.PublicHost;
+        _singlePort = gateway.SinglePortEnabled;
+        _tgToken = gateway.TelegramBotToken;
+        _tgChatId = gateway.TelegramChatId;
+        _lanOnly = gateway.PanelLanOnly;
+        _certDomain = gateway.ProxyCertDomain;
+        _cfToken = gateway.CloudflareToken;
+        _patrolEnabled = gateway.PatrolEnabled;
+        _aiBaseUrl = gateway.AiBaseUrl;
+        _aiModel = gateway.AiModel;
+        _aiApiKey = gateway.AiApiKey;
+        _alertDays = gateway.AlertExpiryDays;
+        _digestEnabled = gateway.DigestEnabled;
+        _digestHour = gateway.DigestHour;
+        _alertQuotaPct = gateway.AlertQuotaPercent;
+        _graceDays = gateway.ExpireGraceDays;
+        _proxyLogEnabled = gateway.ProxyLogEnabled;
+        _proxyLogDays = gateway.ProxyLogRetentionDays;
+        _proxyLogLevel = gateway.ProxyLogLevel;
+        _tcAuto = await Ops.GetTcAutoApplyAsync(CancellationToken.None);
+        await using (var db0 = await DbFactory.CreateDbContextAsync())
+        {
+            var gw0 = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(db0.GatewayConfigs);
+            if (gw0 is not null)
+            {
+                _offPeak = gw0.OffPeakEnabled;
+                _offPeakStart = gw0.OffPeakStartHour;
+                _offPeakEnd = gw0.OffPeakEndHour;
+                _offPeakPercent = gw0.OffPeakMultiplierPercent;
+            }
+        }
+        // 进页面顺手对一次账：规则没变不会碰网卡，变了就地补上。
+        _shaper = await Shaper.SyncAsync(false, CancellationToken.None);
+        _proxyProbeMinutes = gateway.ProxyProbeMinutes;
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync();
+        if (user is not null)
+        {
+            _totpEnabled = user.TotpEnabled;
+            _userName = user.Username;
+        }
+
+        // 进页面先跑一次体检，省得每次都要点按钮
+        await RunHealthAsync();
+    }
+
+    private async Task LoadAuditAsync()
+    {
+        _auditLoading = true;
+        _audits = await Ops.ListAuditAsync(200, _auditKeyword, CancellationToken.None);
+        _auditLoading = false;
+    }
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _entries = await Ops.GetEntryOpsAsync(CancellationToken.None);
+        _subs = await Ops.ListSubscriptionsAsync(CancellationToken.None);
+        _protocols = await Ops.GetProtocolPortsAsync(CancellationToken.None);
+        _loading = false;
+    }
+
+    private GatewayOpsSettings CurrentGatewaySettings() => new(
+        string.IsNullOrWhiteSpace(_webhook) ? null : _webhook,
+        string.IsNullOrWhiteSpace(_allowList) ? null : _allowList,
+        _singlePort,
+        _publicHost,
+        string.IsNullOrWhiteSpace(_tgToken) ? null : _tgToken,
+        string.IsNullOrWhiteSpace(_tgChatId) ? null : _tgChatId,
+        string.IsNullOrWhiteSpace(_certDomain) ? null : _certDomain,
+        string.IsNullOrWhiteSpace(_cfToken) ? null : _cfToken, _lanOnly,
+        _alertDays, _alertQuotaPct, _graceDays,
+        _proxyLogEnabled, _proxyLogDays, _proxyLogLevel, _proxyProbeMinutes, _patrolEnabled,
+        _aiBaseUrl, _aiModel, _aiApiKey,
+        _digestEnabled, _digestHour);
+
+    private async Task SaveGatewayAsync()
+    {
+        await Ops.SaveGatewayOpsAsync(CurrentGatewaySettings(), CancellationToken.None);
+        Snackbar.Add("运维设置已保存" + (_singlePort ? "，单端口配置在重启面板后生效" : string.Empty), Severity.Success);
+    }
+
+    /// <summary>
+    /// 开关和输入框改动后立刻落库：以前只有点底部「保存」才写，切到别的页面就全丢了。
+    /// </summary>
+    private async Task SaveGatewayQuietAsync()
+    {
+        try
+        {
+            await Ops.SaveGatewayOpsQuietAsync(CurrentGatewaySettings(), CancellationToken.None);
+            Snackbar.Add("已保存", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"保存失败：{ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task OnDigestChanged(bool value)
+    {
+        _digestEnabled = value;
+        await SaveGatewayQuietAsync();
+    }
+
+    private async Task OnPatrolChanged(bool value)
+    {
+        _patrolEnabled = value;
+        await SaveGatewayQuietAsync();
+    }
+
+    private async Task OnLanOnlyChanged(bool value)
+    {
+        _lanOnly = value;
+        await SaveGatewayQuietAsync();
+    }
+
+    private async Task OnSinglePortChanged(bool value)
+    {
+        _singlePort = value;
+        await SaveGatewayQuietAsync();
+    }
+
+    /// <summary>
+    /// 代理日志开关：点了就立刻落库（不再依赖底部保存按钮），
+    /// 开关或级别变化会让服务端重建 Xray 配置并重启一次，access 日志马上开始写。
+    /// </summary>
+    private async Task OnProxyLogEnabledChanged(bool value)
+    {
+        _proxyLogEnabled = value;
+        try
+        {
+            await Ops.SetProxyLogAsync(value, _proxyLogLevel, _proxyLogDays, _proxyProbeMinutes, CancellationToken.None);
+            Snackbar.Add(value ? "代理日志已开启，Xray 已按新配置重启" : "代理日志已关闭", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _proxyLogEnabled = !value;
+            Snackbar.Add($"代理日志设置失败：{ex.Message}", Severity.Error);
+        }
+    }
+
+    /// <summary>保留天数 / 级别 / 探测间隔的即时保存（不重启 Xray 的就静默存）。</summary>
+    private async Task SaveProxyLogQuietAsync()
+    {
+        try
+        {
+            await Ops.SetProxyLogAsync(_proxyLogEnabled, _proxyLogLevel, _proxyLogDays, _proxyProbeMinutes, CancellationToken.None);
+            Snackbar.Add("代理日志设置已保存", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"代理日志设置失败：{ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task BatchAsync(bool setExpiry = false, bool setQuota = false, bool setAutoRemove = false,
+        bool autoRemove = false, EntryStatus? status = null)
+    {
+        if (_selected.Count == 0)
+        {
+            Snackbar.Add("先在表格里勾选节点", Severity.Warning);
+            return;
+        }
+
+        var ids = _selected.Select(e => e.Id).ToArray();
+        var quotaBytes = _quotaGb is { } gb and > 0 ? (long?)(gb * 1024 * 1024 * 1024) : null;
+        DateTime? expiryUtc = null;
+        if (_expiry is { } date)
+        {
+            var panelLocal = DateTime.SpecifyKind(date.Date + (_expiryTime ?? new TimeSpan(23, 59, 0)), DateTimeKind.Unspecified);
+            expiryUtc = DateTime.SpecifyKind(panelLocal - PanelOffset, DateTimeKind.Utc);
+        }
+        await Ops.BatchUpdateAsync(new EntryOpsBatch(ids,
+            setExpiry, expiryUtc,
+            setQuota, quotaBytes,
+            setAutoRemove, autoRemove,
+            status), CancellationToken.None);
+        Snackbar.Add($"已更新 {ids.Length} 个节点", Severity.Success);
+        _selected.Clear();
+        await ReloadAsync();
+    }
+
+    private async Task RenewCertificateAsync()
+    {
+        await SaveGatewayAsync();
+        Snackbar.Add("正在签发，Cloudflare 写 TXT + 等校验，通常 30–60 秒", Severity.Info);
+        var result = await ProxyCert.RenewAsync(force: true, CancellationToken.None);
+        Snackbar.Add(result.Message, result.Issued ? Severity.Success : Severity.Warning, cfg => cfg.RequireInteraction = true);
+    }
+
+    private async Task SendTestAlertAsync()
+    {
+        var target = new ExitLink.Web.Services.AlertTarget(_webhook, _tgToken, _tgChatId);
+        var message = $"这是一条测试消息，{DateTime.Now:yyyy-MM-dd HH:mm:ss}。";
+        // 站内通知不依赖任何外部通道，先写一条，铃铛里立刻能看到。
+        await Notices.AddAsync("panel-test", "info", "测试通知", message + "能在铃铛里看到说明站内通知正常。");
+
+        if (!target.Any)
+        {
+            Snackbar.Add("已写入站内通知（右上角铃铛）。想同时推群 / 机器人，填 webhook 或 Telegram 后保存。", Severity.Info,
+                cfg => cfg.RequireInteraction = true);
+            return;
+        }
+
+        await Notifier.SendAsync(target, new ExitLink.Web.Workers.AlertEvent("test", "测试告警",
+            message + "外部通道也发了一次。", ExitLink.Web.Workers.AlertLevel.Info));
+        Snackbar.Add("已发外部通道，并写入站内通知", Severity.Success);
+    }
+
+    private async Task ResetPasswordsAsync()
+    {
+        if (_selected.Count == 0)
+        {
+            Snackbar.Add("先勾选要重置密码的节点", Severity.Warning);
+            return;
+        }
+        var result = await Ops.ResetPasswordsAsync(_selected.Select(e => e.Id).ToArray(), CancellationToken.None);
+        Snackbar.Add($"已重置 {result.Reset} 个节点密码" +
+                     (result.Skipped.Count > 0 ? "；跳过：" + string.Join("；", result.Skipped) : string.Empty),
+            result.Skipped.Count == 0 ? Severity.Success : Severity.Warning,
+            cfg => cfg.RequireInteraction = true);
+        _selected.Clear();
+        await ReloadAsync();
+    }
+
+    private int PortValue(long id) => _portDraft.TryGetValue(id, out var p) ? p : _protocols.First(x => x.Id == id).Port;
+
+    private void SetPortDraft(long id, ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var port)) _portDraft[id] = port;
+    }
+
+    private async Task SavePortAsync(long id)
+    {
+        try
+        {
+            await Ops.SetProtocolPortAsync(id, PortValue(id), CancellationToken.None);
+            Snackbar.Add("端口已改，Xray 已重启；订阅会自动用新端口，旧链接失效", Severity.Success);
+            _portDraft.Remove(id);
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("改端口失败：" + ex.Message, Severity.Error, cfg => cfg.RequireInteraction = true);
+        }
+    }
+
+    private async Task ResetUsageAsync()
+    {
+        if (_selected.Count == 0)
+        {
+            Snackbar.Add("先勾选要清零用量的节点", Severity.Warning);
+            return;
+        }
+        await Ops.ResetUsageAsync(_selected.Select(e => e.Id).ToArray(), CancellationToken.None);
+        Snackbar.Add("用量已清零", Severity.Success);
+        await ReloadAsync();
+    }
+
+    private async Task CreateSubAsync()
+    {
+        var sub = await Ops.CreateSubscriptionAsync(_subName, _subEntryId, CancellationToken.None);
+        _subName = string.Empty;
+        _subEntryId = null;
+        await CopyAsync(SubUrl(sub.Token));
+        await ReloadAsync();
+    }
+
+    private async Task ResetSubAsync(long id)
+    {
+        var sub = await Ops.ResetTokenAsync(id, CancellationToken.None);
+        if (sub is not null) await CopyAsync(SubUrl(sub.Token));
+        await ReloadAsync();
+    }
+
+    private async Task DeleteSubAsync(long id)
+    {
+        await Ops.DeleteSubscriptionAsync(id, CancellationToken.None);
+        Snackbar.Add("订阅已删除，旧地址立刻失效", Severity.Success);
+        await ReloadAsync();
+    }
+
+    private string SubUrl(string token)
+        => new Uri(new Uri(Nav.BaseUri), $"sub/{token}").ToString();
+
+    private string SelfUrl(string token)
+        => new Uri(new Uri(Nav.BaseUri), $"me/{token}").ToString();
+
+    private async Task ShowQrAsync(string url, string title)
+    {
+        var dialog = await Dialog.ShowAsync<QrDialog>("", new DialogParameters<QrDialog>
+        {
+            { x => x.Url, url },
+            { x => x.Title, title }
+        }, new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+        await dialog.Result;
+    }
+
+    private async Task CopyAsync(string text)
+    {
+        try
+        {
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", text)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
+            Snackbar.Add("已复制：" + text, Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add(text, Severity.Info, cfg => cfg.RequireInteraction = true);
+        }
+    }
+
+    private async Task StartTotpAsync()
+    {
+        _totpSecret = Totp.CreateSecret();
+        var uri = Totp.BuildOtpAuthUri("ExitLink", _userName, _totpSecret);
+        using var data = QRCoder.QRCodeGenerator.GenerateQrCode(uri, QRCoder.QRCodeGenerator.ECCLevel.M);
+        using var generator = new PngByteQRCode(data);
+        _totpQr = "data:image/png;base64," + Convert.ToBase64String(generator.GetGraphic(5));
+        await Task.CompletedTask;
+    }
+
+    private async Task ConfirmTotpAsync()
+    {
+        if (_totpSecret is null) return;
+        if (!Totp.Verify(_totpSecret, _totpCode, DateTimeOffset.UtcNow))
+        {
+            Snackbar.Add("动态码不对，检查手机时间是否准确", Severity.Error);
+            return;
+        }
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var user = await db.Users.FirstAsync();
+        user.TotpSecret = _totpSecret;
+        user.TotpEnabled = true;
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        _totpEnabled = true;
+        _totpSecret = null;
+        _totpQr = null;
+        _totpCode = string.Empty;
+        Snackbar.Add("两步验证已开启", Severity.Success);
+    }
+
+    private async Task DisableTotpAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var user = await db.Users.FirstAsync();
+        if (!Totp.Verify(user.TotpSecret ?? string.Empty, _totpCode, DateTimeOffset.UtcNow))
+        {
+            Snackbar.Add("动态码不对", Severity.Error);
+            return;
+        }
+        user.TotpEnabled = false;
+        user.TotpSecret = null;
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        _totpEnabled = false;
+        _totpCode = string.Empty;
+        Snackbar.Add("两步验证已关闭", Severity.Warning);
+    }
+
+    private IReadOnlyList<EntryOpsInfo> Filtered
+    {
+        get
+        {
+            var keyword = _search?.Trim();
+            return _entries
+                .Where(e => _statusFilter is null || e.Status == _statusFilter)
+                .Where(e => _groupFilter is null || string.Equals(e.GroupName, _groupFilter, StringComparison.Ordinal))
+                .Where(e => string.IsNullOrEmpty(keyword)
+                    || e.Alias.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                    || e.Address.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                    || (e.Remark?.Contains(keyword, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || e.Id.ToString() == keyword)
+                .ToList();
+        }
+    }
+
+    private static string PanelTime(DateTime utc) => utc.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm");
+
+    private static string StatusText(EntryOpsInfo e)
+        => e.Status == EntryStatus.Enabled
+            ? "启用"
+            : string.IsNullOrWhiteSpace(e.AutoDisabledReason) ? "停用" : "自动停用";
+
+    private static Color StatusColor(EntryOpsInfo e)
+        => e.Status == EntryStatus.Enabled
+            ? Color.Success
+            : string.IsNullOrWhiteSpace(e.AutoDisabledReason) ? Color.Default : Color.Warning;
+
+    private static double UsagePercent(EntryOpsInfo e)
+        => e.QuotaBytes is { } q && q > 0 ? Math.Clamp(e.UsedBytes * 100d / q, 0, 100) : 0;
+
+    private static Color UsageColor(EntryOpsInfo e)
+    {
+        var pct = UsagePercent(e);
+        return pct >= 100 ? Color.Error : pct >= 80 ? Color.Warning : Color.Primary;
+    }
+
+    private static string ExpiryClass(DateTime utc)
+        => utc <= DateTime.UtcNow ? "ops-exp-overdue"
+            : utc <= DateTime.UtcNow.AddDays(3) ? "ops-exp-soon" : string.Empty;
+
+    private static string ExpiryHint(DateTime utc)
+    {
+        var left = utc - DateTime.UtcNow;
+        if (left <= TimeSpan.Zero) return "已过期";
+        if (left.TotalHours < 48) return $"剩 {Math.Max(0, (int)left.TotalHours)} 小时";
+        return $"剩 {(int)left.TotalDays} 天";
+    }
+
+    private IReadOnlyList<string> _groups => _entries
+        .Select(e => e.GroupName)
+        .Where(g => !string.IsNullOrWhiteSpace(g))
+        .Select(g => g!)
+        .Distinct(StringComparer.Ordinal)
+        .OrderBy(g => g, StringComparer.Ordinal)
+        .ToList();
+
+    private void FilterGroup(string? group) => _groupFilter = group;
+
+    private async Task SelectFilteredAsync()
+    {
+        _selected = Filtered.ToHashSet();
+        await Task.CompletedTask;
+    }
+
+    private async Task ShowTrendAsync(EntryOpsInfo entry)
+    {
+        var parameters = new DialogParameters<EntryTrendDialog>
+        {
+            { x => x.EntryId, entry.Id },
+            { x => x.Alias, entry.Alias }
+        };
+        var dialog = await Dialog.ShowAsync<EntryTrendDialog>("", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        await dialog.Result;
+    }
+
+    private async Task EditAsync(EntryOpsInfo entry)
+    {
+        var parameters = new DialogParameters<EntryEditDialog> { { x => x.Entry, entry } };
+        var dialog = await Dialog.ShowAsync<EntryEditDialog>("", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = false });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not EntryOpsEdit edit) return;
+
+        try
+        {
+            await Ops.UpdateEntryAsync(edit, CancellationToken.None);
+            Snackbar.Add($"节点 {entry.Id} 已保存", Severity.Success);
+            // 改了限速 / 启停，网卡整形跟着重算一次，不用等后台那一分钟。
+            try { _shaper = await Shaper.SyncAsync(false, CancellationToken.None); } catch { }
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("保存失败：" + ex.Message, Severity.Error, cfg => cfg.RequireInteraction = true);
+        }
+    }
+
+    private async Task ShowLinksAsync(EntryOpsInfo entry)
+    {
+        var parameters = new DialogParameters<EntryLinksDialog>
+        {
+            { x => x.EntryId, entry.Id },
+            { x => x.Loader, new Func<long, Task<IpEntryLinkShareInfo>>(id => Ops.GetEntryLinksAsync(id, CancellationToken.None)) }
+        };
+        var dialog = await Dialog.ShowAsync<EntryLinksDialog>("", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true });
+        await dialog.Result;
+    }
+
+    private async Task ToggleStatusAsync(EntryOpsInfo entry)
+    {
+        var target = entry.Status == EntryStatus.Enabled ? EntryStatus.Disabled : EntryStatus.Enabled;
+        try
+        {
+            await Ops.SetEntryStatusAsync(entry.Id, target, CancellationToken.None);
+            Snackbar.Add(target == EntryStatus.Enabled ? $"节点 {entry.Id} 已启用" : $"节点 {entry.Id} 已停用", Severity.Success);
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("操作失败：" + ex.Message, Severity.Error, cfg => cfg.RequireInteraction = true);
+        }
+    }
+
+    private async Task ToggleAutoRemoveAsync(EntryOpsInfo entry, bool value)
+    {
+        await Ops.SetEntryAutoRemoveAsync(entry.Id, value, CancellationToken.None);
+        Snackbar.Add($"节点 {entry.Id} 自动摘除已{(value ? "打开" : "关闭")}", Severity.Info);
+        await ReloadAsync();
+    }
+
+    private async Task ResetOneAsync(EntryOpsInfo entry)
+    {
+        await Ops.ResetUsageAsync([entry.Id], CancellationToken.None);
+        Snackbar.Add($"节点 {entry.Id} 用量已清零", Severity.Success);
+        await ReloadAsync();
+    }
+
+    private async Task DeleteAsync(EntryOpsInfo entry)
+    {
+        var dialog = await Dialog.ShowAsync<ConfirmDialog>("", new DialogParameters<ConfirmDialog>
+        {
+            { x => x.Title, "删除节点" },
+            { x => x.Message, $"确定删除节点 #{entry.Id}（{entry.Alias}）？" },
+            { x => x.Detail, "会同时从 Xray 摘掉它的入站、按流量规则和出站；客户手里的链接立刻失效，这个动作不可撤销。" },
+            { x => x.ConfirmText, "删除" },
+            { x => x.Color, Color.Error }
+        }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled) return;
+
+        try
+        {
+            await Ops.DeleteEntryAsync(entry.Id, CancellationToken.None);
+            Snackbar.Add($"节点 {entry.Id} 已删除", Severity.Success);
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("删除失败：" + ex.Message, Severity.Error, cfg => cfg.RequireInteraction = true);
+        }
+    }
+
+    private async Task DownloadTemplateAsync()
+    {
+        const string header = "id,address,port,remark,status,expires_at,quota_gb,used_gb,auto_remove,health_failures,last_error";
+        var csv = "\uFEFF" + string.Join("\n",
+            header,
+            "1,203.0.113.10,1080,客户A,enabled,2027-01-31 23:59,100,0,1,0,",
+            "2,203.0.113.11,1080,客户B,disabled,2027-02-28 23:59,50,0,0,0,");
+        var uri = "data:text/csv;charset=utf-8;base64," + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(csv));
+        await JS.InvokeVoidAsync("eval",
+            $"const a=document.createElement('a');a.href='{uri}';a.download='exitlink-ops-template.csv';document.body.appendChild(a);a.click();a.remove();");
+        Snackbar.Add("模板已下载：只改 id 和需要的列，导入时按 id 覆盖", Severity.Info);
+    }
+
+    private static string Gb(long bytes) => $"{bytes / 1024d / 1024 / 1024:0.##} GB";
+
+    private static string Trim(string? value)
+        => string.IsNullOrWhiteSpace(value) ? string.Empty : value.Length <= 60 ? value : value[..60] + "…";
+}

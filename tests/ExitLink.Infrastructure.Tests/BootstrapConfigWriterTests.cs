@@ -168,7 +168,7 @@ public sealed class BootstrapConfigWriterTests
         Assert.Equal(entry.SocksUser, server["users"]![0]!["user"]!.GetValue<string>());
         Assert.Equal(entry.SocksPass, server["users"]![0]!["pass"]!.GetValue<string>());
 
-        var handler = XrayGrpcController.BuildSocksInboundHandlerConfig(protocol, fixture.Gateway.BootstrapTemplate,
+        var handler = XrayGrpcController.BuildAccountInboundHandlerConfig(protocol, fixture.Gateway.BootstrapTemplate,
             [entry]);
         var grpc = global::Xray.Proxy.Socks.ServerConfig.Parser.ParseFrom(handler.ProxySettings.Value);
         Assert.Equal(global::Xray.Proxy.Socks.AuthType.Password, grpc.AuthType);
@@ -263,6 +263,8 @@ public sealed class BootstrapConfigWriterTests
         await using var fixture = await Fixture.CreateAsync(true, ct);
         var socks = new Protocol { Code = ProtocolCode.Socks, InboundTag = "inbound-socks", InboundPort = 5001 };
         var vmess = new Protocol { Code = ProtocolCode.Vmess, InboundTag = "inbound-vmess", InboundPort = 10086 };
+        var http = new Protocol { Code = ProtocolCode.Http, InboundTag = "inbound-http", InboundPort = 8080 };
+        var https = new Protocol { Code = ProtocolCode.Https, InboundTag = "inbound-https", InboundPort = 8443 };
         foreach (var entry in await fixture.Db.IpEntries.ToListAsync(ct))
         {
             if (entry.Id == 1)
@@ -275,6 +277,8 @@ public sealed class BootstrapConfigWriterTests
             }
             entry.Protocols.Add(new IpEntryProtocol { Protocol = socks });
             entry.Protocols.Add(new IpEntryProtocol { Protocol = vmess });
+            entry.Protocols.Add(new IpEntryProtocol { Protocol = http });
+            entry.Protocols.Add(new IpEntryProtocol { Protocol = https });
         }
         await fixture.Db.SaveChangesAsync(ct);
         var config = await fixture.GenerateAsync(ct, mark: true);

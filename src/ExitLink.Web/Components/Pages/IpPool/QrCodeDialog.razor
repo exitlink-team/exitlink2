@@ -13,11 +13,20 @@
                             @onclick="() => Select(protocol)">@Label(protocol)</button>
                 }
             </div>
+            @if (HasRocket(_protocol))
+            {
+                <div class="node-qr-protocols" role="group" aria-label="选择链接格式">
+                    <button type="button" aria-pressed="@(_rocket ? "true" : "false")"
+                            @onclick="() => SelectFormat(true)">小火煎</button>
+                    <button type="button" aria-pressed="@(!_rocket ? "true" : "false")"
+                            @onclick="() => SelectFormat(false)">通用</button>
+                </div>
+            }
             @if (_image is not null)
             {
                 <img class="node-qr-image" src="@_image" alt="@($"{Label(_protocol)} 节点二维码")" />
                 <div class="node-qr-hint" aria-live="polite">
-                    请用支持 @Label(_protocol) 的手机客户端扫码导入<br />
+                    请用支持 @Label(_protocol) 的手机客户端扫码导入@(_rocket ? "（小火煎格式）" : "")<br />
                     二维码含节点凭据，请勿公开分享。
                 </div>
             }
@@ -37,7 +46,15 @@
     [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
     [Parameter, EditorRequired] public IpEntryLinkShareInfo Share { get; set; } = default!;
     private string _protocol = "";
+    private bool _rocket;
     private string? _image;
+
+    // 只有 HTTP / HTTPS 有小火煎写法；默认给小火煎那条，客户手机扫码最常用它。
+    private bool HasRocket(string protocol) => Share.RocketLinks.ContainsKey(protocol);
+
+    private string CurrentLink => _rocket && Share.RocketLinks.TryGetValue(_protocol, out var rocket)
+        ? rocket
+        : Share.Links[_protocol];
 
     protected override void OnInitialized() => Select(Share.Links.Keys.First());
 
@@ -46,9 +63,19 @@
 
     private void Select(string protocol)
     {
-        if (_protocol == protocol) return;
+        var changed = _protocol != protocol;
+        var rocketDefault = HasRocket(protocol);
+        if (!changed && rocketDefault == _rocket && _image is not null) return;
         _protocol = protocol;
-        _image = CreateImage(Share.Links[protocol]);
+        _rocket = rocketDefault;
+        _image = CreateImage(CurrentLink);
+    }
+
+    private void SelectFormat(bool rocket)
+    {
+        if (_rocket == rocket) return;
+        _rocket = rocket;
+        _image = CreateImage(CurrentLink);
     }
 
     internal static string? CreateImage(string link)
@@ -66,8 +93,8 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", Share.Links[_protocol]);
-            Snackbar.Add("已复制当前链接", Severity.Success);
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", CurrentLink)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
+            Snackbar.Add(_rocket ? "已复制小火煎链接" : "已复制当前链接", Severity.Success);
         }
         catch (JSException) { Snackbar.Add("复制失败，请检查浏览器剪贴板权限", Severity.Error); }
     }

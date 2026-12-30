@@ -2,8 +2,7 @@
 @attribute [Authorize]
 @implements IAsyncDisposable
 @using System.Globalization
-@using ExitLink.Infrastructure.Xray
-@inject MonitoringService TrafficStats
+@inject MetricsHistoryService Metrics
 @inject ISnackbar Snackbar
 @inject IDialogService Dialog
 
@@ -14,7 +13,7 @@
         <div>
             <div class="app-page-kicker">流量分析</div>
             <MudText Typo="Typo.h4" Class="app-page-title">流量</MudText>
-            <div class="app-page-subtitle">统计本次面板启动以来的节点用量，最多保留 14 天。面板重启后清零。</div>
+            <div class="app-page-subtitle">按小时和按天落库，保留 30 天，面板重启、Xray 重启都不清零。</div>
         </div>
         <div class="app-page-actions">
             <MudSwitch T="bool" Value="_autoRefresh" ValueChanged="OnAutoRefreshChanged"
@@ -43,17 +42,15 @@
                               Class="advanced-adornment-field advanced-toolbar-field" />
             </MudItem>
             <MudItem xs="12" sm="6" md="4">
-                <MudDateRangePicker MinDate="DateTime.Today.AddDays(1 - MaxTrafficRangeDays)" MaxDate="DateTime.Today" @bind-DateRange="_dateRange" Label="统计日期" Variant="Variant.Outlined"
+                <MudDateRangePicker MinDate="DateTime.Today.AddDays(1 - MaxTrafficRangeDays)" MaxDate="DateTime.Today"
+                                    @bind-DateRange="_dateRange" Label="统计日期" Variant="Variant.Outlined"
                                     Margin="Margin.Dense" />
             </MudItem>
             <MudItem xs="12" md="4">
                 <MudStack Row="true" Spacing="1" Class="traffic-range-actions">
-                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetRangeAsync(1))">今天
-                    </MudButton>
-                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetRangeAsync(7))">近 7 天
-                    </MudButton>
-                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetRangeAsync(14))">近 14 天
-                    </MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetRangeAsync(1))">今天</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetRangeAsync(7))">近 7 天</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetRangeAsync(30))">近 30 天</MudButton>
                     <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="LoadAsync"
                                Disabled="_loading">查询</MudButton>
                 </MudStack>
@@ -61,7 +58,7 @@
         </MudGrid>
     </MudPaper>
 
-    @if (_loading && _overview is null)
+    @if (_loading && _range is null)
     {
         <MudPaper Class="app-panel" Elevation="0">
             <MudProgressLinear Indeterminate="true" />
@@ -74,11 +71,9 @@
                 <MudPaper Class="dashboard-card metric-card metric-card-blue" Elevation="0">
                     <div class="metric-card-head">
                         <span class="metric-label">总流量</span>
-                        <span class="metric-icon">
-                            <MudIcon Icon="@Icons.Material.Filled.DataUsage" Size="Size.Small" />
-                        </span>
+                        <span class="metric-icon"><MudIcon Icon="@Icons.Material.Filled.DataUsage" Size="Size.Small" /></span>
                     </div>
-                    <div class="metric-value metric-value-sm">@FormatBytes(_overview?.Summary.TotalBytes)</div>
+                    <div class="metric-value metric-value-sm">@FormatBytes(_range?.TotalBytes)</div>
                     <div class="metric-caption">@RangeText</div>
                 </MudPaper>
             </MudItem>
@@ -86,11 +81,9 @@
                 <MudPaper Class="dashboard-card metric-card metric-card-green" Elevation="0">
                     <div class="metric-card-head">
                         <span class="metric-label">上传</span>
-                        <span class="metric-icon">
-                            <MudIcon Icon="@Icons.Material.Filled.North" Size="Size.Small" />
-                        </span>
+                        <span class="metric-icon"><MudIcon Icon="@Icons.Material.Filled.North" Size="Size.Small" /></span>
                     </div>
-                    <div class="metric-value metric-value-sm">@FormatBytes(_overview?.Summary.UplinkBytes)</div>
+                    <div class="metric-value metric-value-sm">@FormatBytes(_range?.UplinkBytes)</div>
                     <div class="metric-caption">已发送</div>
                 </MudPaper>
             </MudItem>
@@ -98,11 +91,9 @@
                 <MudPaper Class="dashboard-card metric-card metric-card-cyan" Elevation="0">
                     <div class="metric-card-head">
                         <span class="metric-label">下载</span>
-                        <span class="metric-icon">
-                            <MudIcon Icon="@Icons.Material.Filled.South" Size="Size.Small" />
-                        </span>
+                        <span class="metric-icon"><MudIcon Icon="@Icons.Material.Filled.South" Size="Size.Small" /></span>
                     </div>
-                    <div class="metric-value metric-value-sm">@FormatBytes(_overview?.Summary.DownlinkBytes)</div>
+                    <div class="metric-value metric-value-sm">@FormatBytes(_range?.DownlinkBytes)</div>
                     <div class="metric-caption">已接收</div>
                 </MudPaper>
             </MudItem>
@@ -110,11 +101,9 @@
                 <MudPaper Class="dashboard-card metric-card metric-card-amber" Elevation="0">
                     <div class="metric-card-head">
                         <span class="metric-label">有流量节点</span>
-                        <span class="metric-icon">
-                            <MudIcon Icon="@Icons.Material.Filled.Dns" Size="Size.Small" />
-                        </span>
+                        <span class="metric-icon"><MudIcon Icon="@Icons.Material.Filled.Dns" Size="Size.Small" /></span>
                     </div>
-                    <div class="metric-value metric-value-sm">@FormatNumber(_overview?.Summary.NodeCount)</div>
+                    <div class="metric-value metric-value-sm">@FormatNumber(_range?.NodeCount)</div>
                     <div class="metric-caption">@LastUpdatedText</div>
                 </MudPaper>
             </MudItem>
@@ -124,11 +113,44 @@
             <MudItem xs="12" lg="5">
                 <MudPaper Class="dashboard-card traffic-trend-card" Elevation="0">
                     <div class="panel-card-head">
+                        <div>
+                            <div>近 24 小时</div>
+                            <div class="traffic-hour-sub">每小时一格，柱子是上传+下载，右侧是这一小时的在线峰值</div>
+                        </div>
+                        <MudIcon Icon="@Icons.Material.Filled.AccessTime" Size="Size.Small" />
+                    </div>
+
+                    @if (_hours.Count > 0 && _hours.Any(h => h.TotalBytes > 0 || h.PeakIps > 0))
+                    {
+                        <div class="traffic-hour-list">
+                            @foreach (var hour in _hours)
+                            {
+                                <div class="traffic-hour-row">
+                                    <div class="traffic-hour-label">@hour.Hour.ToString("HH:00", CultureInfo.InvariantCulture)</div>
+                                    <div class="traffic-hour-bars" style="@BuildHourStyle(hour)">
+                                        <div class="traffic-day-bar traffic-day-bar-up"></div>
+                                        <div class="traffic-day-bar traffic-day-bar-down"></div>
+                                    </div>
+                                    <div class="traffic-hour-total">@FormatBytes(hour.TotalBytes)</div>
+                                    <div class="traffic-hour-online">@(hour.PeakIps > 0 ? $"{hour.PeakIps} 在线" : "-")</div>
+                                </div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <MudText Color="Color.Secondary" Class="mt-4">这一小时还没有采样，等一两分钟就有了。</MudText>
+                    }
+                </MudPaper>
+            </MudItem>
+            <MudItem xs="12" lg="7">
+                <MudPaper Class="dashboard-card traffic-trend-card" Elevation="0">
+                    <div class="panel-card-head">
                         <span>每日趋势</span>
                         <MudIcon Icon="@Icons.Material.Filled.ShowChart" Size="Size.Small" />
                     </div>
 
-                    @if (_overview?.Daily is { Length: > 0 } daily)
+                    @if (_range?.Days is { Count: > 0 } daily)
                     {
                         <div class="traffic-day-list">
                             @foreach (var day in daily)
@@ -146,79 +168,97 @@
                     }
                     else
                     {
-                        <MudText Color="Color.Secondary" Class="mt-4">暂无流量记录</MudText>
+                        <MudText Color="Color.Secondary" Class="mt-4">所选日期没有流量记录</MudText>
                     }
                 </MudPaper>
             </MudItem>
-            <MudItem xs="12" lg="7">
-                <MudTable T="TrafficEntryUsageItem" Items="@(_overview?.Entries ?? Array.Empty<TrafficEntryUsageItem>())"
-                          Dense="true" Hover="true" Elevation="0" Class="app-table traffic-usage-table"
-                          Breakpoint="Breakpoint.Sm">
-                    <ToolBarContent>
-                        <MudText Typo="Typo.subtitle1">出口节点用量</MudText>
-                        <MudSpacer />
-                        <MudText Typo="Typo.caption" Color="Color.Secondary">@SortDescription · 前 200 条</MudText>
-                    </ToolBarContent>
-                    <HeaderContent>
-                        <MudTh>出口节点</MudTh>
-                        <MudTh>备注</MudTh>
-                        <MudTh>出口账号</MudTh>
-                        @foreach (var field in new[] { TrafficSortField.Uplink, TrafficSortField.Downlink, TrafficSortField.Total })
-                        {
-                            <MudTh aria-sort="@(_sortBy == field ? (_sortDescending ? "descending" : "ascending") : "none")">
-                                <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_loading"
-                                           Color="@(_sortBy == field ? Color.Primary : Color.Default)"
-                                           EndIcon="@SortIcon(field)" OnClick="@(() => SortAsync(field))">
-                                    @SortFieldLabel(field)
-                                </MudButton>
-                            </MudTh>
-                        }
-                        <MudTh>更新</MudTh>
-                    </HeaderContent>
-                    <RowTemplate>
-                        <MudTd DataLabel="出口节点">
-                            <MudText Typo="Typo.body2" Class="traffic-endpoint">@context.Endpoint</MudText>
-                        </MudTd>
-                        <MudTd DataLabel="备注">@context.Remark</MudTd>
-                        <MudTd DataLabel="出口账号">@context.SocksUser</MudTd>
-                        <MudTd DataLabel="上传">@FormatBytes(context.UplinkBytes)</MudTd>
-                        <MudTd DataLabel="下载">@FormatBytes(context.DownlinkBytes)</MudTd>
-                        <MudTd DataLabel="总量">
-                            <strong>@FormatBytes(context.TotalBytes)</strong>
-                        </MudTd>
-                        <MudTd DataLabel="更新">@FormatDateTime(context.LastUpdatedAt)</MudTd>
-                    </RowTemplate>
-                    <NoRecordsContent>
-                        <MudText>暂无流量记录</MudText>
-                    </NoRecordsContent>
-                </MudTable>
-            </MudItem>
         </MudGrid>
+
+        <MudPaper Class="app-panel mt-3" Elevation="0">
+            <MudTable T="TrafficEntryPoint" Items="SortedEntries" Dense="true" Hover="true" Elevation="0"
+                      Class="app-table traffic-usage-table" Breakpoint="Breakpoint.Sm" RowsPerPage="50">
+                <ToolBarContent>
+                    <MudText Typo="Typo.subtitle1">出口节点用量</MudText>
+                    <MudSpacer />
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">@(_range?.Entries.Count ?? 0) 个节点 · 数据来自落库表</MudText>
+                </ToolBarContent>
+                <HeaderContent>
+                    <MudTh>出口节点</MudTh>
+                    <MudTh>备注</MudTh>
+                    <MudTh>出口账号</MudTh>
+                    @foreach (var field in new[] { "up", "down", "total" })
+                    {
+                        <MudTh aria-sort="@(_sortKey == field ? (_sortDescending ? "descending" : "ascending") : "none")">
+                            <MudButton Size="Size.Small" Variant="Variant.Text"
+                                       Color="@(_sortKey == field ? Color.Primary : Color.Default)"
+                                       EndIcon="@SortIcon(field)" OnClick="@(() => SortBy(field))">
+                                @SortFieldLabel(field)
+                            </MudButton>
+                        </MudTh>
+                    }
+                    <MudTh>更新</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="出口节点">
+                        <MudText Typo="Typo.body2" Class="traffic-endpoint">@context.Endpoint</MudText>
+                    </MudTd>
+                    <MudTd DataLabel="备注">@context.Remark</MudTd>
+                    <MudTd DataLabel="出口账号">@context.SocksUser</MudTd>
+                    <MudTd DataLabel="上传">@FormatBytes(context.UplinkBytes)</MudTd>
+                    <MudTd DataLabel="下载">@FormatBytes(context.DownlinkBytes)</MudTd>
+                    <MudTd DataLabel="总量"><strong>@FormatBytes(context.TotalBytes)</strong></MudTd>
+                    <MudTd DataLabel="更新">@FormatDateTime(context.LastUpdatedAt)</MudTd>
+                </RowTemplate>
+                <NoRecordsContent>
+                    <MudText>所选日期没有流量记录</MudText>
+                </NoRecordsContent>
+                <PagerContent><MudTablePager PageSizeOptions="new[] { 20, 50, 100, 200 }" /></PagerContent>
+            </MudTable>
+        </MudPaper>
     }
 </section>
 
 @code {
-    private const int MaxTrafficRangeDays = TrafficHistory.RetentionDays;
+    private const int MaxTrafficRangeDays = MetricsHistoryService.MetricsRetentionDays;
     private readonly CancellationTokenSource _pageCts = new();
-    private TrafficOverviewResult? _overview;
+    private TrafficRangeResult? _range;
+    private IReadOnlyList<MetricsHourPoint> _hours = [];
     private DateRange? _dateRange;
     private string? _search;
     private bool _loading;
-    private TrafficSortField _sortBy = TrafficSortField.Total;
+    private string _sortKey = "total";
     private bool _sortDescending = true;
     private bool _autoRefresh = true;
     private int _refreshIntervalSeconds = 60;
     private CancellationTokenSource? _autoRefreshCts;
 
-    private DateOnly FromDate => DateOnly.FromDateTime((_dateRange?.Start ?? DateTime.Today.AddDays(-(MaxTrafficRangeDays - 1))).Date);
+    private DateOnly FromDate => DateOnly.FromDateTime((_dateRange?.Start ?? DateTime.Today).Date);
     private DateOnly ToDate => DateOnly.FromDateTime((_dateRange?.End ?? DateTime.Today).Date);
     private string RangeText => $"{FromDate:yyyy-MM-dd} 至 {ToDate:yyyy-MM-dd}";
-    private long MaxDailyBytes => Math.Max(1, _overview?.Daily.Select(x => x.TotalBytes).DefaultIfEmpty(0).Max() ?? 1);
-    private string LastUpdatedText => _overview?.Summary.LastUpdatedAt is { } at ? $"更新 {FormatDateTime(at)}" : "暂无更新";
+    private long MaxDailyBytes => Math.Max(1, _range?.Days.Select(x => x.TotalBytes).DefaultIfEmpty(0).Max() ?? 1);
+    private long MaxHourBytes => Math.Max(1, _hours.Select(x => x.TotalBytes).DefaultIfEmpty(0).Max());
+    private string LastUpdatedText => _range?.LastUpdatedAt is { } at ? $"最后写入 {at.ToLocalTime():MM-dd HH:mm}" : "暂无写入";
+
+    private IReadOnlyList<TrafficEntryPoint> SortedEntries
+    {
+        get
+        {
+            if (_range is null) return [];
+            var items = _range.Entries.AsEnumerable();
+            items = _sortKey switch
+            {
+                "up" => items.OrderByDescending(e => e.UplinkBytes),
+                "down" => items.OrderByDescending(e => e.DownlinkBytes),
+                _ => items.OrderByDescending(e => e.TotalBytes)
+            };
+            if (!_sortDescending) items = items.Reverse();
+            return items.ToList();
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
-        SetRange(1);
+        SetRange(7);
         await LoadAsync();
         StartAutoRefreshLoop();
     }
@@ -234,9 +274,8 @@
         try
         {
             NormalizeDateRange();
-            _overview = await TrafficStats.GetOverviewAsync(
-                new TrafficOverviewQuery(FromDate, ToDate, _search, 200, _sortBy, _sortDescending),
-                ct);
+            _range = await Metrics.GetTrafficRangeAsync(FromDate, ToDate, _search, ct);
+            _hours = await Metrics.GetRecentHoursAsync(24, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -251,32 +290,24 @@
         }
     }
 
-    private string SortDescription => $"按{SortFieldLabel(_sortBy)}{(_sortDescending ? "从大到小" : "从小到大")}";
-
-    private static string SortFieldLabel(TrafficSortField field) => field switch
+    private static string SortFieldLabel(string field) => field switch
     {
-        TrafficSortField.Uplink => "上传",
-        TrafficSortField.Downlink => "下载",
+        "up" => "上传",
+        "down" => "下载",
         _ => "总量"
     };
 
-    private string SortIcon(TrafficSortField field)
-        => _sortBy != field ? Icons.Material.Filled.UnfoldMore
+    private string SortIcon(string field)
+        => _sortKey != field ? Icons.Material.Filled.UnfoldMore
             : _sortDescending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward;
 
-    private async Task SortAsync(TrafficSortField field)
+    private void SortBy(string field)
     {
-        if (_loading) return;
-        var previousField = _sortBy;
-        var previousDescending = _sortDescending;
-        var previousOverview = _overview;
-        _sortDescending = _sortBy != field || !_sortDescending;
-        _sortBy = field;
-        await LoadAsync();
-        if (ReferenceEquals(previousOverview, _overview))
+        if (_sortKey == field) _sortDescending = !_sortDescending;
+        else
         {
-            _sortBy = previousField;
-            _sortDescending = previousDescending;
+            _sortKey = field;
+            _sortDescending = true;
         }
     }
 
@@ -294,9 +325,7 @@
     private Task OnRefreshIntervalChanged(int value)
     {
         _refreshIntervalSeconds = value;
-        if (_autoRefresh)
-            StartAutoRefreshLoop();
-
+        if (_autoRefresh) StartAutoRefreshLoop();
         return Task.CompletedTask;
     }
 
@@ -384,10 +413,17 @@
         _dateRange = new DateRange(start, end);
     }
 
-    private string BuildBarStyle(TrafficDailyPoint day)
+    private string BuildBarStyle(TrafficDayPoint day)
     {
         var up = ToPercent(day.UplinkBytes, MaxDailyBytes);
         var down = ToPercent(day.DownlinkBytes, MaxDailyBytes);
+        return FormattableString.Invariant($"--traffic-up:{up:0.##}%;--traffic-down:{down:0.##}%;");
+    }
+
+    private string BuildHourStyle(MetricsHourPoint hour)
+    {
+        var up = ToPercent(hour.UplinkBytes, MaxHourBytes);
+        var down = ToPercent(hour.DownlinkBytes, MaxHourBytes);
         return FormattableString.Invariant($"--traffic-up:{up:0.##}%;--traffic-down:{down:0.##}%;");
     }
 
@@ -406,7 +442,7 @@
     private static string FormatNumber(int? value)
         => value.HasValue ? value.Value.ToString("N0", CultureInfo.InvariantCulture) : "--";
 
-    private static string FormatDateTime(DateTimeOffset? value)
+    private static string FormatDateTime(DateTime? value)
         => value.HasValue ? value.Value.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture) : "--";
 
     public ValueTask DisposeAsync()

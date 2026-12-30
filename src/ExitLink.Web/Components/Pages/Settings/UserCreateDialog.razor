@@ -1,0 +1,56 @@
+@using ExitLink.Application.Security
+
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.PersonAdd" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">新增账号</div>
+                <div class="dlg-sub">建好后可以用「角色」控制能看哪些板块</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudTextField @bind-Value="_name" Label="用户名" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="64"
+                      Class="mb-3" Immediate="true" />
+        <MudTextField @bind-Value="_password" Label="初始密码（至少 8 位）" Variant="Variant.Outlined" Margin="Margin.Dense"
+                      InputType="InputType.Password" Class="mb-3" Immediate="true" />
+        <MudSelect T="string" @bind-Value="_role" Label="角色" Variant="Variant.Outlined" Margin="Margin.Dense">
+            @foreach (var r in Roles) { <MudSelectItem T="string" Value="@r">@r</MudSelectItem> }
+        </MudSelect>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">账号建好后再在卡片里调整角色权限；密码可以随时重置。</MudText>
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">@_error</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Submit">创建账号</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public List<string> Roles { get; set; } = [];
+    private string _name = "";
+    private string _password = "";
+    private string? _role;
+
+    protected override void OnInitialized() => _role = Roles.FirstOrDefault(r => r == "客服") ?? Roles.FirstOrDefault();
+
+    private void Cancel() => Dialog.Cancel();
+    private string _error = "";
+
+    private void Submit()
+    {
+        var name = (_name ?? "").Trim();
+        if (name.Length == 0) { _error = "用户名不能空着"; return; }
+        if (name.Length < 2) { _error = "用户名至少 2 个字符"; return; }
+        if ((_password ?? "").Length < 8) { _error = "密码至少 8 位（现在 " + (_password ?? "").Length + " 位）"; return; }
+        _error = "";
+        Dialog.Close(DialogResult.Ok(new UserCreateResult(name, _password, _role ?? "客服")));
+    }
+}

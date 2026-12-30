@@ -1,0 +1,369 @@
+@page "/ops/tools"
+@attribute [Authorize]
+@using ExitLink.Web.Services
+@inject BackupService Backup
+@inject ApiTokenService ApiTokens
+@inject PacketCaptureService Pcap
+@inject IDialogService Dialogs
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>工具箱 - ExitLink</PageTitle>
+
+<section class="app-page">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">运维中心</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">工具箱</MudText>
+            <div class="app-page-subtitle">加密备份 / 30 秒抓包 / 只读 API 令牌。都在服务器本机执行，不需要额外装组件。</div>
+        </div>
+    </div>
+
+    <MudGrid Spacing="3">
+        <MudItem xs="12" md="6">
+            <MudPaper Class="app-panel" Elevation="0">
+                <div class="tool-head">
+                    <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.Shield" /></div>
+                    <div>
+                        <div class="app-section-title">加密备份 / 恢复</div>
+                        <div class="app-section-note">把网关设置、节点、客户、流量、订阅、令牌打成一个加密包；换机器或误删都能整包拉回来。</div>
+                    </div>
+                </div>
+
+                <MudTextField @bind-Value="_backupPassword" Label="备份口令（至少 8 位）" Variant="Variant.Outlined"
+                              InputType="InputType.Password" Immediate="true" Class="mt-3" />
+                <div class="tool-actions">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Download"
+                               Disabled="@_busy" OnClick="ExportAsync">生成备份包</MudButton>
+                    @if (_backupBytes is not null)
+                    {
+                        <a class="tool-link" href="@($"data:application/octet-stream;base64,{Convert.ToBase64String(_backupBytes)}")"
+                           download="exitlink-backup.elbk">下载 exitlink-backup.elbk（@(_backupBytes.Length / 1024) KB）</a>
+                    }
+                </div>
+
+                <MudDivider Class="my-4" />
+
+                <div class="app-section-title">从备份恢复</div>
+                <div class="app-section-note">恢复会覆盖同名节点 / 客户 / 令牌；勾了「先清空」就是整套替换（慎用）。</div>
+                <MudFileUpload T="IBrowserFile" FilesChanged="OnBackupPicked" Accept=".elbk,.bin" Class="mt-2">
+                    <ActivatorContent>
+                        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.UploadFile" Color="Color.Default">
+                            选择备份文件（.elbk）
+                        </MudButton>
+                    </ActivatorContent>
+                </MudFileUpload>
+                <MudTextField @bind-Value="_restorePassword" Label="备份口令" Variant="Variant.Outlined"
+                              InputType="InputType.Password" Immediate="true" Class="mt-3" />
+                <MudCheckBox @bind-Value="_wipeBeforeRestore" Label="恢复前先清空现有节点、客户、流量、令牌" Color="Color.Error" />
+                <div class="tool-actions">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Warning" StartIcon="@Icons.Material.Filled.Restore"
+                               Disabled="@(_busy || _restoreFile is null)" OnClick="RestoreAsync">开始恢复</MudButton>
+                    @if (_restoreFile is not null) { <span class="tool-hint">已选：@_restoreFile.Name（@(_restoreFile.Size / 1024) KB）</span> }
+                </div>
+                @if (_restoreResult is not null)
+                {
+                    <MudAlert Severity="Severity.Success" Class="mt-3" Dense="true">@_restoreResult</MudAlert>
+                }
+            </MudPaper>
+        </MudItem>
+
+        <MudItem xs="12" md="6">
+            <MudPaper Class="app-panel" Elevation="0">
+                <div class="tool-head">
+                    <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.NetworkCheck" /></div>
+                    <div>
+                        <div class="app-section-title">30 秒抓包</div>
+                        <div class="app-section-note">在服务器上用 tcpdump 抓 30 秒，生成 .pcap，拖进 Wireshark 就能看三次握手、TLS 报错在哪一段。</div>
+                    </div>
+                </div>
+                <MudTextField @bind-Value="_pcapFilter" Label="抓包过滤表达式（tcpdump 语法）" Variant="Variant.Outlined"
+                              Placeholder="tcp and port 443" Immediate="true" Class="mt-3" />
+                <div class="tool-actions">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.FiberManualRecord"
+                               Disabled="@Pcap.Running" OnClick="StartPcapAsync">
+                        @(Pcap.Running ? "正在抓包…（30 秒）" : "开始抓 30 秒")
+                    </MudButton>
+                    @if (Pcap.LastPath is { } path)
+                    {
+                        <a class="tool-link" href="@($"/ops/tools/pcap/{System.IO.Path.GetFileName(path)}")" target="_blank">下载 @System.IO.Path.GetFileName(path)</a>
+                    }
+                </div>
+                @if (Pcap.Current is { } job)
+                {
+                    <div class="tool-hint mt-2">
+                        上次：@job.StartedAt.ToLocalTime().ToString("HH:mm:ss") · 过滤「@job.Filter」
+                        @if (job.Error is not null) { <span class="text-error">· @job.Error</span> }
+                        else if (job.Done) { <span>· @(job.SizeBytes / 1024) KB</span> }
+                    </div>
+                }
+                <div class="app-section-note mt-2">抓包需要 root / CAP_NET_RAW；Docker 部署时容器内一般没有这个权限，可在外层 <code>tcpdump -i any -w /tmp/a.pcap</code> 手动抓。</div>
+            </MudPaper>
+        </MudItem>
+
+        <MudItem xs="12">
+            <MudPaper Class="app-panel" Elevation="0">
+                <div class="tool-head">
+                    <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.VpnKey" /></div>
+                    <div>
+                        <div class="app-section-title">API 令牌（只读）</div>
+                        <div class="app-section-note">
+                            给计费脚本 / 客服工具读数据用：<code>Authorization: Bearer &lt;token&gt;</code>，
+                            可读 <code>/api/v1/summary</code>、<code>/api/v1/nodes</code>、<code>/api/v1/customers</code>、<code>/api/v1/usage</code>。只能读，不能改。
+                        </div>
+                    </div>
+                </div>
+
+                <div class="api-create">
+                    <div class="api-field api-field-name">
+                        <MudTextField @bind-Value="_newTokenName" Label="令牌名字（例：计费脚本）" Variant="Variant.Outlined"
+                                      Margin="Margin.Dense" Immediate="true" MaxLength="40" />
+                    </div>
+                    <div class="api-field api-field-days">
+                        <MudSelect T="int" @bind-Value="_newTokenDays" Label="有效期" Variant="Variant.Outlined"
+                                   Margin="Margin.Dense">
+                            <MudSelectItem T="int" Value="0">永久有效</MudSelectItem>
+                            <MudSelectItem T="int" Value="7">7 天</MudSelectItem>
+                            <MudSelectItem T="int" Value="30">30 天</MudSelectItem>
+                            <MudSelectItem T="int" Value="90">90 天</MudSelectItem>
+                        </MudSelect>
+                    </div>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                               Disabled="@string.IsNullOrWhiteSpace(_newTokenName)" OnClick="CreateTokenAsync">新建令牌</MudButton>
+                    <span class="api-scope"><MudIcon Icon="@Icons.Material.Filled.Visibility" Size="Size.Small" /> 只读</span>
+                </div>
+
+                <div class="api-scopes">
+                    <span class="api-scopes-label">这个令牌能读什么</span>
+                    <div class="api-scopes-chips">
+                        @foreach (var sc in ExitLink.Web.Services.ApiTokenService.ScopeCatalog)
+                        {
+                            <button type="button" class="api-scope-chip @(IsScope(sc.Key) ? "on" : "")"
+                                    @onclick="() => ToggleScope(sc.Key)">@sc.Label</button>
+                        }
+                    </div>
+                    <div class="api-scopes-note">默认给 summary/nodes/customers/usage 四项；去掉哪一项，对应接口就返回 403，令牌里也拿不到该板块数据。</div>
+                </div>
+
+                @if (_newToken is not null)
+                {
+                    <div class="api-new">
+                        <div class="api-new-head">
+                            <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Small" Color="Color.Success" />
+                            <span>新令牌已生成，只显示这一次</span>
+                            <button class="api-new-close" @onclick="() => _newToken = null">知道了</button>
+                        </div>
+                        <div class="api-new-token">
+                            <code>@_newToken</code>
+                            <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" OnClick="CopyTokenAsync" />
+                        </div>
+                        <div class="api-new-hint">
+                            用法：<code>curl -H "Authorization: Bearer @Mask2(_newToken)" @BaseUrl/api/v1/summary</code>
+                            <button class="api-new-copy" @onclick="CopyCurlAsync">复制完整命令</button>
+                        </div>
+                    </div>
+                }
+
+                <table class="tool-table mt-3">
+                    <thead>
+                        <tr><th>名字</th><th>令牌</th><th>到期</th><th>状态</th><th>最近使用</th><th>调用</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var t in _tokens)
+                        {
+                            <tr>
+                                <td><b>@t.Name</b></td>
+                                <td>
+                                    <code class="api-mask">@Mask(t.Token)</code>
+                                    <MudTooltip Text="复制完整令牌">
+                                        <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small"
+                                                       Class="api-row-copy" OnClick="@(() => CopyRowAsync(t))" />
+                                    </MudTooltip>
+                                </td>
+                                <td>
+                                    @if (t.ExpiresAt is { } exp)
+                                    {
+                                        <span class="@(t.Expired ? "api-expired" : "")">@exp.ToLocalTime().ToString("yyyy-MM-dd")</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="api-forever">永久</span>
+                                    }
+                                </td>
+                                <td>
+                                    <span class="api-pill @(t.Expired ? "api-pill-off" : t.Enabled ? "api-pill-on" : "api-pill-off")">
+                                        @(t.Expired ? "已过期" : t.Enabled ? "启用" : "停用")
+                                    </span>
+                                </td>
+                                <td>@(t.LastUsedAt?.ToLocalTime().ToString("MM-dd HH:mm") ?? "—")</td>
+                                <td>@t.Calls</td>
+                                <td class="row-actions">
+                                    <MudTooltip Text="@(t.Enabled ? "停用这个令牌" : "启用这个令牌")">
+                                        <MudIconButton Icon="@(t.Enabled ? Icons.Material.Filled.PauseCircle : Icons.Material.Filled.PlayCircle)"
+                                                       Size="Size.Small" OnClick="@(() => ToggleAsync(t))" />
+                                    </MudTooltip>
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => RotateAsync(t))">轮换</MudButton>
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="@(() => DeleteAsync(t))">删除</MudButton>
+                                </td>
+                            </tr>
+                        }
+                        @if (_tokens.Count == 0)
+                        {
+                            <tr><td colspan="7" class="tool-empty">还没有令牌。上面填个名字、选个有效期就能建。</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+</section>
+
+@code {
+    private string _backupPassword = "";
+    private byte[]? _backupBytes;
+    private IBrowserFile? _restoreFile;
+    private string _restorePassword = "";
+    private bool _wipeBeforeRestore;
+    private string? _restoreResult;
+    private bool _busy;
+
+    private string _pcapFilter = "tcp";
+    private string _newTokenName = "";
+    private int _newTokenDays = 0;
+    private readonly HashSet<string> _newScopes = new(StringComparer.OrdinalIgnoreCase) { "summary", "nodes", "customers", "usage" };
+    private string? _newToken;
+    private IReadOnlyList<ApiTokenService.Row> _tokens = [];
+
+    protected override async Task OnInitializedAsync() => await LoadTokensAsync();
+
+    private async Task LoadTokensAsync() => _tokens = await ApiTokens.ListAsync(CancellationToken.None);
+
+    private async Task ExportAsync()
+    {
+        _busy = true;
+        try
+        {
+            _backupBytes = await Backup.ExportAsync(_backupPassword, CancellationToken.None);
+            Snackbar.Add($"备份包已生成（{_backupBytes.Length / 1024} KB），点右边链接下载", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally { _busy = false; }
+    }
+
+    private void OnBackupPicked(IBrowserFile file) => _restoreFile = file;
+
+    private async Task RestoreAsync()
+    {
+        if (_restoreFile is null) return;
+        _busy = true;
+        _restoreResult = null;
+        try
+        {
+            using var ms = new MemoryStream();
+            await _restoreFile.OpenReadStream(32 * 1024 * 1024).CopyToAsync(ms);
+            var result = await Backup.ImportAsync(ms.ToArray(), _restorePassword, _wipeBeforeRestore, CancellationToken.None);
+            _restoreResult = $"恢复完成：备份版本 {result.Version}（导出时间 {result.ExportedAt.ToLocalTime():yyyy-MM-dd HH:mm}），" +
+                             $"节点 {result.Entries} 个、客户 {result.Customers} 个、流量记录 {result.TrafficRows} 条。节点已标记待下发。";
+            Snackbar.Add("恢复完成，刷新页看看", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally { _busy = false; }
+    }
+
+    private Task StartPcapAsync()
+    {
+        try
+        {
+            var job = Pcap.Start(_pcapFilter);
+            if (job.Error is not null) Snackbar.Add(job.Error, Severity.Error);
+            else Snackbar.Add("已开始抓包，30 秒后可以下载", Severity.Info);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Warning); }
+        return Task.CompletedTask;
+    }
+
+    private bool IsScope(string key) => _newScopes.Contains(key);
+
+    private void ToggleScope(string key)
+    {
+        if (!_newScopes.Remove(key)) _newScopes.Add(key);
+    }
+
+    private async Task CreateTokenAsync()
+    {
+        try
+        {
+            if (_newScopes.Count == 0) { Snackbar.Add("至少选一项权限", Severity.Warning); return; }
+            var row = await ApiTokens.CreateAsync(_newTokenName, _newTokenDays is > 0 ? _newTokenDays : null, _newScopes, CancellationToken.None);
+            _newToken = row.Token;
+            _newTokenName = "";
+            await LoadTokensAsync();
+            Snackbar.Add("令牌已创建，复制保存好", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task CopyTokenAsync()
+    {
+        if (_newToken is null) return;
+        try { await JS.InvokeVoidAsync("exitlinkCopy", _newToken); Snackbar.Add("已复制", Severity.Success); }
+        catch { Snackbar.Add("浏览器不让复制，手动选中上面的令牌文本", Severity.Warning); }
+    }
+
+    private string BaseUrl => new Uri(Nav.Uri).GetLeftPart(UriPartial.Authority);
+
+    private async Task CopyCurlAsync()
+    {
+        if (_newToken is null) return;
+        try { await JS.InvokeVoidAsync("exitlinkCopy", $"curl -H \"Authorization: Bearer {_newToken}\" {BaseUrl}/api/v1/summary"); Snackbar.Add("命令已复制", Severity.Success); }
+        catch { Snackbar.Add("浏览器不让复制，手动选中命令", Severity.Warning); }
+    }
+
+    private async Task CopyRowAsync(ApiTokenService.Row row)
+    {
+        try { await JS.InvokeVoidAsync("exitlinkCopy", row.Token); Snackbar.Add($"「{row.Name}」的令牌已复制", Severity.Success); }
+        catch { Snackbar.Add("浏览器不让复制，先轮换一次拿到明文", Severity.Warning); }
+    }
+
+    private async Task RotateAsync(ApiTokenService.Row row)
+    {
+        var ok = await Dialogs.ShowMessageBox("轮换令牌",
+            $"给「{row.Name}」换一个新值？旧值立刻失效，正在用它的脚本要改成新的。",
+            yesText: "轮换", cancelText: "取消");
+        if (ok != true) return;
+        try
+        {
+            _newToken = await ApiTokens.RotateAsync(row.Id, CancellationToken.None);
+            await LoadTokensAsync();
+            Snackbar.Add("已轮换，新令牌见上方绿色提示条", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task ToggleAsync(ApiTokenService.Row row)
+    {
+        await ApiTokens.SetEnabledAsync(row.Id, !row.Enabled, CancellationToken.None);
+        await LoadTokensAsync();
+    }
+
+    private async Task DeleteAsync(ApiTokenService.Row row)
+    {
+        var ok = await Dialogs.ShowMessageBox("删除令牌", $"删除「{row.Name}」？用它的脚本会立刻 401。",
+            yesText: "删除", cancelText: "取消");
+        if (ok != true) return;
+        await ApiTokens.DeleteAsync(row.Id, CancellationToken.None);
+        await LoadTokensAsync();
+        Snackbar.Add("已删除", Severity.Success);
+    }
+
+    private static string Mask(string token) => token.Length <= 12 ? token : token[..8] + "…" + token[^4..];
+
+    private static string Mask2(string token) => token.Length <= 16 ? token : token[..6] + "…" + token[^4..];
+}

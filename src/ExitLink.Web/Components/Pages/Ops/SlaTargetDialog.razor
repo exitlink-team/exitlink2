@@ -1,0 +1,47 @@
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.TrackChanges" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">分组 SLA 目标</div>
+                <div class="dlg-sub">@Group</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudNumericField @bind-Value="_target" T="double" Label="目标可用率 %" Variant="Variant.Outlined"
+                         Margin="Margin.Dense" Min="0" Max="100" HideSpinButtons="true" Class="fld-160" />
+        <div class="d-flex gap-2 mt-2 mb-2">
+            @foreach (var v in new[] { 99.0, 99.5, 99.9 })
+            {
+                <MudButton Size="Size.Small" Variant="@(Math.Abs(_target - v) < 0.001 ? Variant.Filled : Variant.Outlined)"
+                           OnClick="() => _target = v">@v%</MudButton>
+            }
+        </div>
+        <MudTextField @bind-Value="_note" T="string" Label="备注（为什么定这个目标）" Variant="Variant.Outlined"
+                      Margin="Margin.Dense" MaxLength="200" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="() => Dialog.Cancel()">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                   OnClick="() => Dialog.Close(DialogResult.Ok(new SlaTargetResult(_target, _note)))">保存</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public string Group { get; set; } = "";
+    [Parameter] public double Target { get; set; } = 99;
+    [Parameter] public string? Note { get; set; }
+
+    private double _target;
+    private string? _note;
+
+    protected override void OnParametersSet()
+    {
+        _target = Target;
+        _note = Note;
+    }
+}

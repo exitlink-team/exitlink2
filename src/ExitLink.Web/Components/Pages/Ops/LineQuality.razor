@@ -1,0 +1,239 @@
+@page "/ops/line-quality"
+@attribute [Authorize]
+@using ExitLink.Web.Services
+@inject LineQualityService Quality
+@inject ISnackbar Snackbar
+
+<PageTitle>线路质量 · ExitLink</PageTitle>
+
+<div class="ops-page-head">
+    <div>
+        <MudText Typo="Typo.h5">线路质量</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">
+            按运营商分组看「稳不稳、慢不慢」：握手成功率、P95 耗时、慢请求数都来自现成日志，不用额外布点。
+        </MudText>
+    </div>
+    <div class="d-flex gap-2 align-center">
+        <div class="seg-toggle lqg-range">
+            @foreach (var (h, label) in Ranges)
+            {
+                <button type="button" class="seg-btn @(_hours == h ? "seg-btn-on" : "")" @onclick="() => SetHoursAsync(h)">@label</button>
+            }
+        </div>
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh"
+                   OnClick="LoadAsync">刷新</MudButton>
+    </div>
+</div>
+
+@if (_report is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+}
+else
+{
+    <div class="lqg-summary">
+        <div class="lqg-tile">
+            <span class="lqg-tile-label">线路分组</span>
+            <span class="lqg-tile-value">@_report.Carriers.Count<em>组</em></span>
+            <span class="lqg-tile-hint">@_report.Entries.Count(e => e.Status == "Enabled") 个启用节点</span>
+        </div>
+        <div class="lqg-tile">
+            <span class="lqg-tile-label">整体握手成功率</span>
+            <span class="lqg-tile-value @(Handshake is { } hs && hs < 95 ? "is-warn" : "")">
+                @(Handshake is { } h2 ? h2.ToString("0.0") + "%" : "—")
+            </span>
+            <span class="lqg-tile-hint">成功 @_report.Carriers.Sum(c => c.HandshakeOk) / 失败 @_report.Carriers.Sum(c => c.HandshakeFail)</span>
+        </div>
+        <div class="lqg-tile">
+            <span class="lqg-tile-label">慢请求（≥3 秒）</span>
+            <span class="lqg-tile-value @(SlowTotal > 0 ? "is-warn" : "")">@SlowTotal<em>次</em></span>
+            <span class="lqg-tile-hint">单次 TCP + TLS 合计超 3 秒</span>
+        </div>
+        <div class="lqg-tile">
+            <span class="lqg-tile-label">样本量</span>
+            <span class="lqg-tile-value">@_report.TotalSamples<em>条</em></span>
+            <span class="lqg-tile-hint">窗口 @RangeLabel(_report.Hours)</span>
+        </div>
+    </div>
+
+    <div class="lqg-grid">
+        @foreach (var c in _report.Carriers)
+        {
+            var empty = c.Probed == 0 && c.HandshakeOk + c.HandshakeFail == 0;
+            var tone = empty ? "none" : c.AvailPercent >= 99 ? "good" : c.AvailPercent >= 95 ? "mid" : "bad";
+            <div class="lqg-card is-@tone">
+                <div class="lqg-card-top">
+                    <span class="lqg-dot"></span>
+                    <span class="lqg-name">@CarrierLabel(c.Carrier)</span>
+                    <span class="lqg-count">@c.Enabled / @c.Nodes 个启用</span>
+                </div>
+                @if (empty)
+                {
+                    <div class="lqg-empty">
+                        <div>这个分组还没有探测和握手记录</div>
+                        <div class="lqg-empty-hint">
+                            @if (c.Carrier == LineQualityService.Unlabeled)
+                            {
+                                <span>在节点备注里写「电信 / 联通 / 移动」就会自动归到对应线路。</span>
+                            }
+                            else
+                            {
+                                <span>节点跑起来有客户接入后这里才有数。</span>
+                            }
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="lqg-meter">
+                        <div class="lqg-meter-bar"><i style="width:@Math.Clamp(c.AvailPercent == 0 ? (c.HandshakePercent ?? 0) : c.AvailPercent, 0, 100).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)%"></i></div>
+                        <span class="lqg-meter-text">@(c.Probed > 0 ? $"可用 {c.Ok}/{c.Probed}" : "无探测记录")</span>
+                    </div>
+                    <div class="lqg-metrics">
+                        <div><span>平均</span><b>@(c.AvgMs == 0 ? "—" : c.AvgMs + " ms")</b></div>
+                        <div><span>P95</span><b class="@(c.P95Ms >= 3000 ? "is-warn" : "")">@(c.P95Ms == 0 ? "—" : c.P95Ms + " ms")</b></div>
+                        <div><span>握手</span><b class="@(c.HandshakePercent is { } hp && hp < 95 ? "is-warn" : "")">@(c.HandshakePercent is { } h ? h.ToString("0.0") + "%" : "—")</b></div>
+                        <div><span>慢请求</span><b class="@(c.Slow > 0 ? "is-warn" : "")">@c.Slow</b></div>
+                    </div>
+                }
+            </div>
+        }
+        @if (_report.Carriers.Count == 0)
+        {
+            <div class="ui-card"><div class="dlg-empty">还没有节点。</div></div>
+        }
+    </div>
+
+    <div class="ui-card mt-4">
+        <div class="ui-card-head">
+            <div>
+                <div class="ui-card-title">节点明细</div>
+                <div class="ui-card-sub">按运营商分组后逐个看；「慢」= 单次 TCP + TLS 合计 ≥ 3 秒</div>
+            </div>
+        </div>
+        <div class="table-wrap">
+            <table class="ui-table lqg-table">
+                <thead>
+                    <tr>
+                        <th>节点</th><th style="width:96px">线路</th><th style="width:96px">最近检测</th>
+                        <th style="width:92px">延迟</th><th style="width:96px">P95</th>
+                        <th style="width:150px">握手成功率</th><th style="width:86px">慢请求</th><th>失败原因</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var e in _report.Entries
+                        .OrderBy(x => x.Carrier == LineQualityService.Unlabeled ? 1 : 0)
+                        .ThenBy(x => x.Carrier).ThenBy(x => x.Id))
+                    {
+                        <tr>
+                            <td>
+                                <b>#@e.Id</b> @e.Name
+                                <div class="ui-mono ui-dim">@e.Endpoint</div>
+                            </td>
+                            <td>
+                                <span class="lqg-tag is-@(e.Carrier == LineQualityService.Unlabeled ? "none" : "set")">@CarrierLabel(e.Carrier)</span>
+                            </td>
+                            <td>
+                                @if (e.LastOk is null) { <span class="ui-dim">未检测</span> }
+                                else if (e.LastOk == true) { <span class="pill pill-ok">可用</span> }
+                                else { <span class="pill pill-bad">不可用</span> }
+                            </td>
+                            <td class="ui-mono">@(e.LastMs is { } ms && ms > 0 ? ms + " ms" : "—")</td>
+                            <td class="ui-mono @(e.P95Ms >= 3000 ? "lq-warn" : "")">@(e.P95Ms == 0 ? "—" : e.P95Ms + " ms")</td>
+                            <td>
+                                @if (e.HandshakePercent is { } h)
+                                {
+                                    <div class="lqg-hs">
+                                        <div class="lqg-hs-bar"><i class="@(h < 95 ? "is-warn" : "")" style="width:@Math.Clamp(h, 0, 100).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)%"></i></div>
+                                        <span class="@(h < 95 ? "is-warn" : "")">@h.ToString("0.0")%</span>
+                                        <em>@e.HandshakeOk/@(e.HandshakeOk + e.HandshakeFail)</em>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <span class="ui-dim">—</span>
+                                }
+                            </td>
+                            <td class="ui-mono @(e.Slow > 0 ? "lq-warn" : "")">@e.Slow</td>
+                            <td class="ui-dim lqg-err" title="@e.LastError">@(string.IsNullOrWhiteSpace(e.LastError) ? "—" : e.LastError)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="ui-card mt-4">
+        <div class="ui-card-head">
+            <div>
+                <div class="ui-card-title">客户实时负载</div>
+                <div class="ui-card-sub">近 1 分钟的接入连接数（来自代理日志）；超过客户自己的并发上限会标红并推告警</div>
+            </div>
+        </div>
+        @if (_report.Loads.Count == 0)
+        {
+            <div class="dlg-empty">近 1 分钟没有客户接入，或者还没开代理日志采集。</div>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="ui-table">
+                    <thead>
+                        <tr><th>客户</th><th style="width:120px">近 1 分钟连接</th><th style="width:100px">QPS</th><th style="width:120px">上限</th><th>状态</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var l in _report.Loads)
+                        {
+                            <tr>
+                                <td class="lq-name-cell">@l.Name</td>
+                                <td class="lq-num">@l.Conn1m</td>
+                                <td class="lq-num">@l.Qps.ToString("0.0")</td>
+                                <td class="lq-num">@(l.Limit is { } lim ? lim.ToString() : "不限")</td>
+                                <td>@if (l.OverLimit) { <span class="pill pill-bad">超上限</span> } else { <span class="pill pill-ok">正常</span> }</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private static readonly (int Hours, string Label)[] Ranges = [(1, "1 小时"), (6, "6 小时"), (24, "24 小时"), (168, "7 天")];
+
+    private int _hours = 24;
+    private LineQualityReport? _report;
+
+    private double? Handshake => _report?.Carriers.Sum(c => c.HandshakeOk + c.HandshakeFail) is { } total && total > 0
+        ? _report!.Carriers.Sum(c => c.HandshakeOk) * 100d / total
+        : null;
+
+    private int SlowTotal => _report?.Carriers.Sum(c => c.Slow) ?? 0;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task SetHoursAsync(int hours)
+    {
+        if (_hours == hours) return;
+        _hours = hours;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try { _report = await Quality.BuildAsync(_hours, CancellationToken.None); }
+        catch (Exception ex) { Snackbar.Add("读取失败：" + ex.Message, Severity.Error); }
+    }
+
+    private static string RangeLabel(int hours) => hours switch
+    {
+        1 => "近 1 小时",
+        6 => "近 6 小时",
+        24 => "近 24 小时",
+        168 => "近 7 天",
+        _ => $"近 {hours} 小时"
+    };
+
+    private static string CarrierLabel(string carrier) => carrier == LineQualityService.Unlabeled ? "未标注" : carrier;
+}

@@ -1,0 +1,98 @@
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.Tune" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">批量设置配额 / 到期</div>
+                <div class="dlg-sub">一次改一整批客户，没勾的项保持原样</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary mb-3">
+            这一次改 @Count 个客户。哪一项不勾就不动；配额填 0 表示改成不限。
+        </MudText>
+        <div class="d-flex align-center gap-2 mb-1">
+            <MudCheckBox T="bool" @bind-Value="_changeQuota" Dense="true" Color="Color.Primary" />
+            <MudNumericField @bind-Value="_quota" T="double?" Label="总配额 GB" Variant="Variant.Outlined" HelperText="0 = 不限"
+                             Min="0" HideSpinButtons="true" Disabled="@(!_changeQuota)" Class="cust-quota-field" />
+        </div>
+        <div class="d-flex align-center gap-2 mb-1">
+            <MudCheckBox T="bool" @bind-Value="_changeExpiry" Dense="true" Color="Color.Primary" />
+            <MudDatePicker @bind-Date="_expiryDate" Label="到期日期（北京）" Variant="Variant.Outlined"
+                           Margin="Margin.Dense" Disabled="@(!_changeExpiry)" Class="cust-expiry-date"
+                           DateFormat="yyyy-MM-dd" />
+            <MudTimePicker @bind-Time="_expiryTime" Label="时刻" Variant="Variant.Outlined"
+                           Margin="Margin.Dense" Disabled="@(!_changeExpiry)" Class="cust-expiry-time"
+                           TimeFormat="HH:mm" />
+        </div>
+        <div class="d-flex align-center gap-2 mt-1 mb-1">
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => Bump(7)">+7 天</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => Bump(30)">+30 天</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => Bump(90)">+90 天</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.EventBusy"
+                       OnClick="ClearExpiry">改成长期</MudButton>
+        </div>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary mt-1">
+            @ExpiryPreview。到期时间精确到分钟；客户到期比节点到期早时，列表和自助页按更早的那个显示。
+        </MudText>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Submit" Disabled="@(!_changeQuota && !_changeExpiry)">
+            应用到 @Count 个客户
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public int Count { get; set; }
+
+    private bool _changeQuota = true;
+    private bool _changeExpiry;
+    private double? _quota;
+    private DateTime? _expiryDate;
+    private TimeSpan? _expiryTime = new(23, 59, 0);
+
+    private static readonly TimeSpan Hours8 = TimeSpan.FromHours(8);
+
+    private string ExpiryPreview => !_changeExpiry
+        ? "到期时间不动"
+        : _expiryDate is { } d
+            ? $"这批客户统一到 {(d.Date + (_expiryTime ?? new TimeSpan(23, 59, 0))):yyyy-MM-dd HH:mm} 到期"
+            : "这批客户改成长期有效";
+
+    private void Bump(int days)
+    {
+        _changeExpiry = true;
+        var baseDate = _expiryDate ?? DateTime.UtcNow.Add(Hours8).Date;
+        _expiryDate = baseDate.AddDays(days);
+        _expiryTime ??= new TimeSpan(23, 59, 0);
+    }
+
+    private void ClearExpiry()
+    {
+        _changeExpiry = true;
+        _expiryDate = null;
+        _expiryTime = new TimeSpan(23, 59, 0);
+    }
+
+    private DateTime? BuildExpiryUtc()
+    {
+        if (_expiryDate is not { } date) return null;
+        var panelLocal = DateTime.SpecifyKind(date.Date + (_expiryTime ?? new TimeSpan(23, 59, 0)), DateTimeKind.Unspecified);
+        return DateTime.SpecifyKind(panelLocal - Hours8, DateTimeKind.Utc);
+    }
+
+    private void Cancel() => Dialog.Cancel();
+
+    private void Submit()
+    {
+        Dialog.Close(DialogResult.Ok(new CustomerBatchQuotaResult(
+            _changeQuota, _changeQuota ? _quota : null,
+            _changeExpiry, _changeExpiry ? BuildExpiryUtc() : null)));
+    }
+}

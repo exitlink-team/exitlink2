@@ -1,0 +1,201 @@
+@page "/check"
+@layout EmptyLayout
+@attribute [Authorize]
+@using ExitLink.Application.Data
+@using ExitLink.Domain.Enums
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject ExitLink.Web.Services.SelfCheckService SelfCheck
+@inject AuthenticationStateProvider AuthState
+@inject ExitLink.Application.Security.IRoleService RoleGate
+@inject NavigationManager Nav
+
+<PageTitle>客户端自测 · ExitLink</PageTitle>
+
+<div class="me-page chk-page">
+    @if (_checking)
+    {
+        <MudPaper Elevation="0" Class="me-card chk-card">
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+            <MudText Typo="Typo.body2" Class="mt-3 mud-text-secondary">正在校验权限…</MudText>
+        </MudPaper>
+    }
+    else if (!_allowed)
+    {
+        <MudPaper Elevation="0" Class="me-card chk-card me-card-empty">
+            <MudIcon Icon="@Icons.Material.Filled.Lock" Style="font-size:44px;color:#94a3b8" />
+            <MudText Typo="Typo.h6" Class="mt-2">这个页面没有对你的账号开放</MudText>
+            <MudText Typo="Typo.body2" Class="mud-text-secondary mt-1">
+                客户端自测属于「客户端自测」板块。当前账号（@(_me is null ? "未登录" : _me) · @(_role ?? "未知角色")）没有勾选它，
+                需要管理员在「用户与角色 → 编辑角色」里把「客户端自测」勾上。
+            </MudText>
+        </MudPaper>
+    }
+    else
+    {
+        <MudPaper Elevation="0" Class="me-card chk-card">
+            <div class="me-head">
+                <div>
+                    <div class="me-eyebrow">诊断工具</div>
+                    <div class="me-name">客户端自测</div>
+                </div>
+                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">服务器侧代跑</MudChip>
+            </div>
+
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                把一个订阅地址（或地址最后那段 token）粘进来，服务器会用自己的入站代理跑一次外网请求。
+                这条链路通了，说明账号密码、端口、出站都没问题；连不上再对照错误提示排查。
+            </MudText>
+
+            <div class="chk-form">
+                <MudTextField @bind-Value="_input" T="string" Label="订阅地址或 token" Variant="Variant.Outlined"
+                              Placeholder="https://面板地址/sub/abc123… 或直接填 abc123…" Immediate="true"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Link"
+                              Class="chk-input" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="RunAsync" Disabled="_running"
+                           StartIcon="@Icons.Material.Filled.PlayArrow" Class="chk-run">
+                    @(_running ? "测试中…" : "开始测试")
+                </MudButton>
+            </div>
+
+            @if (_running)
+            {
+                <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mt-2" />
+            }
+
+            @if (_error is not null)
+            {
+                <div class="chk-alert">
+                    <MudIcon Icon="@Icons.Material.Filled.ErrorOutline" Size="Size.Small" />
+                    <span>@_error</span>
+                </div>
+            }
+
+            @if (_results.Count > 0)
+            {
+                <div class="chk-summary">
+                    <span class="chk-summary-title">测试对象：@_alias</span>
+                    <span class="pill @(_allOk ? "pill-ok" : "pill-bad")">@(_allOk ? "链路正常" : "有协议不通")</span>
+                </div>
+                <div class="table-wrap">
+                    <table class="ui-table">
+                        <thead>
+                            <tr><th>协议</th><th style="width:110px">结果</th><th style="width:110px">耗时</th><th>说明</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var r in _results)
+                            {
+                                <tr>
+                                    <td><b>@r.Protocol</b></td>
+                                    <td>
+                                        @if (r.Ok) { <span class="pill pill-ok">通</span> }
+                                        else { <span class="pill pill-bad">不通</span> }
+                                    </td>
+                                    <td class="ui-mono">@r.Ms ms</td>
+                                    <td class="ui-dim">@r.Error</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div class="me-foot">
+                    VLESS / VMess 需要真实客户端协议栈，这里只验证端口在监听；测通了再用客户端连一次确认。
+                </div>
+            }
+        </MudPaper>
+    }
+</div>
+
+@code {
+    private sealed record Row(string Protocol, bool Ok, long Ms, string Error);
+
+    private string _input = string.Empty;
+    private bool _running;
+    private bool _checking = true;
+    private bool _allowed;
+    private string? _me;
+    private string? _role;
+    private string? _error;
+    private string _alias = string.Empty;
+    private List<Row> _results = new();
+
+    private bool _allOk => _results.Count > 0 && _results.All(r => r.Ok);
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var state = await AuthState.GetAuthenticationStateAsync();
+            _me = state.User.Identity?.Name;
+            if (!string.IsNullOrEmpty(_me))
+            {
+                var (role, perms) = await RoleGate.ResolveAsync(_me, CancellationToken.None);
+                _role = role;
+                _allowed = perms.Contains("check");
+            }
+        }
+        catch { /* 读不到权限就按没权限处理，宁可不给看 */ }
+        _checking = false;
+    }
+
+    private async Task RunAsync()
+    {
+        _error = null;
+        _results = new();
+        var token = ExtractToken(_input);
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            _error = "请输入订阅地址或 token";
+            return;
+        }
+
+        _running = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var sub = await db.Subscriptions.AsNoTracking().FirstOrDefaultAsync(s => s.Token == token && s.Enabled);
+            if (sub is null)
+            {
+                _error = "订阅不存在或已停用，请让管理员在面板「运维中心 → 订阅链接」里确认";
+                return;
+            }
+
+            var entry = sub.IpEntryId is { } only
+                ? await db.IpEntries.AsNoTracking().FirstOrDefaultAsync(e => e.Id == only)
+                : await db.IpEntries.AsNoTracking().Where(e => e.Status == EntryStatus.Enabled)
+                    .OrderBy(e => e.Id).FirstOrDefaultAsync();
+            if (entry is null)
+            {
+                _error = "这个订阅当前没有可用的节点（节点都被停用了）";
+                return;
+            }
+
+            var (alias, results) = await SelfCheck.CheckEntryAsync(entry, CancellationToken.None);
+            _alias = alias;
+            _results = results.Select(r => new Row(r.ProtocolName, r.Ok, r.ElapsedMs, r.Error ?? "链路正常")).ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = "测试失败：" + ex.Message;
+        }
+        finally
+        {
+            _running = false;
+        }
+    }
+
+    private static string ExtractToken(string? raw)
+    {
+        var value = raw?.Trim() ?? string.Empty;
+        if (value.Length == 0) return string.Empty;
+        var marker = value.IndexOf("/sub/", StringComparison.OrdinalIgnoreCase);
+        if (marker >= 0)
+        {
+            var rest = value[(marker + 5)..];
+            var cut = rest.IndexOfAny(['/', '?', '#']);
+            return cut >= 0 ? rest[..cut] : rest;
+        }
+        var slash = value.LastIndexOf('/');
+        return slash >= 0 ? value[(slash + 1)..] : value;
+    }
+}

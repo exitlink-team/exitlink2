@@ -1,0 +1,411 @@
+@page "/me/{Token}"
+@attribute [AllowAnonymous]
+@layout EmptyLayout
+@using ExitLink.Application.Ops
+@using QRCoder
+@using MudBlazor
+@inject IOpsService Ops
+@inject ICustomerService CustomersSvc
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+@inject ExitLink.Application.Ops.IRenewalService Renewals
+@inject IDbContextFactory<ExitLink.Application.Data.AppDbContext> DbFactory
+@using ExitLink.Application.Data
+@using Microsoft.EntityFrameworkCore
+
+<PageTitle>我的流量 · ExitLink</PageTitle>
+
+<div class="me-page">
+    @if (_loading)
+    {
+        <MudPaper Elevation="0" Class="me-card">
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+            <MudText Typo="Typo.body2" Class="mt-3 mud-text-secondary">正在读取用量…</MudText>
+        </MudPaper>
+    }
+    else if (_info is null)
+    {
+        <MudPaper Elevation="0" Class="me-card me-card-empty">
+            <MudIcon Icon="@Icons.Material.Filled.LinkOff" Style="font-size:44px;color:#94a3b8" />
+            <MudText Typo="Typo.h6" Class="mt-2">这个地址打不开</MudText>
+            <MudText Typo="Typo.body2" Class="mud-text-secondary mt-1">
+                订阅可能已被管理员重置或停用。请找服务商要一条新的自助地址，或者直接用原来的订阅链接。
+            </MudText>
+        </MudPaper>
+    }
+    else
+    {
+        <MudPaper Elevation="0" Class="me-card">
+            <div class="me-head">
+                <div>
+                    <div class="me-eyebrow">我的流量</div>
+                    <div class="me-name">@_info.Name</div>
+                </div>
+                <MudChip T="string" Size="Size.Small" Color="@(_expired ? Color.Error : Color.Success)">
+                    @(_expired ? "已到期" : "正常使用")
+                </MudChip>
+            </div>
+
+            <div class="me-gauge">
+                @if (_info.QuotaBytes is { } quota && quota > 0)
+                {
+                    <MudChart ChartType="ChartType.Donut" Width="150px" Height="150px"
+                              InputData="@_chartData" ChartOptions="_chartOptions" />
+                }
+                <div class="me-gauge-text">
+                    @if (_info.QuotaBytes is { } q && q > 0)
+                    {
+                        <div class="me-remain">@Gb(_remain)</div>
+                        <div class="me-remain-label">剩余可用</div>
+                        <div class="me-used">已用 @Gb(_used) / 共 @Gb(q)</div>
+                    }
+                    else
+                    {
+                        <div class="me-remain">@Gb(_used)</div>
+                        <div class="me-remain-label">累计已用（不限量）</div>
+                    }
+                </div>
+            </div>
+
+            <MudGrid Spacing="2" Class="mt-2">
+                <MudItem xs="6">
+                    <div class="me-stat">
+                        <div class="me-stat-label">到期时间</div>
+                        <div class="me-stat-value @(_expired ? "me-warn" : "")">
+                            @(_info.ExpiresAt is { } e ? e.Add(PanelOffset).ToString("yyyy-MM-dd HH:mm") : "长期有效")
+                        </div>
+                        <div class="me-stat-hint">@ExpiryHint()</div>
+                    </div>
+                </MudItem>
+                <MudItem xs="6">
+                    <div class="me-stat">
+                        <div class="me-stat-label">可用节点</div>
+                        <div class="me-stat-value">@_info.Nodes 个</div>
+                        <div class="me-stat-hint">@(_info.LastUsedAt is { } t ? "上次拉取 " + t.Add(PanelOffset).ToString("MM-dd HH:mm") : "还没拉取过订阅")</div>
+                    </div>
+                </MudItem>
+            </MudGrid>
+
+            @if (_info.ExpiresAt is { } exp && !_expired && (exp - DateTime.UtcNow).TotalDays <= 7)
+            {
+                <div class="me-banner">
+                    <MudIcon Icon="@Icons.Material.Filled.EventBusy" Size="Size.Small" />
+                    <span>@((exp - DateTime.UtcNow).TotalDays <= 1 ? "今天/明天就到期了" : $"还有 {(int)(exp - DateTime.UtcNow).TotalDays} 天到期")，到期后节点会同时停用，续费后才恢复。</span>
+                </div>
+            }
+
+            <div class="me-curve">
+                <div class="me-curve-head">
+                    <span class="me-curve-title">近 14 天用量</span>
+                    <span class="me-curve-sub">@(_seriesTotal > 0 ? $"合计 {Gb(_seriesTotal)} · 每日用量按 {_unit}" : "还没有流量记录")</span>
+                </div>
+                @if (_seriesTotal > 0)
+                {
+                    <MudChart ChartType="ChartType.Bar" ChartSeries="@_series" XAxisLabels="@_labels" Width="100%" Height="160px"
+                              ChartOptions="@_seriesOptions" />
+                }
+                else
+                {
+                    <div class="me-curve-empty">过一个小时再来，这里会按天画出你用了多少。</div>
+                }
+            </div>
+
+            @if (_info.NodeAliases.Count > 0)
+            {
+                <div class="me-nodes">
+                    @foreach (var alias in _info.NodeAliases)
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@alias</MudChip>
+                    }
+                </div>
+            }
+
+            <div class="me-actions">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CopySubAsync"
+                           StartIcon="@Icons.Material.Filled.ContentCopy">复制订阅地址</MudButton>
+                @if (_info.CustomerId is { })
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Warning" OnClick="AskRenewAsync"
+                               StartIcon="@Icons.Material.Filled.Autorenew" Disabled="_renewBusy">申请续费</MudButton>
+                }
+                <MudButton Variant="Variant.Outlined" Href="@SubUrl" Target="_blank"
+                           StartIcon="@Icons.Material.Filled.Download">通用订阅</MudButton>
+                <MudButton Variant="Variant.Outlined" Href="@(SubUrl + "/clash")" Target="_blank"
+                           StartIcon="@Icons.Material.Filled.Link">Clash 配置</MudButton>
+            </div>
+
+            <div class="me-qr">
+                <img src="@_qr" alt="订阅二维码" width="150" height="150" />
+                <div class="me-qr-hint">手机客户端扫码导入；换设备重新扫一次即可</div>
+            </div>
+        </MudPaper>
+
+        @if (_renewDone)
+        {
+            <MudPaper Elevation="0" Class="me-card me-renew-done">
+                <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Style="color:#16a34a" />
+                <div>
+                    <div class="me-renew-title">已经告诉服务商了</div>
+                    <div class="me-renew-sub">收到申请后一般会在营业时间内回复你；着急可以再用平时联系的渠道催一下。</div>
+                </div>
+            </MudPaper>
+        }
+
+        <MudPaper Elevation="0" Class="me-card">
+            <div class="me-ticket-head">
+                <div>
+                    <div class="me-ticket-title">遇到问题？提交工单</div>
+                    <div class="me-ticket-sub">连不上、速度慢、某个网站打不开，写一句就行；服务商在面板里回复。</div>
+                </div>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_ticketNote))
+            {
+                <div class="me-ticket-note">@_ticketNote</div>
+            }
+            <div class="me-ticket-form">
+                <MudTextField @bind-Value="_ticketSubject" Label="一句话说问题" MaxLength="120" Immediate="true"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="me-ticket-subject"
+                              Placeholder="例：晚上 8 点后 YouTube 一直转圈" />
+                <MudTextField @bind-Value="_ticketBody" Label="补充说明（可留空）" Lines="3" MaxLength="1200"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="me-ticket-body" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_ticketBusy"
+                           StartIcon="@Icons.Material.Filled.SupportAgent" OnClick="SubmitTicketAsync">
+                    @(_ticketBusy ? "提交中…" : "提交工单")
+                </MudButton>
+            </div>
+            @if (_tickets.Count > 0)
+            {
+                <div class="me-ticket-list">
+                    @foreach (var t in _tickets)
+                    {
+                        <div class="me-ticket-row">
+                            <div class="me-ticket-row-head">
+                                <span class="me-ticket-status @(t.Status == 1 ? "is-replied" : t.Status == 2 ? "is-closed" : "")">
+                                    @(t.Status == 1 ? "已回复" : t.Status == 2 ? "已关闭" : "等待处理")
+                                </span>
+                                <span class="me-ticket-subject">@t.Subject</span>
+                                <span class="me-ticket-time">@t.CreatedAt.Add(PanelOffset).ToString("MM-dd HH:mm")</span>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(t.Reply))
+                            {
+                                <div class="me-ticket-reply">服务商回复：@t.Reply</div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </MudPaper>
+
+        <div class="me-foot">
+            用量按上下行合计统计，每小时刷新一次。到期或流量用尽后节点会自动停用，续费后请找服务商重新启用。
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Token { get; set; } = string.Empty;
+
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
+    private SelfServiceInfo? _info;
+    private bool _loading = true;
+    private bool _expired;
+    private long _used;
+    private long _remain;
+    private double[] _chartData = [0, 1];
+    private string? _qr;
+    private string _ticketSubject = "";
+    private string _ticketBody = "";
+    private string _ticketNote = "";
+    private bool _ticketBusy;
+    private List<ExitLink.Domain.Entities.CustomerTicket> _tickets = new();
+
+    private readonly ChartOptions _chartOptions = new()
+    {
+        ChartPalette = ["#2f6fed", "#e8edf6"],
+        ShowLegend = false
+    };
+
+    private List<ChartSeries> _series = [];
+    private string[] _labels = [];
+    private long _seriesTotal;
+    private string _unit = "GB";
+    private ChartOptions _seriesOptions = new() { YAxisTicks = 4, ShowLegend = false };
+
+    private string SubUrl => new Uri(new Uri(Nav.BaseUri), $"sub/{Token}").ToString();
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _info = await Ops.GetSelfServiceAsync(Token, CancellationToken.None);
+            if (_info.CustomerId is { } tid) await LoadTicketsAsync(tid);
+        }
+        catch
+        {
+            _info = null;
+        }
+        _loading = false;
+
+        if (_info is null) return;
+
+        _used = _info.UpBytes + _info.DownBytes;
+        _expired = _info.ExpiresAt is { } e && e <= DateTime.UtcNow;
+
+        if (_info.QuotaBytes is { } quota && quota > 0)
+        {
+            _remain = Math.Max(0, quota - _used);
+            var usedPct = Math.Clamp(_used * 100d / quota, 0, 100);
+            _chartData = [usedPct, 100 - usedPct];
+        }
+
+        try
+        {
+            if (_info.CustomerId is { } cid)
+            {
+                var series = await CustomersSvc.DailySeriesAsync(cid, 14, CancellationToken.None);
+                _seriesTotal = series.Sum(x => x.Bytes);
+                if (_seriesTotal > 0)
+                {
+                    _labels = series.Select(x => x.Date.ToString("MM-dd")).ToArray();
+                    var vals = series.Select(x => x.Bytes / 1048576d).ToArray();
+                    var div2 = vals.Max() > 2048 ? 1024d : 1d;
+                    _unit = div2 > 1 ? "GB" : "MB";
+                    _series = [new ChartSeries { Name = "流量", Data = vals.Select(v => Math.Round(v / div2, 1)).ToArray() }];
+                }
+            }
+            else if (_info.EntryId is { } eid)
+            {
+                var trend = await Ops.GetEntryTrendAsync(eid, 14, CancellationToken.None);
+                _seriesTotal = trend.Sum(x => x.UpBytes + x.DownBytes);
+                if (_seriesTotal > 0)
+                {
+                    _labels = trend.Select(x => x.Date.ToString("MM-dd")).ToArray();
+                    var vals = trend.Select(x => (x.UpBytes + x.DownBytes) / 1048576d).ToArray();
+                    var div2 = vals.Max() > 2048 ? 1024d : 1d;
+                    _unit = div2 > 1 ? "GB" : "MB";
+                    _series = [new ChartSeries { Name = "流量", Data = vals.Select(v => Math.Round(v / div2, 1)).ToArray() }];
+                }
+            }
+        }
+        catch { }
+
+        using var data = QRCodeGenerator.GenerateQrCode(SubUrl, QRCodeGenerator.ECCLevel.M);
+        using var png = new PngByteQRCode(data);
+        _qr = "data:image/png;base64," + Convert.ToBase64String(png.GetGraphic(6));
+    }
+
+    private bool _renewBusy;
+    private bool _renewDone;
+
+    private async Task LoadTicketsAsync(long customerId)
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            _tickets = await db.CustomerTickets.AsNoTracking()
+                .Where(t => t.CustomerId == customerId)
+                .OrderByDescending(t => t.CreatedAt)
+                .Take(8)
+                .ToListAsync();
+        }
+        catch { _tickets = new(); }
+    }
+
+    private async Task SubmitTicketAsync()
+    {
+        if (_info?.CustomerId is not { } cid) { _ticketNote = "这个链接打不开提交，找服务商要新链接。"; return; }
+        var subject = (_ticketSubject ?? "").Trim();
+        if (subject.Length < 4) { _ticketNote = "标题写清楚点（至少 4 个字），服务商才知道你在说啥。"; return; }
+
+        _ticketBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            db.CustomerTickets.Add(new ExitLink.Domain.Entities.CustomerTicket
+            {
+                CustomerId = cid,
+                CustomerName = _info.Name ?? "",
+                Subject = subject,
+                Body = string.IsNullOrWhiteSpace(_ticketBody) ? null : _ticketBody.Trim(),
+                Status = 0,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            _ticketSubject = "";
+            _ticketBody = "";
+            _ticketNote = "已提交，服务商在面板里能看到，回复后这里会显示。";
+            await LoadTicketsAsync(cid);
+        }
+        catch (Exception ex)
+        {
+            _ticketNote = "提交失败：" + ex.Message;
+        }
+        finally { _ticketBusy = false; }
+    }
+
+    private async Task AskRenewAsync()
+    {
+        if (_info?.CustomerId is not { } cid) return;
+        var res = await Dialogs.ShowAsync<ExitLink.Web.Components.Pages.RenewAskDialog>(
+            "申请续费", new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var r = await res.Result;
+        if (r is not { Canceled: false }) return;
+
+        _renewBusy = true;
+        try
+        {
+            var note = r.Data as string;
+            var ok = await Renewals.CreateAsync(cid, note, "self", CancellationToken.None);
+            if (ok)
+            {
+                _renewDone = true;
+                Snackbar.Add("续费申请已提交", Severity.Success);
+            }
+            else Snackbar.Add("提交失败，请找服务商", Severity.Warning);
+        }
+        catch (Exception ex) { Snackbar.Add("提交失败：" + ex.Message, Severity.Error); }
+        finally { _renewBusy = false; }
+    }
+
+    private string ExpiryHint()
+    {
+        if (_info?.ExpiresAt is not { } e) return "永久可用";
+        var left = e - DateTime.UtcNow;
+        if (left <= TimeSpan.Zero) return "已到期，请联系服务商续费";
+        if (left.TotalHours < 48) return $"还剩 {Math.Max(0, (int)left.TotalHours)} 小时";
+        return $"还剩 {(int)left.TotalDays} 天";
+    }
+
+    private async Task CopySubAsync()
+    {
+        var ok = false;
+        try
+        {
+            ok = await JS.InvokeAsync<bool>("exitlinkCopy", SubUrl);
+        }
+        catch
+        {
+            ok = false;
+        }
+
+        if (ok)
+        {
+            Snackbar.Add("订阅地址已复制", Severity.Success);
+            return;
+        }
+
+        // 复制被浏览器拦下时，直接把地址摊开让人手动选，不给一句看不懂的提示。
+        var again = await Dialogs.ShowAsync<ExitLink.Web.Components.Pages.Ops.CopyTextDialog>(
+            "手动复制", new DialogParameters { ["Text"] = SubUrl, ["CanRetry"] = true },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if ((await again.Result) is { Canceled: false } && true)
+        {
+            await CopySubAsync();
+        }
+    }
+
+    private static string Gb(long bytes) => $"{bytes / 1024d / 1024 / 1024:0.##} GB";
+}

@@ -2,6 +2,7 @@
 @attribute [Authorize]
 @implements IDisposable
 @inject IOnlineSnapshotService OnlineSnapshots
+@inject MetricsHistoryService Metrics
 @inject MonitoringService Monitoring
 @inject IDialogService Dialog
 @inject ISnackbar Snackbar
@@ -28,6 +29,41 @@
             </MudSelect>
         </div>
     </div>
+
+    <MudPaper Class="dashboard-card online-trend-card" Elevation="0">
+        <div class="panel-card-head">
+            <div>
+                <div>在线人数 · 近 24 小时</div>
+                <div class="traffic-hour-sub">每小时取一次峰值，落库保留 30 天，面板或 Xray 重启都不会把曲线清空</div>
+            </div>
+            <MudIcon Icon="@Icons.Material.Filled.Timeline" Size="Size.Small" />
+        </div>
+        <div class="online-trend-body">
+            <div class="online-trend-stats">
+                <div class="online-trend-stat">
+                    <span>当前在线 IP</span>
+                    <b>@_rows.Length</b>
+                </div>
+                <div class="online-trend-stat">
+                    <span>24 小时峰值</span>
+                    <b>@Peak24Text</b>
+                </div>
+                <div class="online-trend-stat">
+                    <span>采样覆盖</span>
+                    <b>@CoverageText</b>
+                </div>
+            </div>
+            <div class="online-spark">
+                @foreach (var hour in _hours)
+                {
+                    <div class="online-spark-col" title="@hour.Hour.ToString("HH:00") · 峰值 @hour.PeakIps · 最近 @hour.LastIps">
+                        <i class="@SparkClass(hour)" style="@SparkStyle(hour)"></i>
+                        <span>@hour.Hour.ToString("HH", System.Globalization.CultureInfo.InvariantCulture)</span>
+                    </div>
+                }
+            </div>
+        </div>
+    </MudPaper>
 
     <MudPaper Class="app-toolbar" Elevation="0">
         <MudStack Row="true" Spacing="2" Class="mb-3" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
@@ -92,6 +128,27 @@
     private SourceConnection[] _rows = [];
     private int _nodeCount, _relationCount;
     private DateTimeOffset? _sampledAt;
+    private IReadOnlyList<MetricsHourPoint> _hours = [];
+
+    private int Peak24 => _hours.Count == 0 ? 0 : _hours.Max(h => h.PeakIps);
+    private string Peak24Text => _hours.Count == 0 ? "--" : Peak24.ToString();
+    private int MaxSpark => Math.Max(1, _hours.Count == 0 ? 1 : _hours.Max(h => Math.Max(h.PeakIps, h.LastIps)));
+    private int CoveredHours => _hours.Count(h => h.PeakIps > 0 || h.TotalBytes > 0);
+    private string CoverageText => _hours.Count == 0 ? "--" : $"{CoveredHours}/{_hours.Count} 小时";
+
+    private string SparkStyle(MetricsHourPoint hour)
+    {
+        var value = Math.Max(hour.PeakIps, hour.LastIps);
+        var height = value <= 0 ? 3 : Math.Clamp((int)Math.Round(value * 46d / MaxSpark), 6, 46);
+        return $"height:{height}px;";
+    }
+
+    private string SparkClass(MetricsHourPoint hour)
+    {
+        var value = Math.Max(hour.PeakIps, hour.LastIps);
+        if (value <= 0) return "is-empty";
+        return hour.LastIps >= hour.PeakIps * 0.8 ? "is-busy" : "";
+    }
 
     private IEnumerable<SourceConnection> FilteredConnections
     {
@@ -123,6 +180,7 @@
             _nodeCount = _rows.SelectMany(r => r.Nodes).DistinctBy(n => n.Id).Count();
             _relationCount = _rows.Sum(r => r.Nodes.Length);
             _sampledAt = snapshot.XrayReachable ? snapshot.SampledAt : null;
+            _hours = await Metrics.GetRecentHoursAsync(24, _page.Token);
         }
         catch (OperationCanceledException) when (_page.IsCancellationRequested) { }
         catch (Exception)

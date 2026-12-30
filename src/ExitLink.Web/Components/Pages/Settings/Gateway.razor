@@ -42,12 +42,25 @@
                                     </MudItem>
                                 }
                             </MudGrid>
-                            @if (_rows[2].Enabled)
+                            @if (Row("socks").Enabled || Row("http").Enabled || Row("https").Enabled)
                             {
-                                <MudText Typo="Typo.body2" Class="app-section-note mt-2">SOCKS5 链接包含上游账号和密码，启用节点的用户名不能重复。本机直出使用独立的随机凭据。</MudText>
+                                <MudText Typo="Typo.body2" Class="app-section-note mt-2">SOCKS5 / HTTP / HTTPS 链接包含上游账号和密码，启用节点的用户名不能重复。本机直出使用独立的随机凭据。</MudText>
                             }
                         </div>
-                        @if (_rows[0].Enabled)
+                        @if (Row("https").Enabled)
+                        {
+                            <div class="app-form-section">
+                                <div class="app-section-title">HTTPS 证书</div>
+                                <MudText Typo="Typo.body2" Class="app-section-note mb-2">
+                                    留空自动在数据目录 proxy-tls 下生成自签证书，浏览器会提示不受信任；要消除提示就填正式证书的绝对路径（fullchain 与私钥）。
+                                </MudText>
+                                <div class="form-pair mb-2">
+                                    <MudTextField @bind-Value="_httpsCertFile" Label="证书文件（cert / fullchain，PEM）" Placeholder="留空自动生成自签" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                    <MudTextField @bind-Value="_httpsKeyFile" Label="私钥文件（key，PEM）" Placeholder="留空自动生成自签" InputType="InputType.Password" autocomplete="off" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                </div>
+                            </div>
+                        }
+                        @if (Row("vless").Enabled)
                         {
                             <div class="app-form-section">
                                 <div class="app-section-title">REALITY 密钥</div>
@@ -131,9 +144,30 @@
         {
             <div class="app-form-actions gateway-save">
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Save" Disabled="@(_busy || _detecting)">@(_busy ? "正在应用…" : "保存设置")</MudButton>
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Difference" OnClick="PreviewDiffAsync"
+                           Disabled="@(_busy || _detecting || _loaded is null)">预览改动</MudButton>
                 <MudButton Variant="Variant.Outlined" OnClick="Load" Disabled="@(_busy || _detecting)">重新加载</MudButton>
-                <MudText Typo="Typo.caption" Class="app-section-note">同时保存入站配置和对外入口。</MudText>
+                <MudText Typo="Typo.caption" Class="app-section-note">同时保存入站配置和对外入口。保存前可先点「预览改动」看清楚动了哪些字段。</MudText>
             </div>
+            @if (_appliedDiff.Count > 0)
+            {
+                <MudPaper Class="cfg-diff" Elevation="0">
+                    <div class="cfg-diff-head">
+                        <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Small" Color="Color.Success" />
+                        <span>上一次保存生效了 @_appliedDiff.Count 项改动</span>
+                        <button class="cfg-diff-close" @onclick="() => _appliedDiff.Clear()">收起</button>
+                    </div>
+                    <table class="cfg-diff-table">
+                        <thead><tr><th>字段</th><th>原值</th><th>新值</th></tr></thead>
+                        <tbody>
+                            @foreach (var d in _appliedDiff)
+                            {
+                                <tr><td>@d.Field</td><td class="old">@d.Before</td><td class="new">@d.After</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </MudPaper>
+            }
         }
     }
 </section>
@@ -150,8 +184,15 @@
     };
     private GatewayConfigDto? _loaded;
     private InboundPort[] _rows = [];
+    private string _httpsCertFile = "";
+    private string _httpsKeyFile = "";
+
+    // 行为顺序固定为 vless / vmess / socks / http / https，按 tag 取比下标稳。
+    private InboundPort Row(string id)
+        => _rows.FirstOrDefault(r => r.Tag == "inbound-" + id) ?? new InboundPort("inbound-" + id, id.ToUpperInvariant(), false, "");
     private string _host = "", _template = "", _target = "", _names = "", _privateKey = "", _publicKey = "", _shortIds = "";
     private bool _busy, _detecting;
+    private List<ConfigDiffItem> _appliedDiff = [];
 
     private int _tab;
 
@@ -173,6 +214,8 @@
         _privateKey = dto.RealityPrivateKey;
         _publicKey = dto.RealityPublicKey;
         _shortIds = dto.RealityShortIds;
+        _httpsCertFile = dto.HttpsCertFile;
+        _httpsKeyFile = dto.HttpsKeyFile;
     }
 
     private void SelectPreset(RealityTargets.Preset site)
@@ -218,6 +261,71 @@
         catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
     }
 
+    private sealed record ConfigDiffItem(string Field, string Before, string After);
+
+    /// <summary>把当前表单和已保存的值逐项比一遍（v1.10 配置 diff 预览）。</summary>
+    private List<ConfigDiffItem> BuildDiff()
+    {
+        var list = new List<ConfigDiffItem>();
+        if (_loaded is null) return list;
+        var next = BuildDto();
+        void Add(string field, string? a, string? b, bool secret = false)
+        {
+            var before = secret ? (string.IsNullOrEmpty(a) ? "（空）" : "已设置") : Show(a);
+            var after = secret ? (string.IsNullOrEmpty(b) ? "（空）" : "已设置") : Show(b);
+            if (before != after) list.Add(new ConfigDiffItem(field, before, after));
+        }
+
+        Add("对外地址", _loaded.PublicHost, next.PublicHost);
+        Add("REALITY 目标", _loaded.RealityDest, next.RealityDest);
+        Add("REALITY 域名", _loaded.RealityServerNames, next.RealityServerNames);
+        Add("REALITY 私钥", _loaded.RealityPrivateKey, next.RealityPrivateKey, secret: true);
+        Add("REALITY 短 ID", _loaded.RealityShortIds, next.RealityShortIds);
+        Add("HTTPS 证书路径", _loaded.HttpsCertFile, next.HttpsCertFile);
+        Add("HTTPS 私钥路径", _loaded.HttpsKeyFile, next.HttpsKeyFile);
+        // 入站端口/开关：拿「已保存的配置」当基线，跟当前表单比
+        var savedRows = InboundPort.Read(_loaded);
+        foreach (var tag in new[] { "vless", "vmess", "socks", "http", "https" })
+        {
+            var id = "inbound-" + tag;
+            var saved = savedRows.FirstOrDefault(r => r.Tag == id);
+            if (saved is null) continue;
+            var now = Row(tag);
+            if (saved.Enabled != now.Enabled)
+                list.Add(new ConfigDiffItem($"入站 {tag.ToUpperInvariant()}", saved.Enabled ? "开启" : "关闭", now.Enabled ? "开启" : "关闭"));
+            if (saved.Port != now.Port)
+                list.Add(new ConfigDiffItem($"端口 {tag.ToUpperInvariant()}", saved.Port, now.Port));
+        }
+        if (_template != _loaded.BootstrapTemplate) list.Add(new ConfigDiffItem("入站模板", "（旧模板）", "（已修改，保存后重启 Xray 生效）"));
+        return list;
+    }
+
+    private GatewayConfigDto BuildDto() => _loaded! with
+    {
+        PublicHost = _host, BootstrapTemplate = InboundPort.Apply(_template, _rows),
+        VlessEnabled = Row("vless").Enabled, VmessEnabled = Row("vmess").Enabled,
+        SocksEnabled = Row("socks").Enabled, HttpEnabled = Row("http").Enabled, HttpsEnabled = Row("https").Enabled,
+        HttpsCertFile = _httpsCertFile, HttpsKeyFile = _httpsKeyFile,
+        RealityPrivateKey = _privateKey, RealityPublicKey = _publicKey, RealityShortIds = _shortIds,
+        RealityDest = _target, RealityServerNames = _names
+    };
+
+    private static string Show(string? value)
+        => string.IsNullOrWhiteSpace(value) ? "（空）" : (value.Length > 60 ? value[..57] + "…" : value);
+
+    private async Task PreviewDiffAsync()
+    {
+        List<ConfigDiffItem> diff;
+        try { diff = BuildDiff(); }
+        catch (Exception ex) { Snackbar.Add($"算差异时出错：{ex.Message}", Severity.Error); return; }
+        if (diff.Count == 0) { Snackbar.Add("当前表单和已保存的配置完全一致，没有改动。", Severity.Info); return; }
+        var body = string.Join("\n", diff.Select(d => $"· {d.Field}：{d.Before} → {d.After}"));
+        var ok = await Dialog.ShowMessageBox("配置差异预览",
+            $"共 {diff.Count} 项会被改写：\n\n{body}\n\n确认无误就点「保存设置」应用到 Xray。",
+            yesText: "知道了", cancelText: "继续编辑");
+        if (ok == true) _appliedDiff = diff;
+    }
+
     private async Task Save()
     {
         if (_busy || _detecting || _loaded is null) return;
@@ -227,13 +335,9 @@
         _busy = true;
         try
         {
-            await Settings.UpdateAsync(_loaded with
-            {
-                PublicHost = _host, BootstrapTemplate = InboundPort.Apply(_template, _rows),
-                VlessEnabled = _rows[0].Enabled, VmessEnabled = _rows[1].Enabled, SocksEnabled = _rows[2].Enabled,
-                RealityPrivateKey = _privateKey, RealityPublicKey = _publicKey, RealityShortIds = _shortIds,
-                RealityDest = _target, RealityServerNames = _names
-            }, CancellationToken.None);
+            var diff = BuildDiff();
+            await Settings.UpdateAsync(BuildDto(), CancellationToken.None);
+            _appliedDiff = diff;
             await Load();
             Snackbar.Add("设置已保存。", Severity.Success);
         }

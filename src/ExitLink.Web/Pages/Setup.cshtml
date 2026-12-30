@@ -57,14 +57,15 @@
         <section hidden>
             <h1 tabindex="-1">选择入站协议</h1>
             <p>至少选择一种，所有节点共用。请在防火墙中放行所选端口。</p>
-            @foreach (var (id, title, port) in new[] { ("vless", "VLESS · REALITY", 443), ("vmess", "VMess", 10086), ("socks", "SOCKS5", 5001) })
+            @foreach (var (id, title, port) in new[] { ("vless", "VLESS · REALITY", 443), ("vmess", "VMess", 10086), ("socks", "SOCKS5", 5001), ("http", "HTTP", 8080), ("https", "HTTPS · TLS", 8443) })
             {
                 <div class="protocol">
-                    <label><input type="checkbox" id="@(id)Enabled" checked>@title</label>
+                    <label><input type="checkbox" id="@(id)Enabled" checked="@(id != "http" && id != "https")">@title</label>
                     <label class="port">端口<input type="number" inputmode="numeric" id="@(id)Port" min="1" max="65535" required value="@port"></label>
                 </div>
             }
-            <small id="socksNote" hidden>SOCKS5 会复用上游账号和密码，链接也会包含这些凭据。本机直出使用独立的随机凭据。</small>
+            <small id="socksNote" hidden>SOCKS5 / HTTP / HTTPS 会复用上游账号和密码，链接也会包含这些凭据。本机直出使用独立的随机凭据。</small>
+            <small id="httpsNote" hidden>HTTPS 默认使用自动生成的自签证书，客户端需要允许不受信任的证书；也可以在网关设置里换成正式证书。</small>
         </section>
         <section hidden>
             <h1 tabindex="-1">配置 REALITY</h1>
@@ -95,8 +96,6 @@
             <h1 tabindex="-1">确认初始化设置</h1>
             <p>完成后将保存配置并自动登录，首次向导随即关闭。</p>
             <dl id="summary"></dl>
-            <label class="direct"><input id="createDirect" type="checkbox" checked>同时创建一个本机直出节点</label>
-            <small>用于测试客户端连接，流量将直接从本机访问外网。</small>
         </section>
         <div id="error" role="alert" hidden></div>
         <footer>

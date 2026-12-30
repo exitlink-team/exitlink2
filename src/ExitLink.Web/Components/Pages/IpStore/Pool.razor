@@ -1,0 +1,276 @@
+@page "/ops/ip-stock"
+@attribute [Authorize]
+@using ExitLink.Domain.Entities
+@using ExitLink.Application.Data
+@using ExitLink.Application.IpStore
+@using Microsoft.EntityFrameworkCore
+@inject IIpStoreService Store
+@inject ISnackbar Snackbar
+
+<PageTitle>IP 库存池 - ExitLink</PageTitle>
+
+<section class="app-page">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">售卖</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">IP 库存池</MudText>
+            <div class="app-page-subtitle">按 C 段建段、按 IP 入库。客户下单后由系统从这里自动分配，客户侧只看到 C 段。</div>
+        </div>
+        <div class="app-page-actions">
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh" OnClick="LoadAllAsync">刷新</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="ToggleForm">新建 C 段</MudButton>
+        </div>
+    </div>
+
+    @if (_showSegmentForm)
+    {
+        <MudPaper Elevation="0" Class="ui-card">
+            <div class="ui-card-head">
+                <div class="ui-head-main">
+                    <h3 class="ui-card-title">@(_editId is null ? "新建 C 段" : "编辑 C 段")</h3>
+                    <span class="ui-card-sub">客户侧只会看到 C 段本身，D 段（主机位）永不外露</span>
+                </div>
+            </div>
+            <div class="form-grid">
+                <MudTextField @bind-Value="_segCidr" Label="C 段" Placeholder="45.1.0.0/24" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudSelect T="string" @bind-Value="_segType" Label="类型" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    @foreach (var t in IpStockTypes.All) { <MudSelectItem T="string" Value="@t.Key">@t.Label</MudSelectItem> }
+                </MudSelect>
+                <MudTextField @bind-Value="_segRegion" Label="区域" Placeholder="美国·洛杉矶" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudTextField @bind-Value="_segOperator" Label="运营商" Placeholder="Telecom" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudTextField @bind-Value="_segAsn" Label="ASN（可选）" Placeholder="AS4134" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudTextField @bind-Value="_segNote" Label="备注（可选）" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            </div>
+            <div class="form-actions">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveSegmentAsync">保存</MudButton>
+                <MudButton Variant="Variant.Text" OnClick="ToggleForm">取消</MudButton>
+            </div>
+        </MudPaper>
+    }
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main"><h3 class="ui-card-title">C 段库存</h3><span class="ui-card-sub">共 @_segments.Count 段</span></div>
+        </div>
+        <MudTable Items="_segments" Elevation="0" Dense="true" Hover="true" Class="app-table" Breakpoint="Breakpoint.None">
+            <HeaderContent>
+                <MudTh>C 段</MudTh><MudTh>类型</MudTh><MudTh>区域</MudTh><MudTh>运营商</MudTh>
+                <MudTh Style="text-align:right">总数</MudTh><MudTh Style="text-align:right">可售</MudTh><MudTh Style="text-align:right">已售</MudTh>
+                <MudTh>状态</MudTh><MudTh Style="text-align:right">操作</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd><span class="mono">@context.Cidr</span></MudTd>
+                <MudTd><span class="tag-solid">@IpStockTypes.Label(context.IpType)</span></MudTd>
+                <MudTd>@context.Region</MudTd>
+                <MudTd>@context.Operator</MudTd>
+                <MudTd Style="text-align:right"><span class="mono">@Stat(context.Id).Total</span></MudTd>
+                <MudTd Style="text-align:right"><span class="mono ok">@Stat(context.Id).Avail</span></MudTd>
+                <MudTd Style="text-align:right"><span class="mono">@Stat(context.Id).Sold</span></MudTd>
+                <MudTd>@(context.Enabled ? "启用" : "停用")</MudTd>
+                <MudTd Style="text-align:right;white-space:nowrap">
+                    <MudTooltip Text="编辑"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Edit" OnClick="@(() => EditSegment(context))" /></MudTooltip>
+                    <MudTooltip Text="批量导入 IP"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.PlaylistAdd" OnClick="@(() => OpenImport(context))" /></MudTooltip>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent><div class="empty-cell">还没有 C 段。先新建一个段，再把 IP 导进来。</div></NoRecordsContent>
+        </MudTable>
+    </MudPaper>
+
+    @if (_importSegment is not null)
+    {
+        <MudPaper Elevation="0" Class="ui-card">
+            <div class="ui-card-head">
+                <div class="ui-head-main">
+                    <h3 class="ui-card-title">向 @_importSegment.Cidr 导入 IP</h3>
+                    <span class="ui-card-sub">逐行、区间或整段，已存在的会自动跳过</span>
+                </div>
+            </div>
+            <MudTextField @bind-Value="_importText" T="string" Lines="8" Variant="Variant.Outlined" Margin="Margin.Dense"
+                          Label="IP 列表" Placeholder="45.1.0.10&#10;45.1.0.11-45.1.0.60&#10;45.1.0.61-120" />
+            <div class="form-actions">
+                <MudNumericField @bind-Value="_importPort" T="int" Label="默认端口" Variant="Variant.Outlined" Margin="Margin.Dense" Style="max-width:130px" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ImportAsync">导入</MudButton>
+                <MudButton Variant="Variant.Text" OnClick="@(() => _importSegment = null)">关闭</MudButton>
+            </div>
+        </MudPaper>
+    }
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main"><h3 class="ui-card-title">IP 明细</h3><span class="ui-card-sub">@_ips.Count 个</span></div>
+            <div class="filter-row">
+                <MudSelect T="string" @bind-Value="_filterCidr" @bind-Value:after="LoadIpsAsync" Label="C 段" Clearable Variant="Variant.Outlined" Margin="Margin.Dense" Style="min-width:160px">
+                    @foreach (var s in _segments) { <MudSelectItem T="string" Value="@s.Cidr">@s.Cidr</MudSelectItem> }
+                </MudSelect>
+                <MudSelect T="string" @bind-Value="_filterType" @bind-Value:after="LoadIpsAsync" Label="类型" Clearable Variant="Variant.Outlined" Margin="Margin.Dense" Style="min-width:120px">
+                    @foreach (var t in IpStockTypes.All) { <MudSelectItem T="string" Value="@t.Key">@t.Label</MudSelectItem> }
+                </MudSelect>
+                <MudSelect T="int?" @bind-Value="_filterStatus" @bind-Value:after="LoadIpsAsync" Label="状态" Clearable Variant="Variant.Outlined" Margin="Margin.Dense" Style="min-width:110px">
+                    <MudSelectItem T="int?" Value="0">可售</MudSelectItem>
+                    <MudSelectItem T="int?" Value="1">已售</MudSelectItem>
+                    <MudSelectItem T="int?" Value="2">停用</MudSelectItem>
+                </MudSelect>
+                <MudTextField @bind-Value="_keyword" @bind-Value:after="LoadIpsAsync" Placeholder="搜 IP / 区域" Variant="Variant.Outlined" Margin="Margin.Dense"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Style="min-width:180px" />
+            </div>
+        </div>
+        <MudTable Items="_ips" Elevation="0" Dense="true" Hover="true" Class="app-table" Breakpoint="Breakpoint.None"
+                  RowsPerPage="20">
+            <HeaderContent>
+                <MudTh>IP</MudTh><MudTh>C 段</MudTh><MudTh>区域</MudTh><MudTh>状态</MudTh><MudTh>客户</MudTh><MudTh>到期</MudTh><MudTh>端口</MudTh>
+                <MudTh Style="text-align:right">操作</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd><span class="mono">@context.Address</span></MudTd>
+                <MudTd><span class="mono small">@context.Cidr</span></MudTd>
+                <MudTd>@context.Region</MudTd>
+                <MudTd><span class="tag-solid @(context.Status == 0 ? "ok" : context.Status == 1 ? "" : "bad")">@context.StatusLabel</span></MudTd>
+                <MudTd>@(context.CustomerName ?? "—")</MudTd>
+                <MudTd><span class="mono small">@(context.ExpiresAt?.AddHours(8).ToString("yyyy-MM-dd HH:mm") ?? "—")</span></MudTd>
+                <MudTd><span class="mono">@context.Port</span></MudTd>
+                <MudTd Style="text-align:right;white-space:nowrap">
+                    @if (context.Status == 0)
+                    {
+                        <MudTooltip Text="停用（不再分配）"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Block" OnClick="@(() => SetStatusAsync(context.Id, 2))" /></MudTooltip>
+                    }
+                    else if (context.Status == 2)
+                    {
+                        <MudTooltip Text="恢复可售"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Restore" OnClick="@(() => SetStatusAsync(context.Id, 0))" /></MudTooltip>
+                    }
+                    else if (context.Status == 1)
+                    {
+                        <MudTooltip Text="回收（清空客户与凭证）"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Undo" OnClick="@(() => SetStatusAsync(context.Id, 0))" /></MudTooltip>
+                    }
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent><div class="empty-cell">没有匹配的 IP。</div></NoRecordsContent>
+            <PagerContent>
+                <div class="pager-row">
+                    <MudTablePager PageSizeOptions="new[]{20, 50, 100}" RowsPerPageString="每页" InfoFormat="{first_item}-{last_item} / 共 {all_items} 个 IP" />
+                </div>
+            </PagerContent>
+        </MudTable>
+    </MudPaper>
+</section>
+
+<style>
+    .form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;max-width:920px}
+    .form-actions{display:flex;gap:10px;align-items:center;margin-top:14px}
+    .filter-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:flex-end;flex:1 1 auto;min-width:0}
+    .ui-card-head{gap:16px;flex-wrap:wrap}
+    .ui-card-head .ui-head-main{flex:0 0 auto}
+    .ui-card-title{white-space:nowrap}
+    .pager-row{display:flex;justify-content:flex-end;padding:6px 12px 2px}
+    .empty-cell{padding:26px;text-align:center;color:#8a94a6;font-size:13px}
+    .mono{font-family:var(--mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums}
+    .mono.ok{color:#0a7d5a}
+    .small{font-size:12px;color:#66707f}
+    .tag-solid{display:inline-flex;align-items:center;height:21px;padding:0 8px;border-radius:4px;font-size:11.5px;
+        background:#f1f4f9;color:#3b4657;border:1px solid #e2e8f1}
+    .tag-solid.ok{background:#eaf8f1;border-color:#bfe8d4;color:#0a7d5a}
+    .tag-solid.bad{background:#fdf0ef;border-color:#f5c9c4;color:#b42318}
+    @@media(max-width:980px){.form-grid{grid-template-columns:1fr}}
+</style>
+
+@code {
+    private List<IpSegment> _segments = new();
+    private Dictionary<long, SegmentStat> _segStats = new();
+    private List<AdminIpView> _ips = new();
+
+    private bool _showSegmentForm;
+    private long? _editId;
+    private string _segCidr = "";
+    private string _segType = IpStockTypes.Native;
+    private string _segRegion = "";
+    private string _segOperator = "";
+    private string _segAsn = "";
+    private string _segNote = "";
+
+    private IpSegment? _importSegment;
+    private string _importText = "";
+    private int _importPort = 1080;
+
+    private string? _filterCidr;
+    private string? _filterType;
+    private int? _filterStatus;
+    private string? _keyword;
+
+    public sealed record SegmentStat(int Total, int Avail, int Sold);
+
+    [Inject] private IDbContextFactory<AppDbContext> DbFactory { get; set; } = default!;
+
+    protected override async Task OnInitializedAsync() => await LoadAllAsync();
+
+    private SegmentStat Stat(long id) => _segStats.GetValueOrDefault(id, new SegmentStat(0, 0, 0));
+
+    private async Task LoadAllAsync()
+    {
+        _segments = await Store.SegmentsAsync();
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var rows = await db.IpStockIps.AsNoTracking()
+            .GroupBy(i => new { i.SegmentId, i.Status })
+            .Select(g => new { g.Key.SegmentId, g.Key.Status, Count = g.Count() }).ToListAsync();
+        _segStats = _segments.ToDictionary(s => s.Id, s =>
+        {
+            var mine = rows.Where(r => r.SegmentId == s.Id).ToList();
+            return new SegmentStat(
+                mine.Where(r => r.Status != IpStockStatus.Disabled).Sum(r => r.Count),
+                mine.Where(r => r.Status == IpStockStatus.Available).Sum(r => r.Count),
+                mine.Where(r => r.Status == IpStockStatus.Sold).Sum(r => r.Count));
+        });
+        await LoadIpsAsync();
+    }
+
+    private async Task LoadIpsAsync()
+        => _ips = await Store.AdminStockAsync(_filterCidr, _filterType, _filterStatus, _keyword, 500);
+
+    private void ToggleForm()
+    {
+        _showSegmentForm = !_showSegmentForm;
+        if (!_showSegmentForm) { _editId = null; _segCidr = ""; _segRegion = ""; _segOperator = ""; _segAsn = ""; _segNote = ""; }
+    }
+
+    private void EditSegment(IpSegment s)
+    {
+        _editId = s.Id;
+        _segCidr = s.Cidr; _segType = s.IpType; _segRegion = s.Region;
+        _segOperator = s.Operator; _segAsn = s.Asn ?? ""; _segNote = s.Note ?? "";
+        _showSegmentForm = true;
+    }
+
+    private async Task SaveSegmentAsync()
+    {
+        var (ok, error) = await Store.UpsertSegmentAsync(_editId, _segCidr, _segType, _segRegion, _segOperator,
+            _segAsn, _segNote, true);
+        if (!ok) { Snackbar.Add(error ?? "保存失败", Severity.Error); return; }
+        Snackbar.Add(_editId is null ? "C 段已创建" : "C 段已更新", Severity.Success);
+        _showSegmentForm = false; _editId = null;
+        _segCidr = ""; _segRegion = ""; _segOperator = ""; _segAsn = ""; _segNote = "";
+        await LoadAllAsync();
+    }
+
+    private void OpenImport(IpSegment s)
+    {
+        _importSegment = s;
+        _importText = "";
+        _importPort = 1080;
+    }
+
+    private async Task ImportAsync()
+    {
+        if (_importSegment is null) return;
+        var (added, skipped, error) = await Store.ImportIpsAsync(_importSegment.Id, _importText, _importPort);
+        if (error is not null) { Snackbar.Add(error, Severity.Error); return; }
+        Snackbar.Add($"导入 {added} 个，跳过 {skipped} 个", Severity.Success);
+        _importText = "";
+        await LoadAllAsync();
+    }
+
+    private async Task SetStatusAsync(long id, int status)
+    {
+        var (ok, error) = await Store.SetIpStatusAsync(id, status, "panel");
+        if (!ok) { Snackbar.Add(error ?? "操作失败", Severity.Error); return; }
+        Snackbar.Add("已更新", Severity.Success);
+        await LoadAllAsync();
+    }
+}

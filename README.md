@@ -1,18 +1,52 @@
 # ExitLink
 
-[English](README.en.md) · [架构与发布](docs/architecture.md)
+[English](README.en.md) · [架构与发布](docs/architecture.md) · [交给 AI 代部署](docs/ai-deploy-prompt.md)
 
 ExitLink 是一个单管理员的 Xray 面板。添加 SOCKS5 上游或选择本机直出，即可复制 VLESS-REALITY、VMess 和 SOCKS5 客户端链接。面板管理 Xray 进程，不需要 Docker、外部数据库或单独的 Xray 服务。
 
 ## 安装
 
-适用于使用 glibc 和 systemd 的 Linux x86_64 / ARM64，例如 Debian 12、Ubuntu 22.04 及更新版本。发布包已包含 .NET 运行时和 Xray，不需要另外安装 .NET。安装脚本会先检查运行环境：缺少 curl、CA 证书、OpenSSL、libstdc++ 等组件时，用 apt、dnf/yum 或 zypper 自动安装；glibc 过旧的系统（如 CentOS 7）会在切换版本前报错退出，不影响正在运行的版本。请从可信来源获取并检查 `install.sh`、发布包和校验文件。
+### 一键部署脚本（会自己判断系统怎么装）
+
+不想逐条敲命令，直接跑部署脚本。它会先摸清这台机器的情况，再选一条路装下去：
+
+| 机器情况 | 脚本走的路 | 结果 |
+|---|---|---|
+| Debian 12 / Ubuntu 22.04+ / AlmaLinux 9 等，glibc ≥ 2.34 且有 systemd | 原生 systemd 安装（调用 `install.sh`） | 程序 `/opt/exitlink`，数据 `/opt/exitlink/data`，面板 `https://IP:5080` |
+| CentOS 7 / 8、Rocky 8、AlmaLinux 8、Ubuntu 20.04 等，glibc < 2.34 | Docker 方案：不升级系统，用一个 Debian 12 运行环境跑程序 | 程序 `/root/exitlink-app`，数据 `/opt/exitlink/data`，面板 `http://IP:5080` |
 
 ```bash
-# 从 GitHub Release 安装，替换 OWNER/REPO。末尾可加版本号（如 v1.0.0），省略则安装最新正式版
+# 下载并运行（root）
+curl -fsSL https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-deploy.sh -o /root/exitlink-deploy.sh
+sudo bash /root/exitlink-deploy.sh --check    # 只看它会走哪条路，不动手
+sudo bash /root/exitlink-deploy.sh            # 真正安装 / 升级
+```
+
+常用参数：`--version v1.6.1` 指定版本，`--docker` / `--native` 强制路线，`--port 5080` 改 Docker 方案的面板端口，`--package ./exitlink-linux-x64.tar.gz` 用本地包（GitHub 下不动时），`--dry-run` 只打印步骤，`--rebuild-image` 重建 Docker 运行环境。
+
+**固定下载链接（永远指向最新正式版，链接里不出现版本号，发新版也不用改）：**
+
+| 用途 | 链接 |
+|---|---|
+| 一键部署 / 升级（推荐，就用它） | `https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-deploy.sh` |
+| 原生安装脚本 | `https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/install.sh` |
+| 原生一键升级脚本 | `https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-update.sh` |
+| 程序包（本地安装 / 离线） | `https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-linux-x64.tar.gz` |
+| 程序包校验值 | `https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-linux-x64.tar.gz.sha256` |
+
+`latest` 由 GitHub 自动指向最新一个正式 Release（预发布和草稿不算），所以上面这些地址长期有效，客户不用关心现在是 v1.9.2 还是 v1.9.2.1。想固定到某个版本，才把 `latest/download` 换成 `download/v1.9.2.1`。
+
+升级就是重跑同一条命令：程序目录被新版本覆盖，`appsettings.json` 与数据目录自动保留。Docker 方案里脚本还会把老部署放在程序目录下的 `data/exitlink.db` 搬到 `/opt/exitlink/data`，避免升级连带清库。
+
+### 原生安装（手动）
+
+适用于原生安装的 Linux x86_64 / ARM64，例如 Debian 12、Ubuntu 22.04 及更新版本。发布包已包含 .NET 运行时和 Xray，不需要另外安装 .NET。安装脚本会先检查运行环境：缺少 curl、CA 证书、OpenSSL、libstdc++ 等组件时，用 apt、dnf/yum 或 zypper 自动安装；glibc 过旧的系统（如 CentOS 7）会在切换版本前报错退出，不影响正在运行的版本。请从可信来源获取并检查 `install.sh`、发布包和校验文件。
+
+```bash
+# 从 GitHub Release 安装最新正式版（地址里不用带版本号）
 # 没有 curl 时，可以用 wget -O install.sh 加同一个地址下载
-curl -fsSLO https://github.com/OWNER/REPO/releases/latest/download/install.sh
-sudo bash install.sh OWNER/REPO
+curl -fsSLO https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/install.sh
+sudo bash install.sh lkxkk7680-eng/exitlink2
 
 # 尚未发布到远端时，使用本地包和同名 .sha256 文件
 sudo bash install.sh --local ./artifacts
@@ -53,6 +87,18 @@ sudo bash install.sh --loopback --local .  # 仅本机访问
 - 节点变更通过 gRPC 热更新。「在线连接」按源 IP 汇总归属节点。节点列表展示本次内核启动后的流量；「流量」页在内存中保留最近 14 天的每日用量，面板重启后清零。
 - 只改对外地址不会重启 Xray。修改协议、端口、REALITY 或启动模板时，面板会先校验配置，再重启 Xray；切换失败时尝试恢复旧配置。重启会断开现有连接。更换密钥后要重新分发 VLESS 链接。
 
+## AI 助手（站内）
+
+代理日志页右下角常驻一个可拖动的 AI 浮窗，接任意 OpenAI 兼容接口（运维中心 → AI 诊断，填 BaseUrl / 模型名 / Key）：
+
+- 整站都能问：节点还剩多少流量、多久到期、谁在线、最近哪里报错、哪个节点慢
+- 走 function calling，会自己调工具查 `节点列表 / 节点详情 / 代理日志 / 在线 / 站点状态 / 订阅`，并可按需触发节点探测
+- 启停节点、清零用量属于写操作，先弹确认再执行，审计里记 actor `AI 助手`
+- 浮窗可拖动，1 分钟不动自动缩成边上的小球，点一下展开；位置记在浏览器本地
+- 模型不支持 function calling 时自动退化成「附一份站点摘要再问」的单轮模式
+
+给外部 AI（豆包 / ChatGPT / Claude 等）接管这台机器用的操作手册在 [`skills/exitlink-console/SKILL.md`](skills/exitlink-console/SKILL.md)：页面地图、排障剧本、升级备份命令、写操作约定都在里面。
+
 ## 维护
 
 ### 面板更新
@@ -62,6 +108,63 @@ sudo bash install.sh --loopback --local .  # 仅本机访问
 先备份数据，再点击「升级到…」→「确认升级并重启」。Web 升级保留仅本机/公网模式、固定 IP 或自动检测、证书设置。重启会断开所有代理连接，等待页会在服务恢复后返回。失败时请查看 `sudo journalctl -u 'exitlink-update@*'` 和 `sudo exitlink logs`。程序回退不会还原数据库。
 
 旧版需先用新版 `install.sh` 从 GitHub 升级一次，安装面板更新组件；请带上原有的 `--loopback`、`--self-signed` 或 `--public=IPv4` 等适用参数。
+
+### 测试通道（测试版专用，不影响正式版）
+
+测试版和正式版用的是两套地址，互不顶替：
+
+| | 正式版 | 测试版 |
+| --- | --- | --- |
+| 地址 | `releases/latest/download/...` | 测试包在 `releases/download/vX.Y.Z-test.N/...`，升级脚本固定用 `releases/download/test-channel/...` |
+| 版本号 | `v1.9.2.1` | `v1.10.0-test.3` |
+| 谁在跑 | 生产服务器 | 只给自己验收的测试机 |
+
+正式版的 `latest` 链接天然不包含预发布版，所以测试版发多少都不会把正式版的下载链接改掉。
+
+测试机上一键升级（只认 `-test.N` 的预发布版，永远不会装到正式版上）：
+
+```bash
+curl -fL --retry 3 -o /root/exitlink-test-upgrade.sh \
+https://github.com/lkxkk7680-eng/exitlink2/releases/download/test-channel/exitlink-test-upgrade.sh
+bash /root/exitlink-test-upgrade.sh            # 有更新的测试版就升，没有就什么都不做
+bash /root/exitlink-test-upgrade.sh --check    # 只看版本，不动系统
+bash /root/exitlink-test-upgrade.sh --tag v1.10.0-test.2   # 指定某个测试版
+```
+
+挂 cron 每天自动看一眼（日志留在 `/var/log`）：
+
+```bash
+30 4 * * * bash /root/exitlink-test-upgrade.sh >> /var/log/exitlink-test-upgrade.log 2>&1
+```
+
+测试版验收通过后，同一份代码会重新打正式 tag 走正式通道；测试机想退回正式版，重跑正式部署脚本即可（数据目录不动）：
+
+```bash
+curl -fL --retry 3 -o /root/exitlink-deploy.sh \
+https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/exitlink-deploy.sh
+bash /root/exitlink-deploy.sh
+```
+
+### v1.10 测试版带了什么
+
+三批按顺序发在同一条测试通道上，`bash /root/exitlink-test-upgrade.sh` 会一路跟到最新那批。
+
+| 批次 | 内容 |
+| --- | --- |
+| `test.1` | 客户维度（客户名下看用量）、用量预测、每日摘要推送、一键排障报告 |
+| `test.2` | 上游连续失败自动切备用节点、加密备份/恢复（`.elbk`，AES-256-GCM + PBKDF2）、运行设置「预览改动」diff、客户自助页订阅/Clash 修复与复制订阅地址修复（TOTP 早已内置） |
+| `test.3` | 运维中心 → 工具箱：30 秒抓包（tcpdump → `.pcap` 下载）、只读 API Token + `/api/v1`；趋势弹窗里加「服务器侧测速曲线」（24 小时延迟/带宽，可一键测速）；AI 助手新增 `speed_test`、`customer_list`、`traffic_today` |
+
+只读 API 的用法（令牌在 运维中心 → 工具箱 创建，只显示一次）：
+
+```bash
+curl -H "Authorization: Bearer <token>" http://<面板地址>/api/v1/summary
+curl -H "Authorization: Bearer <token>" http://<面板地址>/api/v1/nodes
+curl -H "Authorization: Bearer <token>" http://<面板地址>/api/v1/customers
+curl -H "Authorization: Bearer <token>" "http://<面板地址>/api/v1/usage?days=7"
+```
+
+抓包需要服务器上有 `tcpdump` 且面板有 `CAP_NET_RAW`：`yum install -y tcpdump` 或 `apt-get install -y tcpdump`；Docker 部署的容器通常没这个权限，在外层机手动 `tcpdump -i any -w /tmp/a.pcap` 一样能抓。
 
 ### 命令行管理
 

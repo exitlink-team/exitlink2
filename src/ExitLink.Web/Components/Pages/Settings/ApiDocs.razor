@@ -1,0 +1,118 @@
+@page "/settings/api-docs"
+@attribute [Authorize]
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>API 与 Webhook - ExitLink</PageTitle>
+
+<section class="app-page">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">对外集成</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">API 与 Webhook</MudText>
+            <div class="app-page-subtitle">
+                只读 API 给自建监控 / 报表拉数据；Webhook 出站给外部系统推用量和告警。令牌在「工具箱 → API 令牌」里建。
+            </div>
+        </div>
+        <div class="app-page-actions">
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Handyman"
+                       OnClick="@(() => Nav.NavigateTo("/ops/tools"))">去建令牌</MudButton>
+        </div>
+    </div>
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.IntegrationInstructions" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">只读 API（/api/v1）</div>
+                    <div class="ui-sub">请求头带 Authorization: Bearer &lt;令牌&gt;；没有写接口，改配置只能回面板</div>
+                </div>
+            </div>
+        </div>
+        <div class="api-list">
+            @foreach (var ep in Endpoints)
+            {
+                <div class="api-row">
+                    <div class="api-head">
+                        <span class="api-method">GET</span>
+                        <code class="api-path">@ep.Path</code>
+                        <span class="api-desc">@ep.Desc</span>
+                        <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" Color="Color.Primary"
+                                       OnClick="@(() => CopyAsync(ep.Curl))" title="复制 curl" />
+                    </div>
+                    <div class="api-samples">
+                        @foreach (var f in ep.Fields) { <span class="api-field"><b>@f.Key</b>@f.Value</span> }
+                    </div>
+                </div>
+            }
+        </div>
+        <div class="api-note">
+            示例（把 <code>你的面板地址</code> 和 <code>令牌</code> 换掉）：
+            <code>curl -H "Authorization: Bearer 令牌" http://你的面板地址/api/v1/summary</code>
+        </div>
+    </MudPaper>
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Webhook" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">Webhook 出站</div>
+                    <div class="ui-sub">面板主动 POST 给你：用量汇总按天推，告警出问题时即时推</div>
+                </div>
+            </div>
+        </div>
+        <div class="wh-grid">
+            <div class="wh-item">
+                <div class="wh-title">用量 Webhook</div>
+                <div class="wh-desc">每天指定小时把各节点当日上传 / 下载汇总 POST 到你的地址，可带签名头。</div>
+                <div class="wh-where">配置位置：通知与备份 → 用量上报</div>
+            </div>
+            <div class="wh-item">
+                <div class="wh-title">告警 Webhook</div>
+                <div class="wh-desc">节点挂了、客户快到期、流量超额、证书失败等事件即时推送，支持企业微信 / 飞书 / 自建网关格式。</div>
+                <div class="wh-where">配置位置：运维中心 → 告警通道</div>
+            </div>
+            <div class="wh-item">
+                <div class="wh-title">订阅过滤</div>
+                <div class="wh-desc">节点 / 客户 / 证书 / 每日汇总四类可单独关，关掉只是不推送，铃铛照旧记录。</div>
+                <div class="wh-where">配置位置：通知与备份 → 推送订阅</div>
+            </div>
+        </div>
+        <div class="api-note">
+            推送格式：<code>{ "source": "ExitLink", "level": "warning", "title": "...", "message": "...", "at": "..." }</code>
+        </div>
+    </MudPaper>
+</section>
+
+@code {
+    private sealed record ApiEndpoint(string Path, string Desc, string Curl, IReadOnlyList<KeyValuePair<string, string>> Fields);
+
+    private static readonly IReadOnlyList<ApiEndpoint> Endpoints =
+    [
+        new("/api/v1/summary", "面板概览：版本、节点总数 / 启用 / 不健康、客户数、今日流量",
+            "curl -H \"Authorization: Bearer 令牌\" http://面板/api/v1/summary",
+            [ new("字段", " version / nodes / customers / today") ]),
+        new("/api/v1/nodes", "节点清单：地址、状态、分组、最近探测、在线 IP",
+            "curl -H \"Authorization: Bearer 令牌\" http://面板/api/v1/nodes",
+            [ new("字段", " id / address / status / group / probe / onlineIps") ]),
+        new("/api/v1/customers", "客户清单：到期、配额、已用、并发、限速",
+            "curl -H \"Authorization: Bearer 令牌\" http://面板/api/v1/customers",
+            [ new("字段", " name / expiresAt / quotaGb / usedBytes / connLimit") ]),
+        new("/api/v1/usage?days=7", "按天用量：每节点每天上传 / 下载",
+            "curl -H \"Authorization: Bearer 令牌\" \"http://面板/api/v1/usage?days=7\"",
+            [ new("参数", " days（默认 7，最大 90）") ])
+    ];
+
+    private async Task CopyAsync(string text)
+    {
+        try
+        {
+            if (await JS.InvokeAsync<bool>("exitlinkCopy", text))
+                Snackbar.Add("已复制", Severity.Success, o => o.VisibleStateDuration = 900);
+        }
+        catch (Exception ex) { Snackbar.Add("复制失败：" + ex.Message, Severity.Error); }
+    }
+}

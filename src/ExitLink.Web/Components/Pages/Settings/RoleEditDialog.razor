@@ -1,0 +1,90 @@
+@using ExitLink.Application.Security
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@(IsNew ? Icons.Material.Filled.AddModerator : Icons.Material.Filled.ManageAccounts)" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">@(IsNew ? "新建角色" : $"编辑角色 · {Name}")</div>
+                <div class="dlg-sub">一个角色就是一组「能进哪些板块」；勾选即保存</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="dlg-field-label">角色名<span class="dlg-field-hint">给谁用就叫什么，例：财务、只读客服</span></div>
+        <MudTextField @bind-Value="Name" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="32"
+                      Disabled="Locked" Class="mb-3" Placeholder="例：财务" />
+
+        <div class="dlg-field-label">备注<span class="dlg-field-hint">这个角色负责什么、能看到什么，写一句以后不糊涂</span></div>
+        <MudTextField @bind-Value="Note" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="200"
+                      Lines="2" Class="mb-3" Placeholder="例：只看客户用量和到期，用来回客户消息" />
+
+        <div class="dlg-field-label">
+            能看哪些板块
+            <span class="dlg-field-hint">@Perms.Count 个已勾选</span>
+        </div>
+        <div class="role-grid dlg-role-grid">
+            @foreach (var item in PermissionCatalog.All)
+            {
+                var on = Perms.Contains(item.Key);
+                <button type="button" class="perm-chip @(on ? "on" : "")" title="@item.Hint" @onclick="() => Toggle(item.Key)">
+                    <span class="perm-dot"></span>@item.Label
+                </button>
+            }
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">@_error</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Submit">保存角色</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+
+    /// <summary>进来的角色；null 表示新建。</summary>
+    [Parameter] public RoleRow? Role { get; set; }
+
+    private string Name { get; set; } = "";
+    private string Note { get; set; } = "";
+    private HashSet<string> Perms { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    private string _error = "";
+    private bool IsNew => Role is null;
+    private bool Locked => Role is { IsSystem: true };
+
+    protected override void OnInitialized()
+    {
+        if (Role is null)
+        {
+            Name = "";
+            Note = "";
+            Perms = PermissionCatalog.Parse(PermissionCatalog.SupportDefaults).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return;
+        }
+        Name = Role.Name;
+        Note = Role.Note;
+        Perms = Role.Perms.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private void Toggle(string key)
+    {
+        if (!Perms.Remove(key)) Perms.Add(key);
+        _error = "";
+    }
+
+    private void Cancel() => Dialog.Cancel();
+
+    private void Submit()
+    {
+        var name = Name.Trim();
+        if (name.Length == 0) { _error = "角色名不能空着"; return; }
+        if (Perms.Count == 0) { _error = "至少勾一个板块，不然这个角色登录后什么都看不到"; return; }
+        Dialog.Close(DialogResult.Ok(new RoleEditResult(Role?.Id, name, Note.Trim(), Perms.ToList())));
+    }
+}

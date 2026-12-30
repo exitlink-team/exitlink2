@@ -1,0 +1,42 @@
+@page
+@model RegisterModel
+@{
+    ViewData["Title"] = "注册";
+}
+<div class="form-card">
+    <h1>注册</h1>
+    <p class="sub">注册后即可查看实时库存、下单购买，并管理你的 IP 与到期时间。</p>
+    @if (Model.Error is not null)
+    {
+        <div class="alert">@Model.Error</div>
+    }
+    <form method="post">
+        @Html.AntiForgeryToken()
+        <div class="field">
+            <label>邮箱</label>
+            <input type="email" name="email" value="@Model.Email" autocomplete="username" required />
+        </div>
+        <div class="field">
+            <label>称呼（可选）</label>
+            <input type="text" name="name" value="@Model.Name" maxlength="32" placeholder="例如：张先生" />
+        </div>
+        <div class="field">
+            <label>手机（可选，方便客服联系）</label>
+            <input type="text" name="phone" value="@Model.Phone" maxlength="32" />
+        </div>
+        <div class="field">
+            <label>密码</label>
+            <input type="password" name="password" autocomplete="new-password" minlength="8" required />
+            <span class="hint">至少 8 位，建议字母 + 数字。</span>
+        </div>
+        <div class="field">
+            <label>确认密码</label>
+            <input type="password" name="confirm" autocomplete="new-password" minlength="8" required />
+        </div>
+        <button class="sbtn primary lg" type="submit" style="width:100%">创建账号</button>
+    </form>
+    <div class="form-foot">
+        <span>已有账号？<a href="/store/login">直接登录</a></span>
+        <span>注册即表示同意服务条款</span>
+    </div>
+</div>

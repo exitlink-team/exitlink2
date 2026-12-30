@@ -69,7 +69,7 @@ internal sealed class OnlineSnapshotService(
         var trafficByEntry = xrayReachable ? ComputeTraffic(trafficSnapshots.Current) : [];
 
         await using var db = await dbf.CreateDbContextAsync(ct);
-        var socksEnabled = await db.Protocols.AnyAsync(p => p.Code == ProtocolCode.Socks && p.Enabled, ct);
+        var socksEnabled = await db.Protocols.AnyAsync(p => (p.Code == ProtocolCode.Socks || p.Code == ProtocolCode.Http || p.Code == ProtocolCode.Https) && p.Enabled, ct);
         var entries = await db.IpEntries.AsNoTracking()
             .Where(e => e.Status == EntryStatus.Enabled)
             .Select(e => new { e.Id, e.Uuid, e.SocksUser, e.OutboundMode })

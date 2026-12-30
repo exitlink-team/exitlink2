@@ -1,0 +1,33 @@
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">手动复制</div>
+                <div class="dlg-sub">浏览器不让自动写剪贴板，点下面的框全选后再按 Ctrl+C</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudTextField T="string" Value="@Text" ReadOnly="true" Variant="Variant.Outlined"
+                      Lines="3" Class="copy-box" />
+    </DialogContent>
+    <DialogActions>
+        @if (CanRetry)
+        {
+            <MudButton Variant="Variant.Text" OnClick="Retry">再试一次</MudButton>
+        }
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Close">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public string Text { get; set; } = "";
+    [Parameter] public bool CanRetry { get; set; }
+
+    private void Retry() => Dialog.Close(DialogResult.Ok(true));
+    private void Close() => Dialog.Close(DialogResult.Cancel());
+}

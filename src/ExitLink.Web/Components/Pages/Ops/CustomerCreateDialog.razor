@@ -1,0 +1,228 @@
+@using ExitLink.Application.Ops
+@using MudBlazor
+@inject IPlanService Plans
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.PersonAdd" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">@Heading</div>
+                <div class="dlg-sub">一个客户对应一个自助地址，用量按分配到的节点统计</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudTextField @bind-Value="_name" Label="客户名" Required="true" Variant="Variant.Outlined" MaxLength="64"
+                      Immediate="true" Class="mb-3" Error="@(_error is not null)" ErrorText="@_error" />
+        <MudTextField @bind-Value="_note" Label="备注（联系方式等，可空）" Variant="Variant.Outlined"
+                      MaxLength="256" Class="mb-3" />
+        @if (_plans.Count > 0)
+        {
+            <div class="d-flex gap-2 align-center mb-2">
+                <MudSelect T="long" Value="_planId" ValueChanged="ApplyPlanAsync" Label="套用套餐" Variant="Variant.Outlined"
+                           Margin="Margin.Dense" Class="fld-220" Clearable="true">
+                    <MudSelectItem T="long" Value="0">不套用</MudSelectItem>
+                    @foreach (var pl in _plans)
+                    {
+                        <MudSelectItem T="long" Value="pl.Id">@pl.Name（@pl.Days 天 / @(pl.QuotaGb == 0 ? "不限" : pl.QuotaGb + "GB")）</MudSelectItem>
+                    }
+                </MudSelect>
+                <span class="dlg-field-hint">选中会把额度、到期天数一起填好，之后仍可手改</span>
+            </div>
+        }
+        <div class="d-flex gap-3 mb-1 flex-wrap">
+            <MudNumericField @bind-Value="_quota" T="double?" Label="总额度 GB" HelperText="留空 = 不限"
+                             Variant="Variant.Outlined" Min="0" HideSpinButtons="true" Class="cust-quota-field" />
+            <MudTextField @bind-Value="_group" Label="分组 / 标签" HelperText="例：门店、试用、批发"
+                          Variant="Variant.Outlined" Class="cust-group-field" MaxLength="32" />
+        </div>
+        <div class="dlg-field-label">
+            到期时间（北京时间）
+            <span class="dlg-field-hint">留空就是长期；精确到分钟，到点后这个客户自动停用</span>
+        </div>
+        <div class="cust-expiry-row mb-1">
+            <MudDatePicker @bind-Date="_expiryDate" Label="到期日期" Variant="Variant.Outlined"
+                           Margin="Margin.Dense" DateFormat="yyyy-MM-dd" Class="cust-expiry-date" />
+            <MudTimePicker @bind-Time="_expiryTime" Label="时刻" Variant="Variant.Outlined"
+                           Margin="Margin.Dense" TimeFormat="HH:mm" Class="cust-expiry-time" />
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Class="cust-expiry-clear"
+                       StartIcon="@Icons.Material.Filled.EventBusy" Disabled="@(_expiryDate is null)"
+                       OnClick="ClearExpiry">长期</MudButton>
+        </div>
+        <div class="d-flex gap-2 mb-3">
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => Bump(7)">+7 天</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => Bump(30)">+30 天</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => Bump(90)">+90 天</MudButton>
+            <span style="flex:1"></span>
+            <span class="dlg-field-hint" style="align-self:center">@ExpiryPreview</span>
+        </div>
+        @if (!_editing)
+        {
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">初始分配节点（可空，之后也能再改）</MudText>
+        <div class="node-list mb-2">
+            @if (Nodes.Count == 0)
+            {
+                <div class="dlg-empty">还没有节点，建完客户后到「出口节点」页添加。</div>
+            }
+            @foreach (var node in Nodes)
+            {
+                <div class="node-row @(_nodeIds.Contains(node.Id) ? "node-row-on" : "")"
+                     @onclick="@(() => ToggleNode(node.Id, !_nodeIds.Contains(node.Id)))">
+                    <MudCheckBox T="bool" Value="@_nodeIds.Contains(node.Id)" Dense="true" Color="Color.Primary"
+                                 ValueChanged="@((bool v) => ToggleNode(node.Id, v))" />
+                    <span class="node-name">@node.Label</span>
+                    @if (node.CustomerId is { })
+                    {
+                        <span class="node-tag node-tag-warn">现属 @(node.OwnerName ?? "其他客户")</span>
+                    }
+                    else
+                    {
+                        <span class="node-tag">未分配</span>
+                    }
+                </div>
+            }
+        </div>
+        <div class="dlg-hint mb-3">选中的节点会挂到这个客户名下，用量就从这些节点里统计。</div>
+        }
+        <div class="dlg-field-label">
+            限速与并发（可空）
+            <span class="dlg-field-hint">限速给这个客户名下所有节点用；并发超了只告警不掐线</span>
+        </div>
+        <div class="d-flex gap-3 mb-3 flex-wrap">
+            <MudNumericField @bind-Value="_rateMbps" T="int?" Label="限速 Mbps" HelperText="留空 = 不限"
+                             Variant="Variant.Outlined" Min="1" Max="10000" HideSpinButtons="true" Class="cust-quota-field" />
+            <MudNumericField @bind-Value="_connLimit" T="int?" Label="并发上限" HelperText="留空 = 不限"
+                             Variant="Variant.Outlined" Min="1" Max="100000" HideSpinButtons="true" Class="cust-quota-field" />
+        </div>
+        <div class="dlg-switch">
+            <MudSwitch @bind-Value="_selfService" T="bool" Color="Color.Primary" Label="生成自助地址" LabelPlacement="Placement.End" />
+            <div class="dlg-hint" style="margin:0">关掉就不发 /me/… 地址，客户只能走订阅链接；之后可以在列表里重新开。</div>
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Submit" Disabled="_busy">@SubmitText</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public List<CustomerNodeOption> Nodes { get; set; } = [];
+    [Parameter] public string Heading { get; set; } = "新增客户";
+    [Parameter] public string SubmitText { get; set; } = "创建客户";
+    [Parameter] public string? NameValue { get; set; }
+    [Parameter] public string? NoteValue { get; set; }
+    [Parameter] public double? QuotaValue { get; set; }
+    [Parameter] public bool? SelfService { get; set; }
+    /// <summary>编辑时回填：客户自己的到期时间（UTC），null 表示长期。</summary>
+    [Parameter] public DateTime? ExpiresAtValue { get; set; }
+    /// <summary>编辑时回填：客户分组。</summary>
+    [Parameter] public string? GroupValue { get; set; }
+    [Parameter] public int? RateLimitValue { get; set; }
+    [Parameter] public int? ConnLimitValue { get; set; }
+
+    private bool _editing;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { _plans = (await Plans.ListAsync(CancellationToken.None)).Where(p => p.Enabled).ToList(); } catch { }
+    }
+
+    private Task ApplyPlanAsync(long id)
+    {
+        _planId = id;
+        var plan = _plans.FirstOrDefault(p => p.Id == id);
+        if (plan is null) { _planName = null; return Task.CompletedTask; }
+        _planName = plan.Name;
+        _quota = plan.QuotaGb == 0 ? null : plan.QuotaGb;
+        _expiryDate = DateTime.UtcNow.AddHours(8).Date.AddDays(plan.Days);
+        _expiryTime = new TimeSpan(23, 59, 0);
+        return Task.CompletedTask;
+    }
+
+    protected override void OnParametersSet()
+    {
+        _editing = NameValue is not null;
+        _name = NameValue;
+        _note = NoteValue;
+        _quota = QuotaValue;
+        if (SelfService is { } s) _selfService = s;
+        _group = GroupValue;
+        _rateMbps = RateLimitValue;
+        _connLimit = ConnLimitValue;
+        if (ExpiresAtValue is { } exp)
+        {
+            var panel = exp.Add(Hours8);
+            _expiryDate = panel.Date;
+            _expiryTime = panel.TimeOfDay;
+        }
+        else
+        {
+            _expiryTime = new TimeSpan(23, 59, 0);
+        }
+    }
+
+    private static readonly TimeSpan Hours8 = TimeSpan.FromHours(8);
+    private DateTime? _expiryDate;
+    private TimeSpan? _expiryTime;
+    private string? _group;
+
+    private string ExpiryPreview => _expiryDate is { } d
+        ? $"到期 {(d.Date + (_expiryTime ?? new TimeSpan(23, 59, 0))):yyyy-MM-dd HH:mm}"
+        : "长期有效";
+
+    private void Bump(int days)
+        => _expiryDate = (_expiryDate ?? DateTime.UtcNow.Add(Hours8).Date).AddDays(days);
+
+    private void ClearExpiry()
+    {
+        _expiryDate = null;
+        _expiryTime = new TimeSpan(23, 59, 0);
+    }
+
+    private DateTime? BuildExpiryUtc()
+    {
+        if (_expiryDate is not { } date) return null;
+        var panelLocal = DateTime.SpecifyKind(date.Date + (_expiryTime ?? new TimeSpan(23, 59, 0)), DateTimeKind.Unspecified);
+        return DateTime.SpecifyKind(panelLocal - Hours8, DateTimeKind.Utc);
+    }
+
+    private string? _name;
+    private string? _note;
+    private double? _quota;
+    private bool _selfService = true;
+    private List<PlanRow> _plans = [];
+    private long _planId;
+    private string? _planName;
+    private int? _rateMbps;
+    private int? _connLimit;
+    private HashSet<long> _nodeIds = [];
+
+    private void ToggleNode(long id, bool on)
+    {
+        if (on) _nodeIds.Add(id); else _nodeIds.Remove(id);
+    }
+    private bool _busy;
+    private string? _error;
+
+    private static string OwnerSuffix(CustomerNodeOption node)
+        => node.CustomerId is null ? "" : $"（现属 {node.OwnerName ?? "其他客户"}）";
+
+    private void Cancel() => Dialog.Cancel();
+
+    private void Submit()
+    {
+        var name = (_name ?? "").Trim();
+        if (name.Length == 0)
+        {
+            _error = "客户名不能为空";
+            return;
+        }
+        _error = null;
+        _busy = true;
+        Dialog.Close(DialogResult.Ok(
+            new CustomerCreateResult(name, _note, _quota, _selfService, _nodeIds.ToList(), BuildExpiryUtc(), _group,
+                _rateMbps, _connLimit, _planName)));
+    }
+}

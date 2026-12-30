@@ -26,47 +26,33 @@
     {
         <MudPaper Class="app-form-panel" Elevation="0">
             <MudForm @ref="_form" Model="_model" Class="mud-width-full">
-                <div class="app-form-section">
-                    <div class="app-section-title">出站模式</div>
-                    <MudRadioGroup T="OutboundMode" Value="_model.OutboundMode" ValueChanged="OnOutboundModeChanged">
-                        <MudRadio T="OutboundMode" Value="OutboundMode.Socks5Landing">远端 SOCKS5 落地</MudRadio>
-                        <MudRadio T="OutboundMode" Value="OutboundMode.LocalDirect">本机直出（freedom）</MudRadio>
-                    </MudRadioGroup>
-                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-1">
-                        本机直出：从 服务器自身公网 IP 出网，下方地址 / 端口 / SOCKS 账号字段不参与拨号。
-                    </MudText>
-                </div>
+                @if (_legacyDirect)
+                {
+                    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Class="mb-3">
+                        这个节点原来是「本机直出」，从服务器自身 IP 出网。填好上游 SOCKS5 地址 / 端口 / 账号保存后，
+                        它会改造成走上游落地；不填就保存不了。
+                    </MudAlert>
+                }
 
                 <div class="app-form-section">
                     <div class="app-section-title">基础信息</div>
-                    <MudTextField @bind-Value="_model.Address" Label="出口地址（IP 或域名）" Required="@IsSocksLanding"
-                                  Disabled="@(!IsSocksLanding)"
-                                  Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
-                    <MudNumericField @bind-Value="_model.Port" Label="出口端口" Min="1" Max="65535"
-                                     Required="@IsSocksLanding"
-                                     Disabled="@(!IsSocksLanding)"
-                                     Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
+                    <MudTextField @bind-Value="_model.Address" Label="出口地址（IP 或域名）" Required="true" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
+                    <MudNumericField @bind-Value="_model.Port" Label="出口端口" Min="1" Max="65535" Required="true"
+                                    Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
                     <MudTextField @bind-Value="_model.Remark" Label="备注" Variant="Variant.Outlined" Margin="Margin.Dense"
                                   Lines="2" Class="mb-3" />
                 </div>
 
                 <div class="app-form-section">
                     <div class="app-section-title">SOCKS 账号</div>
-                    @if (IsSocksLanding)
-                    {
-                        <MudText Typo="Typo.caption" Color="Color.Secondary">
-                            开启 SOCKS5 入站后，客户端使用这里的账号和密码。修改后需重新分享 SOCKS5 链接。
-                        </MudText>
-                    }
-                    <MudTextField @bind-Value="_model.SocksUser" Label="出口 SOCKS 账号"
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        开启 SOCKS5 入站后，客户端使用这里的账号和密码。修改后需重新分享 SOCKS5 链接。
+                    </MudText>
+                    <MudTextField @bind-Value="_model.SocksUser" Label="出口 SOCKS 账号" Required="true"
                                   autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off"
-                                  Required="@IsSocksLanding"
-                                  Disabled="@(!IsSocksLanding)"
                                   Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
-                    <MudTextField @bind-Value="_model.SocksPass" Label="出口 SOCKS 密码"
+                    <MudTextField @bind-Value="_model.SocksPass" Label="出口 SOCKS 密码" Required="true"
                                   autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off"
-                                  Required="@IsSocksLanding"
-                                  Disabled="@(!IsSocksLanding)"
                                   Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
                 </div>
 
@@ -104,6 +90,8 @@
                     return;
                 }
                 _model = IpEntryFormModel.FromEntity(entry);
+                // 老版本向导创建过「本机直出」节点：这里只提示，保存时必须填成上游，避免再产出一份 freedom 配置。
+                _legacyDirect = entry.OutboundMode == OutboundMode.LocalDirect;
             }
         }
         catch (Exception ex)
@@ -128,12 +116,12 @@
         try
         {
             var input = new IpEntryInput(
-                Address: IsSocksLanding ? _model.Address : string.Empty,
-                Port: IsSocksLanding ? _model.Port : 0,
-                SocksUser: IsSocksLanding ? _model.SocksUser : string.Empty,
-                SocksPass: IsSocksLanding ? _model.SocksPass : string.Empty,
-                Remark: _model.Remark,
-                OutboundMode: _model.OutboundMode);
+                Address: _model.Address,
+                Port: _model.Port,
+                SocksUser: _model.SocksUser,
+                SocksPass: _model.SocksPass,
+                Remark: _model.Remark);
+            // 面板不再提供「本机直出」，所有节点一律走上游 SOCKS5 落地。
 
             if (Id.HasValue)
             {
@@ -160,9 +148,7 @@
 
     private void OnCancel() => Nav.NavigateTo("/ip-pool");
 
-    private void OnOutboundModeChanged(OutboundMode mode) => _model.OutboundMode = mode;
-
-    private bool IsSocksLanding => _model.OutboundMode == OutboundMode.Socks5Landing;
+    private bool _legacyDirect;
 
     private sealed class IpEntryFormModel
     {
@@ -171,7 +157,6 @@
         public string SocksUser { get; set; } = string.Empty;
         public string SocksPass { get; set; } = string.Empty;
         public string? Remark { get; set; }
-        public OutboundMode OutboundMode { get; set; } = OutboundMode.Socks5Landing;
 
         public static IpEntryFormModel FromEntity(IpEntryListItem e)
         {
@@ -182,7 +167,6 @@
                 SocksUser = e.SocksUser,
                 SocksPass = e.SocksPass,
                 Remark = e.Remark,
-                OutboundMode = e.OutboundMode,
             };
         }
     }

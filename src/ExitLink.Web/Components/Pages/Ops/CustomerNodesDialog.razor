@@ -1,0 +1,128 @@
+@using ExitLink.Application.Ops
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.Dns" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">分配节点</div>
+                <div class="dlg-sub">给客户 <b>@CustomerName</b> 勾选节点，保存后立即生效</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @if (Options.Count == 0)
+        {
+            <div class="dlg-empty">还没有任何节点，先到「出口节点」页添加。</div>
+        }
+        else
+        {
+            <div class="node-list">
+                @foreach (var option in Options)
+                {
+                    var mine = option.CustomerId == CustomerId;
+                    <div class="node-row @(mine ? "node-row-on" : "")" @onclick="@(() => Toggle(option.Id, !_selected.Contains(option.Id)))">
+                        <MudCheckBox T="bool" Value="@_selected.Contains(option.Id)" Dense="true" Color="Color.Primary"
+                                     ValueChanged="@((bool v) => Toggle(option.Id, v))" />
+                        <span class="node-name">@option.Label</span>
+                        @if (option.LatencyMs is { } ms)
+                        {
+                            <span class="node-metric @(option.ProbeOk == true ? "is-ok" : option.ProbeOk == false ? "is-bad" : "")">@ms ms</span>
+                        }
+                        else if (option.ProbeOk == false)
+                        {
+                            <span class="node-metric is-bad">不可用</span>
+                        }
+                        @if (option.CustomerId is { } owner && !mine)
+                        {
+                            <span class="node-tag node-tag-warn">现属 @(option.OwnerName ?? "其他客户")</span>
+                        }
+                        else if (mine)
+                        {
+                            <span class="node-tag node-tag-ok">本客户</span>
+                        }
+                        else
+                        {
+                            <span class="node-tag">未分配</span>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        <div class="auto-row">
+            <MudNumericField @bind-Value="_autoCount" T="int" Label="要几个" Min="1" Max="10"
+                             Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" Class="fld-110" />
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.AutoFixHigh"
+                       OnClick="AutoPickAsync" Disabled="_busy">自动挑节点（空闲 + 低延迟）</MudButton>
+            <span class="auto-hint">@_autoNote</span>
+        </div>
+        <div class="dlg-hint">取消勾选会从客户名下移除，节点本身和被转发不受影响。</div>
+    </DialogContent>
+    <DialogActions>
+        <div class="dlg-actions">
+            <span class="dlg-count">已选 <b>@_selected.Count</b> / @Options.Count 个节点</span>
+            <span style="flex:1"></span>
+            <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SubmitAsync" Disabled="_busy">保存</MudButton>
+        </div>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public List<CustomerNodeOption> Options { get; set; } = [];
+    [Parameter] public long CustomerId { get; set; }
+    [Parameter] public string CustomerName { get; set; } = "";
+
+    private readonly HashSet<long> _selected = [];
+    private bool _busy;
+    private int _autoCount = 2;
+    private string _autoNote = "";
+
+    /// <summary>
+    /// 自动调度：优先挑「没归别人」的节点，探测失败的排除，按延迟升序；延迟一样时按 ID（负载小）先后。
+    /// 只补足到 _autoCount，不动已勾选的。
+    /// </summary>
+    private Task AutoPickAsync()
+    {
+        var want = Math.Clamp(_autoCount, 1, 10);
+        var pool = Options
+            .Where(o => o.CustomerId is null || o.CustomerId == CustomerId)
+            .Where(o => o.ProbeOk != false)
+            .OrderBy(o => o.ProbeOk == true ? 0 : 1)
+            .ThenBy(o => o.LatencyMs ?? int.MaxValue)
+            .ThenBy(o => o.Id)
+            .ToList();
+
+        var picked = 0;
+        foreach (var o in pool)
+        {
+            if (_selected.Count >= want) break;
+            if (_selected.Add(o.Id)) picked++;
+        }
+
+        _autoNote = picked > 0
+            ? $"已补 {picked} 个：{string.Join("、", pool.Where(o => _selected.Contains(o.Id)).Take(want).Select(o => o.Label))}"
+            : "没有可用的空闲节点（都归了别的客户，或探测失败）。";
+        return Task.CompletedTask;
+    }
+
+    protected override void OnInitialized()
+    {
+        foreach (var option in Options.Where(o => o.CustomerId == CustomerId)) _selected.Add(option.Id);
+    }
+
+    private void Toggle(long id, bool on)
+    {
+        if (on) _selected.Add(id); else _selected.Remove(id);
+    }
+
+    private void Cancel() => Dialog.Cancel();
+
+    private void SubmitAsync()
+    {
+        // 只返回「这个客户名下应该有哪些节点」，原来是本客户、这次没勾的由页面负责移出。
+        Dialog.Close(DialogResult.Ok(_selected.ToList()));
+    }
+}

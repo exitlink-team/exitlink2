@@ -1,0 +1,30 @@
+@page
+@model LoginModel
+@{
+    ViewData["Title"] = "登录";
+}
+<div class="form-card">
+    <h1>登录</h1>
+    <p class="sub">用注册邮箱登录，查看 IP、订单与到期时间。</p>
+    @if (Model.Error is not null)
+    {
+        <div class="alert">@Model.Error</div>
+    }
+    <form method="post">
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+        <div class="field">
+            <label>邮箱</label>
+            <input type="email" name="email" value="@Model.Email" autocomplete="username" required />
+        </div>
+        <div class="field">
+            <label>密码</label>
+            <input type="password" name="password" autocomplete="current-password" required />
+        </div>
+        <button class="sbtn primary lg" type="submit" style="width:100%">登录</button>
+    </form>
+    <div class="form-foot">
+        <span>还没有账号？<a href="/store/register">免费注册</a></span>
+        <a href="/store#faq">忘记密码</a>
+    </div>
+</div>

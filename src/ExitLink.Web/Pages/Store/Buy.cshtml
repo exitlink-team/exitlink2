@@ -1,0 +1,133 @@
+@page
+@model BuyModel
+@{
+    ViewData["Title"] = "购买 " + (Model.Product?.Name ?? "IP");
+    var p = Model.Product;
+}
+<div class="sw">
+    <div class="buy-grid">
+        <div class="buy-panel">
+            <h2>@(p?.Name ?? "商品不存在")</h2>
+            <p class="sub">@(p is null ? "" : $"{p.IpTypeLabel} · {(string.IsNullOrEmpty(p.Region) ? "全部区域" : p.Region)} · 带宽 {p.BandwidthMbps} Mbps · 并发 {p.Concurrency}")</p>
+
+            @if (Model.Message is not null)
+            {
+                <div class="alert @(Model.Success ? "ok" : "")">@Model.Message</div>
+            }
+
+            @if (p is null)
+            {
+                <a class="sbtn" href="/store/shop">回商品列表</a>
+            }
+            else if (Model.CreatedOrder is not null)
+            {
+                <div class="summary">
+                    <dl>
+                        <div><dt>订单号</dt><dd>@Model.CreatedOrder.OrderNo</dd></div>
+                        <div><dt>数量 / 时长</dt><dd>@Model.CreatedOrder.Qty 个 · @Model.CreatedOrder.Months 个月</dd></div>
+                        <div><dt>分配方式</dt><dd>@(Model.CreatedOrder.Mode == "cidr" ? "指定 " + Model.CreatedOrder.RequestedCidr : "系统自动")</dd></div>
+                        <div class="total"><dt>应付</dt><dd>¥@((Model.CreatedOrder.AmountCents / 100m).ToString("0.##"))</dd></div>
+                    </dl>
+                    @if (Model.CreatedOrder.Status == IpOrderStatus.Active)
+                    {
+                        <p class="small muted" style="margin:0 0 14px">已开通，IP 已进入你的账号。</p>
+                        <a class="sbtn primary" style="width:100%" href="/store/account">去看我的 IP</a>
+                    }
+                    else
+                    {
+                        <p class="small muted" style="margin:0 0 14px;line-height:1.8">
+                            订单已创建并锁定库存。请对公转账后联系客服确认收款，确认后系统会自动分配 IP 并在这里显示。
+                        </p>
+                        <a class="sbtn" style="width:100%" href="/store/account">查看订单状态</a>
+                    }
+                </div>
+            }
+            else
+            {
+                <form method="post">
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" name="id" value="@p.ProductId" />
+                    <div class="field">
+                        <label>购买数量（个）</label>
+                        <input type="number" name="qty" value="@(p.MinQty)" min="@p.MinQty" max="@p.MaxQty" required />
+                        <span class="hint">本商品单次可买 @p.MinQty – @p.MaxQty 个，当前可售 @p.StockAvailable 个。</span>
+                    </div>
+                    <div class="field">
+                        <label>购买时长</label>
+                        <select name="months">
+                            @for (var m = 1; m <= 12; m++)
+                            {
+                                <option value="@m" selected="@(m == p.Months)">@m 个月</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>分配方式</label>
+                        <div class="radio-row">
+                            <label class="radio on" id="mode-auto">
+                                <input type="radio" name="mode" value="auto" checked />
+                                <span><b>系统自动分配</b><span>按类型与区域挑可用 IP，最快，库存足时当场成功。</span></span>
+                            </label>
+                            <label class="radio" id="mode-cidr">
+                                <input type="radio" name="mode" value="cidr" />
+                                <span><b>指定 C 段</b><span>只选到 C 段，主机位仍由系统分配；D 段不对外展示。</span></span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="field" id="cidr-field" style="display:none">
+                        <label>选择 C 段</label>
+                        <select name="cidr">
+                            @foreach (var c in Model.Cidrs)
+                            {
+                                <option value="@c.Cidr" disabled="@(c.Available <= 0)">
+                                    @c.Cidr · @c.Region · @c.Operator · 可售 @c.Available
+                                </option>
+                            }
+                        </select>
+                        <span class="hint">只列出与商品同类型的 C 段；不足的数量会在提交时被拦下。</span>
+                    </div>
+                    <button class="sbtn primary lg" type="submit" style="width:100%">提交订单</button>
+                </form>
+            }
+        </div>
+
+        <div>
+            <div class="summary">
+                <dl>
+                    <div><dt>单价</dt><dd>@(p is null ? "-" : "¥" + (p.PriceCents / 100m).ToString("0.##") + " / 个 · 月")</dd></div>
+                    <div><dt>计费</dt><dd>按 IP 月付</dd></div>
+                    <div><dt>交付</dt><dd>@(p is not null && p.InstantDelivery ? "下单即开通" : "收款确认后开通")</dd></div>
+                    <div><dt>协议</dt><dd>SOCKS5 / HTTP / HTTPS</dd></div>
+                </dl>
+                <p class="small muted" style="margin:0;line-height:1.8">
+                    库存与价格实时校验；同一 IP 不会重复卖出。订单超过 24 小时未付款会释放锁定。
+                </p>
+            </div>
+
+            @if (Model.Cidrs.Count > 0)
+            {
+                <div class="block" style="margin-top:16px">
+                    <div class="block-head"><h3>可售 C 段</h3><span>@Model.Cidrs.Count 段</span></div>
+                    <div style="padding:14px 18px">
+                        <div class="cidr-list">
+                            @foreach (var c in Model.Cidrs.Where(x => x.Available > 0))
+                            {
+                                <div class="cidr-row"><span class="mono">@c.Cidr</span><small>@c.Region · 可售 @c.Available</small></div>
+                            }
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+<script>
+    document.querySelectorAll('.radio input[name=mode]').forEach(r => {
+        r.addEventListener('change', () => {
+            document.querySelectorAll('.radio').forEach(x => x.classList.remove('on'));
+            r.closest('.radio').classList.add('on');
+            document.getElementById('cidr-field').style.display = r.value === 'cidr' ? '' : 'none';
+        });
+    });
+</script>

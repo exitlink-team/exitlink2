@@ -12,8 +12,8 @@ Use Linux x86_64 or ARM64 with glibc and systemd, such as Debian 12, Ubuntu 22.0
 # Install from a GitHub release: substitute the repository.
 # Append a tag such as v1.0.0, or omit it to install the latest non-prerelease version.
 # Without curl, download the same URL with wget -O install.sh.
-curl -fsSLO https://github.com/OWNER/REPO/releases/latest/download/install.sh
-sudo bash install.sh OWNER/REPO
+curl -fsSLO https://github.com/lkxkk7680-eng/exitlink2/releases/latest/download/install.sh
+sudo bash install.sh lkxkk7680-eng/exitlink2
 
 # Local archive with its matching .sha256 file
 sudo bash install.sh --local ./artifacts

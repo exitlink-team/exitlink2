@@ -89,3 +89,6 @@ DEPLOY-AGENT.md
 *.pem
 *.key
 *.pfx
+
+# 本地拉下来的 xray 二进制（scripts/fetch-xray.sh 产物）
+tools/

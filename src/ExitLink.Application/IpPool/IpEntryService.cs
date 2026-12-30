@@ -43,6 +43,11 @@ public sealed class IpEntryService(
         q = ApplySearchTerms(q, searchTerms);
         if (filter.Status.HasValue)
             q = q.Where(e => e.Status == filter.Status.Value);
+        if (!string.IsNullOrWhiteSpace(filter.GroupName))
+        {
+            var group = filter.GroupName.Trim();
+            q = q.Where(e => e.GroupName == group);
+        }
         if (filter.FromCreated.HasValue)
             q = q.Where(e => e.CreatedAt >= filter.FromCreated.Value);
         if (filter.ToCreated.HasValue)
@@ -168,6 +173,9 @@ public sealed class IpEntryService(
 
     public async Task<long> CreateAsync(IpEntryCreateInput input, CancellationToken ct)
     {
+        // 面板不再对外提供「本机直出（freedom）」：节点必须落到自己的上游 SOCKS5。
+        if (input.OutboundMode == OutboundMode.LocalDirect)
+            throw new InvalidOperationException("已不支持新建「本机直出」节点，请填写上游 SOCKS5 地址、端口和账号");
         var protocolIds = await db.Protocols.Select(p => p.Id).ToListAsync(ct);
         var entry = NewEntry(input, protocolIds);
         await SocksUserNames.EnsureAvailableAsync(db, entry.Id, XrayInboundUsers.SocksAccount(entry).User, ct);
@@ -250,7 +258,7 @@ public sealed class IpEntryService(
         var existing = await db.IpEntries.AsNoTracking().Where(e => hosts.Contains(e.Address))
             .Select(e => new { e.Address, e.Port, e.SocksUser }).ToListAsync(ct);
         var seen = existing.Select(e => (e.Address, e.Port, e.SocksUser)).ToHashSet();
-        var activeUsers = await db.Protocols.AnyAsync(p => p.Code == ProtocolCode.Socks && p.Enabled, ct)
+        var activeUsers = await db.Protocols.AnyAsync(p => (p.Code == ProtocolCode.Socks || p.Code == ProtocolCode.Http || p.Code == ProtocolCode.Https) && p.Enabled, ct)
             ? await SocksUserNames.LoadActiveAsync(db, ct) : null;
         var accepted = new List<(int Line, IpEntry Entry)>();
         foreach (var row in staged)
@@ -337,6 +345,33 @@ public sealed class IpEntryService(
 
         await DeleteEntriesAsync([entry], ct);
     }
+
+    public async Task<int> BulkUpdateAsync(IReadOnlyCollection<long> ids, string? groupName, EntryStatus? status, CancellationToken ct)
+    {
+        var distinct = ids.Distinct().ToArray();
+        if (distinct.Length == 0) return 0;
+        if (groupName is null && status is null) return 0;
+
+        var entries = await db.IpEntries.Where(x => distinct.Contains(x.Id)).ToListAsync(ct);
+        var group = groupName?.Trim();
+        foreach (var e in entries)
+        {
+            if (groupName is not null)
+                e.GroupName = string.IsNullOrWhiteSpace(group) ? null : group;
+            if (status is { } st)
+                e.Status = st;
+        }
+        await db.SaveChangesAsync(ct);
+        return entries.Count;
+    }
+
+    public async Task<IReadOnlyList<string>> ListGroupsAsync(CancellationToken ct)
+        => await db.IpEntries.AsNoTracking()
+            .Where(x => x.GroupName != null && x.GroupName != "")
+            .Select(x => x.GroupName!)
+            .Distinct()
+            .OrderBy(x => x)
+            .ToListAsync(ct);
 
     public async Task<int> DeleteManyAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
     {
@@ -454,11 +489,15 @@ public sealed class IpEntryService(
             .OrderBy(p => p.Protocol!.Code);
 
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var rocket = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var ep in ordered)
         {
             var proto = ep.Protocol!;
             if (!linkBuilders.TryResolve(proto.Code, out var builder)) continue;
             result[proto.DisplayName] = builder.Build(entry, ep, gateway, host, country);
+            // 小火煎的 HTTP / HTTPS 导入只认 base64 凭据，额外生成一份，不影响上面那条明文链接。
+            if (builder is HttpLinkBuilderBase http)
+                rocket[proto.DisplayName] = http.BuildRocket(entry, ep, gateway, host, country);
         }
 
         return new IpEntryLinkShareInfo(
@@ -466,7 +505,10 @@ public sealed class IpEntryService(
             OutboundEndpoint: BuildOutboundEndpoint(entry),
             Alias: LinkAliasFormatter.Format(entry, country),
             Links: result,
-            Uuid: StandardUuid.TryParse(entry.Uuid, out var uuid) ? uuid.ToStandard() : entry.Uuid);
+            Uuid: StandardUuid.TryParse(entry.Uuid, out var uuid) ? uuid.ToStandard() : entry.Uuid)
+        {
+            RocketLinks = rocket
+        };
     }
 
     private static string BuildOutboundEndpoint(IpEntry entry)
@@ -635,5 +677,10 @@ public sealed class IpEntryService(
         e.Protocols.Where(p => p.Protocol is { Enabled: true }).Select(p => p.Protocol!.Code).ToList(),
         e.OutboundMode,
         OutboundEndpoint: BuildOutboundEndpoint(e),
-        CountryCode: CountryFor(e, directCountry));
+        CountryCode: CountryFor(e, directCountry),
+        LastProbeAt: e.LastProbeAt,
+        LastProbeOk: e.LastProbeOk,
+        LastProbeLatencyMs: e.LastProbeLatencyMs,
+        LastProbeError: e.LastProbeError,
+        GroupName: e.GroupName);
 }

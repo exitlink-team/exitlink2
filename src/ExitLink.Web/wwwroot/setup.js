@@ -4,7 +4,7 @@ const value = id => byId(id).value.trim();
 const form = byId("wizard");
 const pages = [...form.querySelectorAll("section")];
 const steps = [...document.querySelectorAll("ol li")];
-const protocols = ["vless", "vmess", "socks"];
+const protocols = ["vless", "vmess", "socks", "http", "https"];
 const enabled = id => byId(id + "Enabled").checked;
 const port = id => Number(value(id + "Port"));
 const next = byId("next");
@@ -13,7 +13,8 @@ let step = ACCOUNT;
 
 function syncFields() {
     for (const id of protocols) byId(id + "Port").required = enabled(id);
-    byId("socksNote").hidden = !enabled("socks");
+    byId("socksNote").hidden = !(enabled("socks") || enabled("http") || enabled("https"));
+    byId("httpsNote").hidden = !enabled("https");
     byId("manual").hidden = byId("privateKey").disabled = !byId("manualKey").checked;
     steps[REALITY - 1].hidden = !enabled("vless");
     const total = enabled("vless") ? REVIEW : REVIEW - 1;
@@ -49,7 +50,7 @@ function review() {
     }
     row("管理员", value("username"));
     row("对外地址", value("publicHost"));
-    const names = { vless: "VLESS", vmess: "VMess", socks: "SOCKS5" };
+    const names = { vless: "VLESS", vmess: "VMess", socks: "SOCKS5", http: "HTTP", https: "HTTPS" };
     row("入站协议", protocols.filter(enabled).map(id => `${names[id]} :${port(id)}`).join(" · "));
     if (enabled("vless")) {
         row("密钥", byId("manualKey").checked ? "使用已有私钥" : "自动生成");
@@ -61,8 +62,7 @@ function review() {
 function requestBody() {
     const body = {
         username: value("username"), password: byId("password").value,
-        confirmPassword: byId("confirmPassword").value, publicHost: value("publicHost"),
-        createDirect: byId("createDirect").checked
+        confirmPassword: byId("confirmPassword").value, publicHost: value("publicHost")
     };
     for (const id of protocols) {
         body[id + "Enabled"] = enabled(id);

@@ -1,0 +1,76 @@
+@using ExitLink.Application.Proxy
+@using ExitLink.Infrastructure.Xray
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@inject ExitLink.Web.Services.TroubleshootReportService Reports
+@inject IDialogService Dialogs
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">日志详情 #@Row.Id</MudText>
+    </TitleContent>
+    <DialogContent>
+        <div class="plog-detail-grid">
+            <div><span>时间（北京时间）</span><b>@Row.CreatedAt.Add(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm:ss")</b></div>
+            <div><span>出口节点</span><b>@(Row.EntryId is { } id ? $"#{id} {Row.EntryName}" : "未归属节点")</b></div>
+            <div><span>来源 / 类别</span><b>@Row.Source · @XrayLogParser.DescribeCategory(Row.Category)</b></div>
+            <div><span>级别</span><b>@Row.Level</b></div>
+            <div><span>客户端</span><b>@(Row.ClientIp is null ? "-" : $"{Row.ClientIp}:{Row.ClientPort}")</b></div>
+            <div><span>目标</span><b>@(Row.TargetHost is null ? "-" : $"{Row.TargetHost}:{Row.TargetPort}")</b></div>
+            <div><span>入站 / 出站标签</span><b>@(Row.InboundTag ?? "-") / @(Row.OutboundTag ?? "-")</b></div>
+            <div><span>TCP / TLS 耗时</span><b>@(Row.ConnectMs?.ToString() ?? "-") ms / @(Row.TlsMs?.ToString() ?? "-") ms</b></div>
+            <div><span>TLS 信息</span><b>@(Row.TlsInfo ?? "-")</b></div>
+        </div>
+        <MudText Typo="Typo.subtitle2" Class="mt-4 mb-1">结论</MudText>
+        <div class="plog-detail-message">@Row.Message</div>
+        @if (!string.IsNullOrWhiteSpace(Row.Detail))
+        {
+            <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">原始细节</MudText>
+            <pre class="plog-raw">@Row.Detail</pre>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="CopyAsync" StartIcon="@Icons.Material.Filled.ContentCopy">复制这一条</MudButton>
+        <MudButton OnClick="BuildReportAsync" Disabled="_building"
+                   StartIcon="@(_building ? Icons.Material.Filled.HourglassTop : Icons.Material.Filled.Article)">
+            生成排障报告
+        </MudButton>
+        <MudButton Variant="Variant.Filled" OnClick="() => MudDialog.Close()">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public ProxyLogRow Row { get; set; } = default!;
+
+    private bool _building;
+
+    private async Task BuildReportAsync()
+    {
+        _building = true;
+        try
+        {
+            var report = await Reports.BuildAsync(Row, CancellationToken.None);
+            var parameters = new DialogParameters
+            {
+                ["Report"] = report
+            };
+            await Dialogs.ShowAsync<ExitLink.Web.Components.Pages.Ops.TroubleshootReportDialog>("排障报告", parameters);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("生成失败：" + ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _building = false;
+        }
+    }
+
+    private async Task CopyAsync()
+    {
+        var text = $"{Row.CreatedAt.Add(TimeSpan.FromHours(8)):yyyy-MM-dd HH:mm:ss} | 节点 {(Row.EntryId is { } id ? "#" + id : "-")} {Row.EntryName} | {Row.Source}/{Row.Category} | {Row.Message} | {Row.Detail}";
+        if (!await JS.InvokeAsync<bool>("exitlinkCopy", text)) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
+        Snackbar.Add("已复制", Severity.Success);
+    }
+}

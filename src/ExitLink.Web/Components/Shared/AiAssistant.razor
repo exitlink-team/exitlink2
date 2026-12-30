@@ -1,0 +1,373 @@
+@using System.Text.RegularExpressions
+@using ExitLink.Application.Proxy
+@using ExitLink.Web.State
+@using ExitLink.Web.Services
+@implements IDisposable
+@inject AiPanelState State
+@inject IAiAssistantService Ai
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject IProxyLogService Logs
+@inject ExitLink.Application.Security.IRoleService RoleGate
+@inject AuthenticationStateProvider AuthState
+
+@if (Visible)
+{
+    if (!State.Open)
+    {
+        <button type="button" class="plog-ai-fab" @onclick="OpenAsync" title="AI 助手（可拖动，1 分钟不动会缩到边上）">
+            <span class="plog-ai-fab-ico">✦</span>
+            <span class="plog-ai-fab-txt">AI 助手</span>
+        </button>
+    }
+    else
+    {
+        <div class="plog-ai" @ref="_panel" role="dialog" aria-label="AI 助手">
+            <div class="plog-ai-head" @ref="_handle" title="按住这里可以拖动浮窗">
+                <span class="plog-ai-badge"><MudIcon Icon="@Icons.Material.Filled.AutoAwesome" Size="Size.Small" /></span>
+                <div class="plog-ai-titles">
+                    <b>AI 助手</b>
+                    <small>整站可查：节点 / 流量 / 到期 / 日志</small>
+                </div>
+                <div class="plog-ai-head-btns">
+                    <button type="button" class="plog-ai-x" @onclick="State.Reset" title="新对话">↺</button>
+                    <button type="button" class="plog-ai-x" @onclick="DockAsync" title="收到边上">—</button>
+                    <button type="button" class="plog-ai-x" @onclick="State.ClosePanel" title="关闭">×</button>
+                </div>
+            </div>
+            @if (HasContext)
+            {
+                <div class="plog-ai-ctx">
+                    @if (State.EntryId is { } ctxId)
+                    {
+                        <span class="plog-ai-tag">#@ctxId @State.EntryName</span>
+                    }
+                    @if (State.Minutes is { } ctxMins)
+                    {
+                        <span class="plog-ai-tag">最近 @ctxMins 分钟</span>
+                    }
+                    @if (State.LastTraces.Count > 0)
+                    {
+                        <span class="plog-ai-tag plog-ai-tag-tool">@State.LastTraces[^1].Title</span>
+                    }
+                    else if (State.EntryId is null && State.Minutes is null)
+                    {
+                        <span class="plog-ai-tag plog-ai-tag-tool">站内数据</span>
+                    }
+                    <button type="button" class="plog-ai-copy" @onclick="CopyDigestAsync">复制上下文</button>
+                </div>
+            }
+            <div class="plog-ai-body">
+                @if (State.Busy)
+                {
+                    <div class="plog-ai-msg">
+                        <span class="plog-ai-avatar">AI</span>
+                        <div class="plog-ai-bubble plog-ai-thinking">
+                            <span class="plog-ai-typing"><i></i><i></i><i></i></span>
+                            <span>在查站点数据……</span>
+                        </div>
+                    </div>
+                }
+                @if (State.Pending is { } pending)
+                {
+                    <div class="plog-ai-confirm">
+                        <span class="plog-ai-confirm-t">@pending.Title</span>
+                        <div class="plog-ai-confirm-btns">
+                            <button type="button" class="plog-ai-confirm-ok" @onclick="() => ConfirmAsync(true)">确认执行</button>
+                            <button type="button" class="plog-ai-confirm-no" @onclick="() => ConfirmAsync(false)">先不动</button>
+                        </div>
+                    </div>
+                }
+                @foreach (var msg in Enumerable.Reverse(State.Messages))
+                {
+                    if (msg.User)
+                    {
+                        <div class="plog-ai-msg me">
+                            <span class="plog-ai-avatar">我</span>
+                            <div class="plog-ai-bubble">@msg.Text</div>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="plog-ai-msg">
+                            <span class="plog-ai-avatar">AI</span>
+                            <div class="plog-ai-bubble @(msg.Text.StartsWith("⚠️") ? "plog-ai-bubble-warn" : "")">@((MarkupString)Markdown(msg.Text))</div>
+                        </div>
+                    }
+                }
+                @if (State.Messages.Count == 0 && !State.Busy)
+                {
+                    <div class="plog-ai-empty">
+                        <div class="plog-ai-empty-t">整站都能问</div>
+                        <div class="plog-ai-empty-s">节点还剩多少流量、多久到期、谁在线、哪一段断，直接问就行；展开日志行后问，我会按那 4 段日志回答。</div>
+                        <div class="plog-ai-quick">
+                            <button type="button" @onclick='() => QuickAsync("还有多少流量的节点有哪些？都多久到期？")'>流量与到期</button>
+                            <button type="button" @onclick='() => QuickAsync("现在谁在线？哪个节点最多？")'>谁在线</button>
+                            <button type="button" @onclick='() => QuickAsync("最近一小时有什么报错？出在哪一段？")'>最近报错</button>
+                            <button type="button" @onclick='() => QuickAsync("挑一个节点测一下能不能用")'>测节点</button>
+                        </div>
+                    </div>
+                }
+            </div>
+            <div class="plog-ai-foot">
+                <input class="plog-ai-input" @bind="State.Draft" @bind:event="oninput" @onkeydown="OnKeyDown"
+                       placeholder="问点什么都行：#3 还有多少流量？谁在线？最近为啥老断？" />
+                <button type="button" class="plog-ai-send" disabled="@State.Busy" @onclick="SendAsync" title="发送">➤</button>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
+    private ElementReference _panel;
+    private ElementReference _handle;
+    private bool _jsAttached;
+
+    // 后台所有页面都挂一个入口；登录 / 自助 / 错误页走 EmptyLayout，本来就不会走到这里。
+    private bool Visible => !Nav.Uri.Contains("/login", StringComparison.OrdinalIgnoreCase);
+
+    private bool HasContext => State.EntryId is not null || State.Minutes is not null || State.LastTraces.Count > 0;
+
+    private bool OnProxyLogs => Nav.Uri.Contains("/ops/proxy-logs", StringComparison.OrdinalIgnoreCase);
+
+    protected override void OnInitialized()
+    {
+        State.Changed += OnStateChanged;
+        Nav.LocationChanged += OnLocationChanged;
+    }
+
+    private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private void OnLocationChanged(object? sender, EventArgs e)
+    {
+        // 离开代理日志就别再挂着「#3 · 最近 30 分钟」这种只有那一页才有的筛选条件。
+        if (!OnProxyLogs) State.ClearLogContext();
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!Visible || !State.Open)
+        {
+            _jsAttached = false;
+            return;
+        }
+
+        if (!_jsAttached)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("exitlinkAi.attach", _panel, _handle);
+                _jsAttached = true;
+            }
+            catch
+            {
+                // 脚本没加载也不影响聊天，只是拖不动。
+            }
+        }
+    }
+
+    private void OpenAsync()
+    {
+        State.OpenPanel();
+    }
+
+    private async Task DockAsync()
+    {
+        try { await JS.InvokeVoidAsync("exitlinkAi.dock"); } catch { }
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await SendAsync();
+    }
+
+    private async Task QuickAsync(string question)
+    {
+        State.Draft = question;
+        await SendAsync();
+    }
+
+    private async Task SendAsync()
+    {
+        var q = (State.Draft ?? string.Empty).Trim();
+        if (q.Length == 0 || State.Busy) return;
+
+        State.Draft = string.Empty;
+        State.Messages.Add(new AiChat(true, q));
+        State.Busy = true;
+        State.Pending = null;
+        State.Notify();
+
+        try
+        {
+            var snap = State.Snapshot();
+            if (snap.Perms is null)
+            {
+                var state = await AuthState.GetAuthenticationStateAsync();
+                var me = state.User.Identity?.Name;
+                if (!string.IsNullOrWhiteSpace(me))
+                {
+                    var (role, perms) = await RoleGate.ResolveAsync(me, CancellationToken.None);
+                    snap = snap with { Perms = perms, Role = role };
+                }
+            }
+            var reply = await Ai.ChatAsync(State.Messages.ToList(), snap, CancellationToken.None);
+            State.SetTraces(reply.Traces);
+            State.Pending = reply.Pending;
+            if (!string.IsNullOrWhiteSpace(reply.Error))
+                State.Messages.Add(new AiChat(false, "⚠️ " + reply.Error));
+            else if (reply.Pending is null && !string.IsNullOrWhiteSpace(reply.Text))
+                State.Messages.Add(new AiChat(false, reply.Text!));
+        }
+        catch (Exception ex)
+        {
+            State.Messages.Add(new AiChat(false, "⚠️ 出错了：" + ex.Message));
+        }
+        finally
+        {
+            State.Busy = false;
+            State.Notify();
+        }
+    }
+
+    private async Task ConfirmAsync(bool ok)
+    {
+        var pending = State.Pending;
+        State.Pending = null;
+        if (pending is null) return;
+
+        if (!ok)
+        {
+            State.Messages.Add(new AiChat(true, "先别动"));
+            State.Notify();
+            return;
+        }
+
+        State.Busy = true;
+        State.Notify();
+        try
+        {
+            var (text, error) = await Ai.ConfirmAsync(pending, CancellationToken.None);
+            State.Messages.Add(new AiChat(false, error is null ? text! : "⚠️ " + error));
+        }
+        finally
+        {
+            State.Busy = false;
+            State.Notify();
+        }
+    }
+
+    private async Task CopyDigestAsync()
+    {
+        try
+        {
+            var page = await Logs.QueryAsync(new ProxyLogQuery(
+                FromUtc: State.Minutes is { } mins ? DateTime.UtcNow.AddMinutes(-mins) : DateTime.UtcNow.AddHours(-1),
+                EntryId: State.EntryId,
+                Page: 1,
+                PageSize: 60), CancellationToken.None);
+
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"# 界面上下文：{(State.EntryId is { } id ? $"节点 #{id} {State.EntryName}" : "全部节点")}，{(State.Minutes is { } mmins ? $"最近 {mmins} 分钟" : "近 1 小时")}（北京时间 UTC+8）");
+            sb.AppendLine("时间 | 节点 | 事件 | 级别 | 客户端 | 目标 | 耗时ms | 结论");
+            foreach (var r in page.Rows.Reverse())
+                sb.AppendLine($"{r.CreatedAt.Add(PanelOffset):MM-dd HH:mm:ss} | {r.EntryName ?? "未归属"} | {r.Category} | {r.Level} | " +
+                              $"{(r.ClientIp is null ? "-" : $"{r.ClientIp}:{r.ClientPort}")} | {(r.TargetHost is null ? "-" : $"{r.TargetHost}:{r.TargetPort}")} | " +
+                              $"{(r.ConnectMs?.ToString() ?? "-")} | {r.Message}");
+            sb.AppendLine();
+            sb.AppendLine("# 本轮对话");
+            foreach (var item in State.Messages)
+                sb.AppendLine($"{(item.User ? "问" : "答")}：{item.Text}");
+
+            if (!await JS.InvokeAsync<bool>("exitlinkCopy", sb.ToString())) throw new InvalidOperationException("浏览器没让写剪贴板，请手动选中文本复制");
+            Snackbar.Add($"已复制上下文（{page.Rows.Count} 条日志 + 对话），可以直接贴给别的 AI", Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add("浏览器不允许写剪贴板，请手动选中文本复制", Severity.Warning);
+        }
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= OnStateChanged;
+        Nav.LocationChanged -= OnLocationChanged;
+        try { JS.InvokeVoidAsync("exitlinkAi.detach"); } catch { }
+    }
+
+    // ==== 轻量 Markdown → HTML ====
+
+    private static string Esc(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+
+    private static string Inline(string s)
+    {
+        s = Regex.Replace(s, @"\*\*(.+?)\*\*", "<strong>$1</strong>");
+        s = Regex.Replace(s, @"`([^`]+)`", "<code>$1</code>");
+        s = Regex.Replace(s, @"(?<![\*A-Za-z0-9])\*([^*\n]+)\*(?![\*A-Za-z0-9])", "<em>$1</em>");
+        return s;
+    }
+
+    private static string Markdown(string src)
+    {
+        var sb = new System.Text.StringBuilder();
+        var inUl = false;
+        var inOl = false;
+        var inCode = false;
+
+        void CloseLists()
+        {
+            if (inUl) { sb.Append("</ul>"); inUl = false; }
+            if (inOl) { sb.Append("</ol>"); inOl = false; }
+        }
+
+        foreach (var line in Esc(src ?? string.Empty).Replace("\r\n", "\n").Split('\n'))
+        {
+            var t = line.Trim();
+            if (t.StartsWith("```"))
+            {
+                if (inCode) { sb.Append("</code></pre>"); inCode = false; }
+                else { CloseLists(); sb.Append("<pre class=\"plog-ai-code\"><code>"); inCode = true; }
+                continue;
+            }
+            if (inCode) { sb.Append(t).Append('\n'); continue; }
+            if (t.Length == 0) { CloseLists(); continue; }
+
+            var mh = Regex.Match(t, @"^(#{1,5})\s+(.*)$");
+            var mb = Regex.Match(t, @"^[-*•·]\s+(.*)$");
+            var mo = Regex.Match(t, @"^(\d{1,2})[.、)]\s+(.*)$");
+
+            if (mh.Success)
+            {
+                CloseLists();
+                sb.Append("<div class=\"plog-ai-h\">").Append(Inline(mh.Groups[2].Value)).Append("</div>");
+            }
+            else if (mb.Success)
+            {
+                if (!inUl) { CloseLists(); sb.Append("<ul>"); inUl = true; }
+                sb.Append("<li>").Append(Inline(mb.Groups[1].Value)).Append("</li>");
+            }
+            else if (mo.Success)
+            {
+                if (!inOl) { CloseLists(); sb.Append("<ol>"); inOl = true; }
+                sb.Append("<li>").Append(Inline(mo.Groups[2].Value)).Append("</li>");
+            }
+            else if (Regex.IsMatch(t, @"^[-–—_]{3,}$"))
+            {
+                CloseLists();
+                sb.Append("<hr/>");
+            }
+            else
+            {
+                CloseLists();
+                sb.Append("<p>").Append(Inline(t)).Append("</p>");
+            }
+        }
+
+        if (inCode) sb.Append("</code></pre>");
+        CloseLists();
+        return sb.ToString();
+    }
+}

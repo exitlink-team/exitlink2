@@ -1,0 +1,72 @@
+@using ExitLink.Application.Ops
+@using MudBlazor
+@inject IPlanService Plans
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.Autorenew" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">批量续费</div>
+                <div class="dlg-sub">@Count 个客户：@Names@(Count > 3 ? " 等" : "")</div>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @if (_plans.Count > 0)
+        {
+            <div class="dlg-field-label">选套餐<span class="dlg-field-hint">选中会把天数和流量一起填好</span></div>
+            <div class="d-flex gap-2 flex-wrap mb-2">
+                @foreach (var p in _plans)
+                {
+                    <MudButton Size="Size.Small" Variant="@(_planId == p.Id ? Variant.Filled : Variant.Outlined)"
+                               Color="@(_planId == p.Id ? Color.Primary : Color.Default)"
+                               OnClick="() => ApplyPlan(p)">@p.Name</MudButton>
+                }
+            </div>
+        }
+        <div class="dlg-field-label">续多少天<span class="dlg-field-hint">从各自原到期日往后顺延，没到期的从今天算</span></div>
+        <div class="d-flex gap-2 mb-2">
+            @foreach (var d in new[] { 30, 90, 180, 365 })
+            {
+                <MudButton Size="Size.Small" Variant="@(_days == d ? Variant.Filled : Variant.Outlined)"
+                           Color="@(_days == d ? Color.Primary : Color.Default)" OnClick="() => _days = d">+@d 天</MudButton>
+            }
+        </div>
+        <div class="d-flex gap-2 flex-wrap">
+            <MudNumericField @bind-Value="_days" T="int" Label="天数" Min="1" Max="3650"
+                             Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" Class="cust-quota-field" />
+            <MudNumericField @bind-Value="_quotaGb" T="int" Label="同时把配额改成 GB" HelperText="0 = 不动配额"
+                             Min="0" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" Class="cust-quota-field" />
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="() => Dialog.Cancel()">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                   OnClick="() => Dialog.Close(DialogResult.Ok(new CustomerRenewResult(_days, _quotaGb, _planName)))">确认续费</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public int Count { get; set; }
+    [Parameter] public string Names { get; set; } = "";
+    private int _days = 30;
+    private int _quotaGb;
+    private long _planId;
+    private string? _planName;
+    private List<PlanRow> _plans = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { _plans = (await Plans.ListAsync(CancellationToken.None)).Where(p => p.Enabled).ToList(); } catch { }
+    }
+
+    private void ApplyPlan(PlanRow p)
+    {
+        _planId = p.Id;
+        _planName = p.Name;
+        _days = p.Days;
+        _quotaGb = p.QuotaGb;
+    }
+}

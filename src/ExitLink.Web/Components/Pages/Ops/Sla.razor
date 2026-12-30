@@ -1,0 +1,172 @@
+@page "/ops/sla"
+@attribute [Authorize]
+@using ExitLink.Application.Data
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<AppDbContext> DbFactory
+@using ExitLink.Application.Ops
+@inject IPlanService Plans
+@inject IDialogService Dialogs
+
+<PageTitle>节点可用性 · ExitLink</PageTitle>
+
+<div class="ops-page-head">
+    <div>
+        <MudText Typo="Typo.h5">节点可用性</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">
+            近 @_days 天的探测结果汇总：可用率、平均延迟、波动。给客户看「稳不稳」比嘴上说有用。
+        </MudText>
+    </div>
+    <div class="d-flex gap-2 align-center">
+        <MudSelect T="int" Value="_days" ValueChanged="SetDaysAsync" Dense="true" Variant="Variant.Outlined"
+                   Margin="Margin.Dense" Class="fld-130">
+            <MudSelectItem T="int" Value="7">近 7 天</MudSelectItem>
+            <MudSelectItem T="int" Value="30">近 30 天</MudSelectItem>
+            <MudSelectItem T="int" Value="90">近 90 天</MudSelectItem>
+        </MudSelect>
+    </div>
+</div>
+
+<div class="sla-grid">
+    @foreach (var row in _rows)
+    {
+        <div class="sla-card">
+            <div class="sla-head">
+                <div class="sla-name">@row.Name</div>
+                @if (row.Total == 0)
+                {
+                    <span class="sla-avail is-none">暂无样本</span>
+                }
+                else
+                {
+                    <span class="sla-avail @(row.Avail >= 99 ? "is-good" : row.Avail >= 95 ? "is-mid" : "is-bad")">@row.Avail.ToString("0.0")%</span>
+                }
+            </div>
+            <div class="sla-bar"><span style="@($"width:{(row.Total == 0 ? 0 : Math.Clamp(row.Avail, 0, 100)):0.#}%")"></span></div>
+            <div class="sla-meta">
+                <span>探测 @row.Total 次</span>
+                <span>失败 @row.Fail</span>
+                <span>平均 @(row.AvgLatency is { } a ? $"{a:0} ms" : "—")</span>
+                <span>P95 @(row.P95 is { } p ? $"{p} ms" : "—")</span>
+            </div>
+            <div class="sla-days">
+                @foreach (var d in row.Days)
+                {
+                    <span class="sla-day @(d.Avail < 0 ? "n" : d.Avail >= 99 ? "g" : d.Avail >= 95 ? "m" : "b")"
+                          title="@(d.Avail < 0 ? $"{d.Date:MM-dd} 没有探测" : $"{d.Date:MM-dd} 可用 {d.Avail:0.#}%")"></span>
+                }
+            </div>
+        </div>
+    }
+    @if (_rows.Count == 0)
+    {
+        <MudPaper Elevation="0" Class="ui-card"><div class="tool-empty">还没有探测样本。巡检跑起来（运维中心 → 巡检开关）之后这里就会有数据。</div></MudPaper>
+    }
+</div>
+
+<div class="ui-card mt-4">
+    <div class="ui-card-head">
+        <div>
+            <div class="ui-card-title">客户分组 SLA 对比</div>
+            <div class="ui-card-sub">给「门店 / 批发 / 试用」各自定一个目标可用率，按实际握手成功算达标；未达标的可以据此补时长</div>
+        </div>
+    </div>
+    @if (_groupRows.Count == 0)
+    {
+        <div class="tool-empty">还没有客户分组。</div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="ui-table">
+                <thead>
+                    <tr><th>分组</th><th style="width:90px">客户</th><th style="width:80px">节点</th>
+                        <th style="width:110px">实际可用</th><th style="width:90px">目标</th><th style="width:90px">结论</th>
+                        <th style="width:100px">样本</th><th>备注</th><th style="width:80px">操作</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var g in _groupRows)
+                    {
+                        <tr>
+                            <td class="lq-name-cell">@g.GroupName</td>
+                            <td class="lq-num">@g.Customers</td>
+                            <td class="lq-num">@g.Nodes</td>
+                            <td class="lq-num @(g.Samples > 0 && g.ActualPercent < g.TargetPercent ? "lq-warn" : "")">
+                                @(g.Samples == 0 ? "—" : g.ActualPercent.ToString("0.00") + "%")
+                            </td>
+                            <td class="lq-num">@g.TargetPercent.ToString("0.##")%</td>
+                            <td>
+                                @if (g.Samples == 0) { <span class="ui-dim">无样本</span> }
+                                else if (g.Met) { <span class="pill pill-ok">达标</span> }
+                                else { <span class="pill pill-bad">未达标</span> }
+                            </td>
+                            <td class="lq-num">@g.Samples</td>
+                            <td class="ui-dim">@(g.Note ?? "—")</td>
+                            <td>
+                                <button class="role-icon" title="设目标" @onclick="() => EditTargetAsync(g)">
+                                    <MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" />
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@code {
+    private int _days = 30;
+    private List<GroupSlaRow> _groupRows = [];
+
+    private async Task EditTargetAsync(GroupSlaRow g)
+    {
+        var dlg = await Dialogs.ShowAsync<SlaTargetDialog>($"「{g.GroupName}」SLA 目标",
+            new DialogParameters { ["Group"] = g.GroupName, ["Target"] = g.TargetPercent, ["Note"] = g.Note },
+            new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is { Canceled: false, Data: SlaTargetResult r })
+        {
+            await Plans.SaveSlaAsync(g.GroupName, r.Target, r.Note, CancellationToken.None);
+            await LoadAsync();
+        }
+    }
+    private List<Row> _rows = [];
+
+    private sealed record DayStat(DateTime Date, double Avail);
+    private sealed record Row(string Name, int Total, int Fail, double Avail, double? AvgLatency, int? P95, List<DayStat> Days);
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task SetDaysAsync(int days) { _days = days; await LoadAsync(); }
+
+    private async Task LoadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var from = DateTime.UtcNow.AddDays(-_days);
+        var entries = await db.IpEntries.AsNoTracking().OrderBy(e => e.Id).ToListAsync();
+        var samples = await db.NodeSpeedSamples.AsNoTracking()
+            .Where(s => s.At >= from).ToListAsync();
+
+        _rows = entries.Select(e =>
+        {
+            var mine = samples.Where(s => s.IpEntryId == e.Id).ToList();
+            var total = mine.Count;
+            var ok = mine.Count(s => s.Ok);
+            var avail = total == 0 ? 0d : ok * 100d / total;
+            var lat = mine.Where(s => s.Ok && s.LatencyMs is not null).Select(s => s.LatencyMs!.Value).OrderBy(x => x).ToList();
+            int? p95 = lat.Count == 0 ? null : lat[(int)Math.Min(lat.Count - 1, Math.Floor(lat.Count * 0.95))];
+            double? avg = lat.Count == 0 ? null : lat.Average();
+            var days = Enumerable.Range(0, _days).Select(i =>
+            {
+                var date = DateTime.UtcNow.AddDays(-_days + 1 + i).Date;
+                var daySamples = mine.Where(s => s.At.Date == date).ToList();
+                var a = daySamples.Count == 0 ? -1d : daySamples.Count(s => s.Ok) * 100d / daySamples.Count;
+                return new DayStat(date, a);
+            }).ToList();
+            var name = string.IsNullOrWhiteSpace(e.Remark) ? $"{e.Address}:{e.Port}" : e.Remark!;
+            return new Row($"#{e.Id} {name}", total, total - ok, avail, avg, p95, days);
+        }).ToList();
+
+        _groupRows = (await Plans.SlaAsync(_days, CancellationToken.None)).ToList();
+    }
+}

@@ -1,0 +1,392 @@
+@page "/settings/users"
+@attribute [Authorize]
+@using ExitLink.Application.Security
+@using Microsoft.AspNetCore.Components.Forms
+@using System.Security.Claims
+@inject IUserAdminService UserSvc
+@inject IRoleService Roles
+@inject AuthenticationStateProvider Auth
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+@inject ExitLink.Application.Ops.IOpsService Ops
+
+<PageTitle>用户与角色 · ExitLink</PageTitle>
+
+<div class="ops-page-head">
+    <div>
+        <MudText Typo="Typo.h5">用户与角色</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">
+            客服、财务各给一个账号，按角色只看该看的板块；勾选即生效，不用重启。
+        </MudText>
+    </div>
+    <div class="d-flex align-center gap-2">
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync">刷新</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.PersonAdd" OnClick="CreateUserAsync">新增账号</MudButton>
+    </div>
+</div>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-4" />
+}
+else
+{
+    <!-- 我的账号入口：改自己的名字/头像/密码不在这页，避免"点自己是去改权限"的误会 -->
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="profile-row">
+            <div class="avatar-wrap">
+                @if (!string.IsNullOrWhiteSpace(_avatar))
+                {
+                    <img class="avatar-img" src="@($"data:image/png;base64,{_avatar}")" alt="头像" />
+                }
+                else
+                {
+                    <div class="avatar-empty">@(_me.Length > 0 ? _me[..1].ToUpperInvariant() : "?")</div>
+                }
+            </div>
+            <div class="avatar-meta">
+                <div class="profile-name">@_me</div>
+                <div class="avatar-tip">角色 @_myRole · 显示名、头像、登录密码在「我的账号」里改</div>
+            </div>
+            <div class="profile-actions">
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" Href="/settings/profile"
+                           StartIcon="@Icons.Material.Filled.Badge">去我的账号</MudButton>
+            </div>
+        </div>
+    </MudPaper>
+
+    <!-- 账号列表 -->
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Group" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">账号</div>
+                    <div class="ui-sub">共 @_users.Count 个账号；停用后立刻不能登录。admin 是主账号，不能停用或降级</div>
+                </div>
+            </div>
+        </div>
+        <table class="tool-table mt-2">
+            <thead>
+                <tr><th>账号</th><th>角色</th><th>客户范围</th><th>状态</th><th>两步验证</th><th>最近登录</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var u in _users)
+                {
+                    <tr class="@(u.Enabled ? "" : "row-muted")">
+                        <td>
+                            <div class="user-cell">
+                                @if (!string.IsNullOrWhiteSpace(u.Avatar))
+                                {
+                                    <img class="avatar-sm" src="@($"data:image/png;base64,{u.Avatar}")" alt="" />
+                                }
+                                else
+                                {
+                                    <span class="avatar-sm avatar-sm-empty">@u.Name[..1].ToUpperInvariant()</span>
+                                }
+                                <b>@u.Name</b>
+                                @if (u.IsMe) { <span class="ui-pill">我</span> }
+                            </div>
+                        </td>
+                        <td>
+                            <MudSelect T="string" Value="u.Role" ValueChanged="@(v => SetRoleAsync(u, v))" Dense="true"
+                                       Variant="Variant.Outlined" Margin="Margin.Dense" Class="role-select"
+                                       Disabled="@(u.IsMe)"
+                                       title="@(u.IsMe ? "自己的角色不能自己改，让另一个管理员来改" : "换角色")">
+                                @foreach (var r in _roleNames)
+                                {
+                                    <MudSelectItem T="string" Value="@r">@r</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </td>
+                        <td>
+                            <button type="button" class="scope-pill @(u.ScopeCount > 0 ? "scope-pill-on" : "")"
+                                    @onclick="() => EditScopeAsync(u)"
+                                    title="点这里设置这个账号能看哪些客户">
+                                <MudIcon Icon="@Icons.Material.Filled.FilterAlt" Size="Size.Small" />
+                                @(u.ScopeCount > 0 ? $"{u.ScopeCount} 个客户" : "全部客户")
+                            </button>
+                        </td>
+                        <td>
+                            <span class="api-pill @(u.Enabled ? "api-pill-on" : "api-pill-off")">@(u.Enabled ? "启用" : "停用")</span>
+                        </td>
+                        <td>@(u.Totp ? "已开启" : "—")</td>
+                        <td>@(u.LastLoginAt is { } t ? t.AddHours(8).ToString("MM-dd HH:mm") : "从未")</td>
+                        <td class="row-actions">
+                            <div class="row-acts">
+                                <MudTooltip Text="重置密码">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Key" OnClick="@(() => ResetPasswordAsync(u))" />
+                                </MudTooltip>
+                                <MudTooltip Text="客户范围">
+                                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.FilterAlt" OnClick="@(() => EditScopeAsync(u))" />
+                                </MudTooltip>
+                                <MudMenu Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small" AnchorOrigin="Origin.BottomRight"
+                                         TransformOrigin="Origin.TopRight" Class="row-menu" Dense="true">
+                                    <MudMenuItem Icon="@Icons.Material.Filled.FilterAlt" OnClick="@(() => EditScopeAsync(u))">设置客户范围</MudMenuItem>
+                                    <MudMenuItem Icon="@Icons.Material.Filled.PowerSettingsNew" Disabled="@(u.Name == "admin")"
+                                                 OnClick="@(() => ToggleAsync(u))">@(u.Enabled ? "停用账号" : "启用账号")</MudMenuItem>
+                                    <MudDivider Class="my-1" />
+                                    <MudMenuItem Icon="@Icons.Material.Filled.Delete" Class="menu-danger" Disabled="@(u.Name == "admin" || u.IsMe)"
+                                                 OnClick="@(() => DeleteAsync(u))">删除账号</MudMenuItem>
+                                </MudMenu>
+                            </div>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </MudPaper>
+
+    <!-- 角色权限 -->
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.AdminPanelSettings" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">角色权限</div>
+                    <div class="ui-sub">点板块即保存，该角色的账号换个页面就生效、不用重登；admin 永远全开，其他角色按勾选项显示</div>
+                </div>
+            </div>
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add"
+                       OnClick="CreateRoleAsync" Class="shrink-0">新建角色</MudButton>
+        </div>
+        <div class="role-grid">
+            @foreach (var r in _roles)
+            {
+                <div class="role-card">
+                    <div class="role-card-head">
+                        <div class="role-name-wrap">
+                            <span class="role-name">@r.Name</span>
+                            @if (r.IsSystem) { <span class="ui-pill">内置</span> }
+                            <span class="role-users">@r.Users 个账号</span>
+                        </div>
+                        <div class="role-tools">
+                            <button class="role-icon"
+                                    title="@(r.IsSystem ? "内置角色，只能看不能改"
+                                             : IsMyRole(r) ? "这是你自己在用的角色，不能自己改，换个管理员账号来改"
+                                             : "编辑名称和备注")"
+                                    disabled="@(r.IsSystem || IsMyRole(r))" @onclick="@(() => EditRoleAsync(r))">
+                                <MudIcon Icon="@Icons.Material.Filled.EditNote" Size="Size.Small" />
+                            </button>
+                            @if (!r.IsSystem)
+                            {
+                                <button class="role-icon role-icon-danger"
+                                        title="@(IsMyRole(r) ? "这是你自己在用的角色，不能删" : "删除角色")"
+                                        disabled="@IsMyRole(r)" @onclick="@(() => DeleteRoleAsync(r))">
+                                    <MudIcon Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" />
+                                </button>
+                            }
+                        </div>
+                    </div>
+                    <div class="role-note @(string.IsNullOrWhiteSpace(r.Note) ? "is-empty" : "")">@(string.IsNullOrWhiteSpace(r.Note) ? "没写备注" : r.Note)</div>
+                    <div class="role-perms">
+                        @foreach (var item in PermissionCatalog.All)
+                        {
+                            var on = r.Perms.Contains(item.Key);
+                            <button type="button" class="perm-chip @(on ? "on" : "")"
+                                    disabled="@(r.Name == PermissionCatalog.AdminRole || IsMyRole(r))"
+                                    title="@(IsMyRole(r) ? "这是你自己的角色，权限不能自己改" : item.Hint)"
+                                    @onclick="@(() => TogglePermAsync(r, item.Key, !on))">
+                                <span class="perm-dot"></span>@item.Label
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    </MudPaper>
+}
+
+@code {
+    private bool _loading = true;
+    private string _me = "";
+    private string _myRole = "";
+    private string? _avatar;
+    private List<UserRow> _users = [];
+    private List<RoleRow> _roles = [];
+    private List<string> _roleNames = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await Auth.GetAuthenticationStateAsync();
+        _me = state.User.Identity?.Name ?? "";
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            _users = await UserSvc.ListAsync(_me, CancellationToken.None);
+            _roles = await Roles.ListAsync(CancellationToken.None);
+            _roleNames = _roles.Select(r => r.Name).ToList();
+            _avatar = _users.FirstOrDefault(u => u.IsMe)?.Avatar;
+            _myRole = _users.FirstOrDefault(u => u.IsMe)?.Role ?? "—";
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+        finally { _loading = false; }
+    }
+
+    private async Task UploadAvatarAsync(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file.Size > 256 * 1024) { Snackbar.Add("图片超过 256 KB，先压缩一下", Severity.Warning); return; }
+        if (!file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        { Snackbar.Add("只能传 PNG / JPG", Severity.Warning); return; }
+        await using var stream = file.OpenReadStream(256 * 1024);
+        using var ms = new MemoryStream();
+        await stream.CopyToAsync(ms);
+        _avatar = Convert.ToBase64String(ms.ToArray());
+        await UserSvc.SaveAvatarAsync(_me, _avatar, CancellationToken.None);
+        Snackbar.Add("头像已更新，刷新页面就能看到", Severity.Success);
+        await LoadAsync();
+    }
+
+    private async Task ClearAvatarAsync()
+    {
+        await UserSvc.SaveAvatarAsync(_me, null, CancellationToken.None);
+        _avatar = null;
+        Snackbar.Add("已移除头像", Severity.Success);
+    }
+
+    private async Task CreateUserAsync()
+    {
+        var p = new DialogParameters { ["Roles"] = _roleNames };
+        var dlg = await Dialogs.ShowAsync<UserCreateDialog>("新增账号", p,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is not { Canceled: false, Data: UserCreateResult r }) return;
+        try
+        {
+            await UserSvc.CreateAsync(r.Name, r.Password, r.Role, CancellationToken.None);
+            await Ops.RecordAuditAsync("页面", "新建账号", "SystemUser", null, r.Name, $"角色 {r.Role}", CancellationToken.None);
+            Snackbar.Add($"已建账号「{r.Name}」", Severity.Success);
+            await LoadAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task SetRoleAsync(UserRow u, string role)
+    {
+        if (u.Role == role) return;
+        try
+        {
+            await UserSvc.SetRoleAsync(u.Id, role, _me, CancellationToken.None);
+            Snackbar.Add($"「{u.Name}」现在是 {role}", Severity.Success);
+            await LoadAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); await LoadAsync(); }
+    }
+
+    private async Task EditScopeAsync(UserRow u)
+    {
+        var selected = await UserSvc.ScopeOfAsync(u.Name, CancellationToken.None) ?? Array.Empty<long>();
+        var dlg = await Dialogs.ShowAsync<ExitLink.Web.Components.Pages.Ops.CustomerScopeDialog>("客户范围",
+            new DialogParameters { ["Name"] = u.Name, ["UserId"] = u.Id, ["Selected"] = selected },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is not { Canceled: false, Data: long[] ids }) return;
+        try
+        {
+            await UserSvc.SetScopeAsync(u.Id, ids, CancellationToken.None);
+            await Ops.RecordAuditAsync("页面", "设置客户范围", "SystemUser", u.Id, u.Name,
+                ids.Length == 0 ? "改为可见全部客户" : $"限定 {ids.Length} 个客户", CancellationToken.None);
+            Snackbar.Add(ids.Length == 0 ? $"「{u.Name}」现在能看全部客户" : $"「{u.Name}」只能看 {ids.Length} 个客户", Severity.Success);
+            await LoadAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task ResetPasswordAsync(UserRow u)
+    {
+        var p = new DialogParameters { ["Name"] = u.Name };
+        var dlg = await Dialogs.ShowAsync<UserPasswordDialog>("重置密码", p,
+            new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is not { Canceled: false, Data: string pwd }) return;
+        try
+        {
+            await UserSvc.ResetPasswordAsync(u.Id, pwd, CancellationToken.None);
+            Snackbar.Add($"「{u.Name}」的密码已重置", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task ToggleAsync(UserRow u)
+    {
+        try
+        {
+            await UserSvc.SetEnabledAsync(u.Id, !u.Enabled, CancellationToken.None);
+            await LoadAsync();
+            Snackbar.Add($"已{(u.Enabled ? "停用" : "启用")}「{u.Name}」", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task DeleteAsync(UserRow u)
+    {
+        var ok = await Dialogs.ShowMessageBox("删除账号", $"确定删掉「{u.Name}」？删了就不能恢复。",
+            yesText: "删除", cancelText: "取消");
+        if (ok != true) return;
+        try
+        {
+            await UserSvc.DeleteAsync(u.Id, _me, CancellationToken.None);
+            await LoadAsync();
+            Snackbar.Add("已删除", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    /// <summary>这个角色是不是「我」当前在用的——自己不能给自己改角色/权限。</summary>
+    private bool IsMyRole(RoleRow role) => string.Equals(role.Name, _myRole, StringComparison.OrdinalIgnoreCase);
+
+    private async Task TogglePermAsync(RoleRow role, string key, bool on)
+    {
+        if (IsMyRole(role)) { Snackbar.Add("不能改自己角色的权限，换一个管理员账号来改", Severity.Warning); return; }
+        var perms = role.Perms.ToHashSet();
+        if (on) perms.Add(key); else perms.Remove(key);
+        try
+        {
+            await Roles.SaveAsync(role.Id, role.Name, role.Note, perms, CancellationToken.None);
+            await LoadAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task CreateRoleAsync() => await ShowRoleDialogAsync(null);
+
+    private async Task EditRoleAsync(RoleRow role) => await ShowRoleDialogAsync(role);
+
+    private async Task ShowRoleDialogAsync(RoleRow? role)
+    {
+        var dlg = await Dialogs.ShowAsync<RoleEditDialog>(role is null ? "新建角色" : "编辑角色",
+            new DialogParameters { ["Role"] = role },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is not { Canceled: false, Data: RoleEditResult r }) return;
+        try
+        {
+            await Roles.SaveAsync(r.Id, r.Name, r.Note, r.Perms, CancellationToken.None);
+            await Ops.RecordAuditAsync("页面", r.Id is null ? "新建角色" : "编辑角色", "PanelRole", r.Id, r.Name, r.Note, CancellationToken.None);
+            await LoadAsync();
+            Snackbar.Add(r.Id is null ? $"已新建角色「{r.Name}」" : $"「{r.Name}」已保存", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task DeleteRoleAsync(RoleRow role)
+    {
+        var ok = await Dialogs.ShowMessageBox("删除角色", $"删掉角色「{role.Name}」？还有账号在用的话会拦住。",
+            yesText: "删除", cancelText: "取消");
+        if (ok != true) return;
+        try
+        {
+            await Roles.DeleteAsync(role.Id, CancellationToken.None);
+            await LoadAsync();
+            Snackbar.Add("已删除", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+}

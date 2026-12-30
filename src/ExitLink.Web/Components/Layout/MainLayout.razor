@@ -1,10 +1,18 @@
 @inherits LayoutComponentBase
 @implements IDisposable
 @inject PanelUpdates Updates
+@inject ExitLink.Application.Ops.IPanelNotificationService Notices
+@inject ExitLink.Application.Security.IRoleService RoleGate
+@inject ExitLink.Application.Security.IUserAdminService UserAdmin
+@inject AuthenticationStateProvider AuthState
+@inject NavigationManager Nav
+@inject IDialogService SearchDialogs
+@inject IJSRuntime SearchJS
+@using ExitLink.Application.Security
 @using System.Reflection
 @using System.Security.Claims
 
-<MudThemeProvider />
+<MudThemeProvider Theme="_theme" @bind-IsDarkMode="_dark" />
 <MudPopoverProvider />
 <MudDialogProvider />
 <MudSnackbarProvider />
@@ -24,9 +32,71 @@
                     else { @Updates.Current }
                 </a>
                 <MudSpacer />
-                <MudText Typo="Typo.body2" Class="me-3 app-user">
-                    @(context.User.FindFirst(ClaimTypes.GivenName)?.Value ?? context.User.Identity?.Name)
-                </MudText>
+                <button type="button" id="exitlink-search-btn" class="app-search-btn" title="全站搜索（Ctrl / ⌘ + K）"
+                        @onclick="OpenSearchAsync">
+                    <MudIcon Icon="@Icons.Material.Filled.Search" Style="font-size:18px" />
+                    <span class="app-search-hint">搜索</span>
+                    <kbd class="app-search-kbd">Ctrl K</kbd>
+                </button>
+                <button type="button" class="app-theme-btn" @onclick="ToggleThemeAsync" title="切换深浅色" aria-label="切换深浅色">
+                    <MudIcon Icon="@(_dark ? Icons.Material.Filled.LightMode : Icons.Material.Filled.DarkMode)" Style="font-size:18px" />
+                </button>
+                <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" Dense="true" Class="app-notice"
+                         AriaLabel="通知">
+                    <ActivatorContent>
+                        <button type="button" class="app-notice-bell" aria-label="通知">
+                            <MudBadge Content="_unread" Color="Color.Error" Overlap="true" Max="99"
+                                      Visible="_unread > 0" Bordered="true">
+                                <MudIcon Icon="@Icons.Material.Filled.NotificationsNone" />
+                            </MudBadge>
+                        </button>
+                    </ActivatorContent>
+                    <ChildContent>
+                        <div class="app-notice-panel">
+                            <div class="app-notice-head">
+                                <span>通知<em>@(_unread > 0 ? $" · {_unread} 条未读" : string.Empty)</em></span>
+                                @if (_unread > 0)
+                                {
+                                    <button type="button" class="app-notice-action" @onclick="MarkAllReadAsync">全部已读</button>
+                                }
+                            </div>
+                            @if (_notices.Count == 0)
+                            {
+                                <div class="app-notice-empty">还没有通知。巡检发现节点上游异常、节点到期或用量快满时会出现在这里。</div>
+                            }
+                            else
+                            {
+                                <div class="app-notice-list">
+                                    @foreach (var n in _notices)
+                                    {
+                                        <div class="app-notice-item @(n.ReadAt is null ? "is-unread" : "") lv-@n.Level"
+                                             @onclick="() => MarkReadAsync(n.Id)">
+                                            <div class="app-notice-title">@n.Title</div>
+                                            <div class="app-notice-msg">@n.Message</div>
+                                            <div class="app-notice-time">@LocalTime(n.CreatedAt)</div>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                            <div class="app-notice-foot">
+                                <a href="/ops/notifications">查看全部通知</a>
+                                <a href="/ops">去运维中心</a>
+                            </div>
+                        </div>
+                    </ChildContent>
+                </MudMenu>
+                <a href="/settings/profile" class="app-user-chip" title="我的账号：显示名、头像、密码">
+                    @if (!string.IsNullOrWhiteSpace(_avatar))
+                    {
+                        <img class="app-user-avatar" src="@($"data:image/png;base64,{_avatar}")" alt="" />
+                    }
+                    else
+                    {
+                        <span class="app-user-avatar app-user-avatar-empty">@MeFirst</span>
+                    }
+                    <span class="app-user-name">@(_myDisplay is { Length: > 0 } dn ? dn : context.User.Identity?.Name)</span>
+                    <span class="app-user-role">@_myRole</span>
+                </a>
                 <form method="post" action="/auth/logout" style="display:inline">
                     <AntiforgeryToken />
                     <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Text" Color="Color.Inherit"
@@ -38,24 +108,181 @@
         </AuthorizeView>
     </MudAppBar>
 
-    <MudDrawer Open="true" Elevation="0" ClipMode="DrawerClipMode.Always"
-               Variant="DrawerVariant.Persistent" Class="app-shell-drawer">
-        <NavMenu />
-    </MudDrawer>
+    <CascadingValue Value="_perms" IsFixed="false">
+        <MudDrawer Open="true" Elevation="0" ClipMode="DrawerClipMode.Always"
+                   Variant="DrawerVariant.Persistent" Class="app-shell-drawer">
+            <NavMenu />
+        </MudDrawer>
 
-    <MudMainContent Class="app-main-content">
-        <MudContainer MaxWidth="MaxWidth.False" Class="app-content pa-4">
-            <CascadingValue Value="Updates.Check">
-                @Body
-            </CascadingValue>
-        </MudContainer>
-    </MudMainContent>
+        <MudMainContent Class="app-main-content">
+            <MudContainer MaxWidth="MaxWidth.False" Class="app-content pa-4">
+                <CascadingValue Value="Updates.Check">
+                    @Body
+                </CascadingValue>
+            </MudContainer>
+        </MudMainContent>
+    </CascadingValue>
 </MudLayout>
 
+<AiAssistant />
+
 @code {
-    protected override void OnInitialized() => Updates.Changed += Refresh;
+    private IReadOnlyList<ExitLink.Domain.Entities.PanelNotification> _notices = [];
+    private HashSet<string>? _perms;
+    private string _myRole = "";
+    private string _myDisplay = "";
+    private string? _avatar;
+    private string _me = "";
+    private int _unread;
+    private bool _dark;
+    private static readonly MudTheme _theme = new();
+    private Timer? _noticeTimer;
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
+
+    private string MeFirst => _me.Length > 0 ? _me[..1].ToUpperInvariant() : "?";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+        Updates.Changed += Refresh;
+        await LoadIdentityAsync();
+        await LoadNoticesAsync();
+        // 后台巡检是异步写库的，铃铛每 20 秒自己刷一次，不用手动刷新页面。
+        _noticeTimer = new Timer(_ => _ = InvokeAsync(async () =>
+        {
+            await LoadNoticesAsync();
+            StateHasChanged();
+        }), null, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(20));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await SearchJS.InvokeVoidAsync("exitlinkBindHotkey"); } catch { }
+        try
+        {
+            var saved = await SearchJS.InvokeAsync<string?>("exitlinkGetTheme");
+            if (saved == "dark" && !_dark) { _dark = true; ApplyThemeAttr(true); StateHasChanged(); }
+        }
+        catch { }
+    }
+
+    private async Task ToggleThemeAsync()
+    {
+        _dark = !_dark;
+        ApplyThemeAttr(_dark);
+        try { await SearchJS.InvokeVoidAsync("exitlinkSetTheme", _dark ? "dark" : "light"); } catch { }
+    }
+
+    private void ApplyThemeAttr(bool dark)
+    {
+        try { SearchJS.InvokeVoidAsync("exitlinkApplyTheme", dark ? "dark" : "light"); } catch { }
+    }
+
+    private async Task OpenSearchAsync()
+    {
+        var dlg = await SearchDialogs.ShowAsync<ExitLink.Web.Components.Pages.GlobalSearchDialog>("全站搜索",
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dlg.Result;
+    }
+
+    private async Task LoadIdentityAsync()
+    {
+        try
+        {
+            var state = await AuthState.GetAuthenticationStateAsync();
+            _me = state.User.Identity?.Name ?? "";
+            if (_me.Length == 0) return;
+            var (role, perms) = await RoleGate.ResolveAsync(_me, CancellationToken.None);
+            _myRole = role;
+            _perms = perms;
+            var profile = await UserAdmin.MyProfileAsync(_me, CancellationToken.None);
+            _myDisplay = profile?.DisplayName ?? "";
+            _avatar = profile?.Avatar;
+            GuardNav(Nav.Uri);
+        }
+        catch { /* 未登录 / 库未就绪时不影响渲染 */ }
+    }
+
+    /// <summary>没有这个板块权限就送去 /denied，避免客服靠直接改地址看到全站。</summary>
+    private void GuardNav(string uri)
+    {
+        if (_perms is null) return;
+        var path = new Uri(uri).AbsolutePath;
+        if (path.StartsWith("/denied") || path.StartsWith("/login", StringComparison.OrdinalIgnoreCase)) return;
+        var key = PermissionCatalog.KeyForPath(path);
+        if (key is null) return;
+        if (_perms.Contains(key)) return;
+        Nav.NavigateTo("/denied");
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        _ = InvokeAsync(async () =>
+        {
+            // 每次换页都重新读一次角色权限：管理员刚改完权限，正在用的人下一次点菜单就生效，
+            // 不用等退出重登。
+            await RefreshPermsAsync(e.Location);
+            StateHasChanged();
+        });
+    }
+
+    /// <summary>按当前登录名重新解析角色与板块权限；变化了才刷新界面。</summary>
+    private async Task RefreshPermsAsync(string? uri = null)
+    {
+        try
+        {
+            var state = await AuthState.GetAuthenticationStateAsync();
+            var me = state.User.Identity?.Name ?? "";
+            if (me.Length == 0) return;
+            var (role, perms) = await RoleGate.ResolveAsync(me, CancellationToken.None);
+            var changed = _perms is null || !_perms.SetEquals(perms) || _myRole != role;
+            _me = me;
+            _myRole = role;
+            _perms = perms;
+            if (changed) StateHasChanged();
+            GuardNav(uri ?? Nav.Uri);
+        }
+        catch { /* 库忙/未登录：保留上一轮权限，不放开也不误踢 */ }
+    }
+
+    private async Task LoadNoticesAsync()
+    {
+        try
+        {
+            _notices = await Notices.ListAsync(8, unreadOnly: false);
+            _unread = await Notices.UnreadCountAsync();
+        }
+        catch (Exception)
+        {
+            // 数据库还没迁移完 / 短暂占用时不影响布局渲染。
+        }
+    }
+
+    private async Task MarkReadAsync(long id)
+    {
+        await Notices.MarkReadAsync(id);
+        await LoadNoticesAsync();
+        StateHasChanged();
+    }
+
+    private async Task MarkAllReadAsync()
+    {
+        await Notices.MarkAllReadAsync();
+        await LoadNoticesAsync();
+        StateHasChanged();
+    }
+
+    private static string LocalTime(DateTime utc) => utc.Add(PanelOffset).ToString("MM-dd HH:mm");
+
     private void Refresh() => _ = InvokeAsync(StateHasChanged);
-    public void Dispose() => Updates.Changed -= Refresh;
+
+    public void Dispose()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+        Updates.Changed -= Refresh;
+        _noticeTimer?.Dispose();
+    }
 
     internal static string ReadPanelVersion(string directory)
     {

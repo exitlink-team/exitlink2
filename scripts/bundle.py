@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 
-EXECUTABLES = {'ExitLink.Web', 'tools/xray/xray', 'exitlink-server', 'exitlink-cli', 'install.sh', 'createdump'}
+EXECUTABLES = {'ExitLink.Web', 'tools/xray/xray', 'exitlink-server', 'exitlink-cli', 'install.sh', 'update.sh', 'deploy.sh', 'createdump'}
 
 
 def permissions(info):
@@ -74,6 +74,8 @@ def bundle(arch, stage):
                      'deploy/exitlink-update.socket', 'deploy/exitlink-update@.service', 'install.sh',
                      'LICENSES', 'README.md', 'README.en.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md']:
             archive.add(file, Path(file).name, filter=permissions)
+        archive.add('scripts/exitlink-update.sh', 'update.sh', filter=permissions)
+        archive.add('scripts/exitlink-deploy.sh', 'deploy.sh', filter=permissions)
         archive.add('src/ExitLink.Grpc.Xray/Protos', 'LICENSES/Xray-Protos', filter=permissions)
         include_notices(archive, stage)
         content = f'{version}\n'.encode()

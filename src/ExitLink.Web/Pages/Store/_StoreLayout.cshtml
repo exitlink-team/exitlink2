@@ -1,0 +1,76 @@
+@using ExitLink.Web.Services
+@{
+    var auth = await Context.AuthenticateAsync(StoreAuth.Scheme);
+    var signedIn = auth.Succeeded;
+    var who = auth.Principal?.Identity?.Name ?? "";
+    var path = Context.Request.Path.Value ?? "/store";
+    string Nav(string p) => path.StartsWith(p, StringComparison.OrdinalIgnoreCase) ? "on" : "";
+}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@ViewData["Title"] · SkyQuantum</title>
+    <link rel="stylesheet" href="~/css/store.css" asp-append-version="true" />
+</head>
+<body>
+<header class="sh">
+    <div class="sw sh-in">
+        <a class="sbrand" href="/store">
+            <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <path d="M16 3 3 10v12l13 7 13-7V10L16 3Z" stroke="#2EE6A8" stroke-width="1.3" opacity=".55" />
+                <path d="M16 9.2 8.6 13v6.4L16 23l7.4-3.6V13L16 9.2Z" stroke="#2EE6A8" stroke-width="1.3" />
+                <circle cx="16" cy="16" r="2.2" fill="#2EE6A8" />
+            </svg>
+            SkyQuantum
+        </a>
+        <nav class="snav">
+            <a class="@Nav("/store/shop")" href="/store/shop">购买 IP</a>
+            <a class="@Nav("/store/coverage")" href="/store/shop#coverage">线路覆盖</a>
+            <a class="@Nav("/store/guide")" href="/store#faq">接入说明</a>
+        </nav>
+        <div class="shr">
+            @if (signedIn)
+            {
+                <a class="slink" href="/store/account">@who</a>
+                <a class="sbtn" href="/store/account">我的 IP</a>
+                <form method="post" action="/store/logout" class="inline">
+                    @Html.AntiForgeryToken()
+                    <button class="sbtn ghost" type="submit">退出</button>
+                </form>
+            }
+            else
+            {
+                <a class="slink" href="/store/login">登录</a>
+                <a class="sbtn primary" href="/store/register">免费注册</a>
+            }
+        </div>
+    </div>
+</header>
+
+<main>
+    @RenderBody()
+</main>
+
+<footer class="sf">
+    <div class="sw">
+        <div class="sf-top">
+            <div>
+                <a class="sbrand" href="/store">SkyQuantum</a>
+                <p>运营商直采代理 IP。原生、广播、动态、机房四类库存分开管理，按城市与 C 段交付。</p>
+            </div>
+            <div class="sf-cols">
+                <div><h5>产品</h5><a href="/store/shop">原生 IP</a><a href="/store/shop">广播 IP</a><a href="/store/shop">动态 IP</a><a href="/store/shop">机房 IP</a></div>
+                <div><h5>账户</h5><a href="/store/login">登录</a><a href="/store/register">注册</a><a href="/store/account">我的 IP</a></div>
+                <div><h5>支持</h5><a href="/store#faq">常见问题</a><a href="/store#faq">发票与合同</a><a href="/store#faq">合规说明</a></div>
+            </div>
+        </div>
+        <div class="sf-bottom">
+            <span>© 2026 SkyQuantum Network</span>
+            <span>本页所有库存与价格来自实时系统，下单即锁定库存</span>
+        </div>
+    </div>
+</footer>
+</body>
+</html>

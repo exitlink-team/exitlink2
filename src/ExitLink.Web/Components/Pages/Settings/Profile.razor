@@ -1,0 +1,369 @@
+@page "/settings/profile"
+@attribute [Authorize]
+@using ExitLink.Application.Security
+@using Microsoft.AspNetCore.Components.Forms
+@inject IUserAdminService UserSvc
+@inject AuthenticationStateProvider Auth
+@inject ISnackbar Snackbar
+@inject ExitLink.Application.Ops.IOpsService Ops
+@inject IDbContextFactory<ExitLink.Application.Data.AppDbContext> DbFactory
+@inject IJSRuntime JS
+@using ExitLink.Application.Data
+@using Microsoft.EntityFrameworkCore
+
+<PageTitle>我的账号 · ExitLink</PageTitle>
+
+<div class="ops-page-head">
+    <div>
+        <MudText Typo="Typo.h5">我的账号</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">
+            改自己的显示名、头像和登录密码。角色和权限由管理员在「用户与角色」里分配，这里只读。
+        </MudText>
+    </div>
+</div>
+
+@if (_me is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="my-4" />
+}
+else
+{
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Badge" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">看起来像谁</div>
+                    <div class="ui-sub">显示名和头像会出现在右上角、账号列表和审计记录里；登录还是用 @_me.Username</div>
+                </div>
+            </div>
+        </div>
+        <div class="profile-row">
+            <div class="avatar-wrap">
+                @if (!string.IsNullOrWhiteSpace(_avatar))
+                {
+                    <img class="avatar-img" src="@($"data:image/png;base64,{_avatar}")" alt="头像" />
+                }
+                else
+                {
+                    <div class="avatar-empty">@Initial</div>
+                }
+            </div>
+            <div class="avatar-meta">
+                <div class="profile-name">@(_me.DisplayName is { Length: > 0 } d ? d : _me.Username)</div>
+                <div class="avatar-tip">角色 @_me.Role · PNG / JPG，256 KB 以内，建议正方形</div>
+            </div>
+            <div class="profile-actions">
+                <label class="btn-avatar">
+                    <MudIcon Icon="@Icons.Material.Filled.PhotoCamera" Size="Size.Small" />
+                    <span>更换头像</span>
+                    <InputFile OnChange="UploadAvatarAsync" Accept="image/png,image/jpeg" class="avatar-pick-hidden" />
+                </label>
+                @if (!string.IsNullOrWhiteSpace(_avatar))
+                {
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Error" OnClick="ClearAvatarAsync">移除</MudButton>
+                }
+            </div>
+        </div>
+
+        <div class="prof-grid mt-3">
+            <MudTextField @bind-Value="_display" Label="显示名" Placeholder="留空就显示登录名"
+                          Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="32" Immediate="true" Class="fld-220" />
+            <MudTextField Value="_me.Username" Label="登录名" ReadOnly="true" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" Class="fld-220" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveNameAsync"
+                       StartIcon="@Icons.Material.Filled.Save" Disabled="@(_saving)">保存显示名</MudButton>
+        </div>
+    </MudPaper>
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Key" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">改登录密码</div>
+                    <div class="ui-sub">改完当前会话继续有效，下次登录用新密码；忘记密码只能让管理员重置</div>
+                </div>
+            </div>
+        </div>
+        <div class="prof-grid">
+            <MudTextField @bind-Value="_oldPwd" Label="当前密码" InputType="InputType.Password" Immediate="true"
+                          Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-220" />
+            <MudTextField @bind-Value="_newPwd" Label="新密码（至少 8 位）" InputType="InputType.Password" Immediate="true"
+                          Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-220" />
+            <MudTextField @bind-Value="_newPwd2" Label="再输一次新密码" InputType="InputType.Password" Immediate="true"
+                          Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-220" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ChangePasswordAsync"
+                       StartIcon="@Icons.Material.Filled.LockReset" Disabled="@(_saving)">改密码</MudButton>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(_pwdNote))
+        {
+            <MudAlert Severity="@(_pwdOk ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-3">@_pwdNote</MudAlert>
+        }
+    </MudPaper>
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Security" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">两步验证</div>
+                    <div class="ui-sub">开启后登录要再填一个 6 位动态码；验证器丢了只能让管理员在服务器上重置</div>
+                </div>
+            </div>
+            <MudChip T="string" Size="Size.Small" Color="@(_me.Totp ? Color.Success : Color.Default)" Variant="Variant.Outlined">
+                @(_me.Totp ? "已开启" : "未开启")
+            </MudChip>
+        </div>
+
+        @if (!_me.Totp)
+        {
+            @if (_totpSecret is null)
+            {
+                <div class="totp-start">
+                    <span class="ui-hint">用 Google Authenticator / 1Password / 微软验证器都能扫。</span>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.QrCode2" OnClick="StartTotpAsync">开始设置</MudButton>
+                </div>
+            }
+            else
+            {
+                <div class="totp-body">
+                    <img class="totp-qr" src="@_totpQr" alt="两步验证二维码" />
+                    <div class="totp-side">
+                        <div class="totp-step">1. 用验证器扫左边的码，或手动输入这个密钥：</div>
+                        <div class="totp-secret">
+                            <code>@_totpSecret</code>
+                            <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" Color="Color.Primary"
+                                           OnClick="CopySecretAsync" />
+                        </div>
+                        <div class="totp-step">2. 填验证器里当前的 6 位码，点启用：</div>
+                        <div class="totp-confirm">
+                            <MudTextField @bind-Value="_totpCode" Label="6 位动态码" MaxLength="6" Variant="Variant.Outlined"
+                                          Margin="Margin.Dense" Class="fld-150" />
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                                       Disabled="@(_totpBusy)" OnClick="EnableTotpAsync">启用</MudButton>
+                            <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="CancelTotp">取消</MudButton>
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(_totpNote)) { <div class="ui-hint mt-1">@_totpNote</div> }
+                    </div>
+                </div>
+            }
+        }
+        else
+        {
+            <div class="totp-confirm mt-2">
+                <MudTextField @bind-Value="_totpCode" Label="当前动态码" MaxLength="6" Variant="Variant.Outlined"
+                              Margin="Margin.Dense" Class="fld-150" HelperText="关闭前先验证一次，防止别人趁你离开屏幕关掉" />
+                <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small"
+                           Disabled="@(_totpBusy)" OnClick="DisableTotpAsync">关闭两步验证</MudButton>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_totpNote)) { <div class="ui-hint mt-1">@_totpNote</div> }
+        }
+    </MudPaper>
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Shield" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">账号状态</div>
+                    <div class="ui-sub">角色决定能看哪些板块；想换角色或加权限，找管理员改</div>
+                </div>
+            </div>
+        </div>
+        <div class="prof-facts">
+            <div class="prof-fact"><span>角色</span><b>@_me.Role</b></div>
+            <div class="prof-fact"><span>两步验证</span><b>@(_me.Totp ? "已开启" : "未开启")</b></div>
+            <div class="prof-fact"><span>最近登录</span><b>@(_me.LastLoginAt is { } t ? t.AddHours(8).ToString("yyyy-MM-dd HH:mm") : "—")</b></div>
+            <div class="prof-fact"><span>能看的板块</span><b>@(_perms.Count == 0 ? "无" : $"{_perms.Count} 个")</b></div>
+        </div>
+    </MudPaper>
+}
+
+@code {
+    private MyProfile? _me;
+    private string _display = "";
+    private string? _avatar;
+    private string _oldPwd = "", _newPwd = "", _newPwd2 = "";
+    private bool _saving, _pwdOk;
+    private string _pwdNote = "";
+    private HashSet<string> _perms = [];
+    private string? _totpSecret;
+    private string? _totpQr;
+    private string _totpCode = "";
+    private string _totpNote = "";
+    private bool _totpBusy;
+    @inject IRoleService Roles
+
+    private string Initial => _display.Trim() is { Length: > 0 } d ? d[..1].ToUpperInvariant()
+        : (_me?.Username is { Length: > 0 } u ? u[..1].ToUpperInvariant() : "?");
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var state = await Auth.GetAuthenticationStateAsync();
+        var name = state.User.Identity?.Name ?? "";
+        _me = await UserSvc.MyProfileAsync(name, CancellationToken.None);
+        if (_me is null) return;
+        _display = _me.DisplayName;
+        _avatar = _me.Avatar;
+        var (_, perms) = await Roles.ResolveAsync(name, CancellationToken.None);
+        _perms = perms;
+    }
+
+    private async Task SaveNameAsync()
+    {
+        _saving = true;
+        try
+        {
+            await UserSvc.SaveMyProfileAsync(_me!.Username, _display, null, CancellationToken.None);
+            await Ops.RecordAuditAsync("页面", "改显示名", "SystemUser", _me.Id, _display, null, CancellationToken.None);
+            Snackbar.Add("显示名已保存", Severity.Success);
+            await LoadAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+        finally { _saving = false; }
+    }
+
+    private async Task UploadAvatarAsync(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file.Size > 256 * 1024) { Snackbar.Add("图片超过 256 KB，先压缩一下", Severity.Warning); return; }
+        if (!file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        { Snackbar.Add("只能传 PNG / JPG", Severity.Warning); return; }
+        await using var stream = file.OpenReadStream(256 * 1024);
+        using var ms = new MemoryStream();
+        await stream.CopyToAsync(ms);
+        var b64 = Convert.ToBase64String(ms.ToArray());
+        try
+        {
+            await UserSvc.SaveMyProfileAsync(_me!.Username, null, b64, CancellationToken.None);
+            _avatar = b64;
+            Snackbar.Add("头像已更新", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task ClearAvatarAsync()
+    {
+        try
+        {
+            await UserSvc.SaveMyProfileAsync(_me!.Username, null, "", CancellationToken.None);
+            _avatar = null;
+            Snackbar.Add("已移除头像", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task StartTotpAsync()
+    {
+        _totpSecret = ExitLink.Application.Users.Totp.CreateSecret();
+        var uri = ExitLink.Application.Users.Totp.BuildOtpAuthUri("ExitLink 面板", _me!.Username, _totpSecret);
+        _totpQr = BuildQr(uri);
+        _totpCode = "";
+        _totpNote = "";
+        // 先落库但不开：刷新页面不会丢，也不会在没验证前生效。
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var u = await db.Users.FirstOrDefaultAsync(x => x.Username == _me.Username);
+        if (u is not null) { u.TotpSecret = _totpSecret; u.TotpEnabled = false; u.UpdatedAt = DateTime.UtcNow; await db.SaveChangesAsync(); }
+        await Task.CompletedTask;
+    }
+
+    private static string BuildQr(string text)
+    {
+        using var gen = new QRCoder.QRCodeGenerator();
+        using var data = gen.CreateQrCode(text, QRCoder.QRCodeGenerator.ECCLevel.Q);
+        var png = new QRCoder.PngByteQRCode(data).GetGraphic(6);
+        return "data:image/png;base64," + Convert.ToBase64String(png);
+    }
+
+    private async Task CopySecretAsync()
+    {
+        try
+        {
+            if (await JS.InvokeAsync<bool>("exitlinkCopy", _totpSecret ?? ""))
+                Snackbar.Add("密钥已复制", Severity.Success, o => o.VisibleStateDuration = 900);
+        }
+        catch (Exception ex) { Snackbar.Add("复制失败：" + ex.Message, Severity.Error); }
+    }
+
+    private void CancelTotp()
+    {
+        _totpSecret = null;
+        _totpQr = null;
+        _totpCode = "";
+        _totpNote = "";
+    }
+
+    private async Task EnableTotpAsync()
+    {
+        if (_totpSecret is null) return;
+        if (!ExitLink.Application.Users.Totp.Verify(_totpSecret, _totpCode, DateTimeOffset.UtcNow))
+        {
+            _totpNote = "码不对，等验证器刷新下一组再试。";
+            return;
+        }
+        _totpBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var u = await db.Users.FirstOrDefaultAsync(x => x.Username == _me!.Username);
+            if (u is null) return;
+            u.TotpSecret = _totpSecret;
+            u.TotpEnabled = true;
+            u.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+            await Ops.RecordAuditAsync("页面", "开启两步验证", "SystemUser", u.Id, u.Username, null, CancellationToken.None);
+            Snackbar.Add("两步验证已开启，下次登录要填动态码", Severity.Success);
+            CancelTotp();
+            await LoadAsync();
+        }
+        catch (Exception ex) { _totpNote = ex.Message; }
+        finally { _totpBusy = false; }
+    }
+
+    private async Task DisableTotpAsync()
+    {
+        _totpBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var u = await db.Users.FirstOrDefaultAsync(x => x.Username == _me!.Username);
+            if (u is null) return;
+            if (!ExitLink.Application.Users.Totp.Verify(u.TotpSecret ?? "", _totpCode, DateTimeOffset.UtcNow))
+            {
+                _totpNote = "动态码不对，没法关闭。";
+                return;
+            }
+            u.TotpEnabled = false;
+            u.TotpSecret = null;
+            u.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+            await Ops.RecordAuditAsync("页面", "关闭两步验证", "SystemUser", u.Id, u.Username, null, CancellationToken.None);
+            Snackbar.Add("已关闭两步验证", Severity.Success);
+            _totpCode = "";
+            _totpNote = "";
+            await LoadAsync();
+        }
+        catch (Exception ex) { _totpNote = ex.Message; }
+        finally { _totpBusy = false; }
+    }
+
+    private async Task ChangePasswordAsync()
+    {
+        _pwdNote = "";
+        if (_newPwd != _newPwd2) { _pwdOk = false; _pwdNote = "两次输入的新密码不一样"; return; }
+        _saving = true;
+        try
+        {
+            await UserSvc.ChangeMyPasswordAsync(_me!.Username, _oldPwd, _newPwd, CancellationToken.None);
+            _pwdOk = true; _pwdNote = "密码已改，下次登录用新密码。";
+            _oldPwd = _newPwd = _newPwd2 = "";
+            await Ops.RecordAuditAsync("页面", "改密码", "SystemUser", _me.Id, _me.Username, null, CancellationToken.None);
+        }
+        catch (Exception ex) { _pwdOk = false; _pwdNote = ex.Message; }
+        finally { _saving = false; }
+    }
+}

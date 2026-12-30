@@ -1,0 +1,161 @@
+@using ExitLink.Application.Ops
+@using ExitLink.Web.Services
+@using ExitLink.Domain.Entities
+@inject IOpsService Ops
+@inject NodeSpeedTestService SpeedTest
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.ShowChart" Size="Size.Small" />
+            <MudText Typo="Typo.h6">@Alias 的最近 7 天用量</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        else
+        {
+            <MudChart ChartType="ChartType.Line" Width="100%" Height="260px"
+                      ChartSeries="@_series" XAxisLabels="@_labels" ChartOptions="_options" />
+            <div class="ops-trend-foot">
+                合计 @Gb(_totalUp) 上行 + @Gb(_totalDown) 下行；配额按两者相加算，日期按北京时间。
+            </div>
+
+            <div class="speed-block">
+                <div class="speed-head">
+                    <div>
+                        <div class="speed-title">服务器侧测速曲线（最近 24 小时）</div>
+                        <div class="speed-sub">从服务器经这个节点下载测速文件，测的是「服务器 → 出口」的真实带宽。</div>
+                    </div>
+                    <MudButton Variant="Variant.Filled" Size="Size.Small" Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.Speed"
+                               Disabled="@_testing" OnClick="RunSpeedTestAsync">
+                        @(_testing ? "测速中…" : "立即测速")
+                    </MudButton>
+                </div>
+                @if (_speedMsg is not null)
+                {
+                    <MudAlert Severity="@(_speedOk ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@_speedMsg</MudAlert>
+                }
+                @if (_speedSamples.Count == 0)
+                {
+                    <div class="speed-empty">还没有采样。点「立即测速」跑一次，或等后台巡检自动记录延迟。</div>
+                }
+                else
+                {
+                    <MudChart ChartType="ChartType.Line" Width="100%" Height="180px"
+                              ChartSeries="@_speedSeries" XAxisLabels="@_speedLabels" ChartOptions="_speedOptions" />
+                }
+            </div>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="() => MudDialog.Close()">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public long EntryId { get; set; }
+    [Parameter] public string Alias { get; set; } = string.Empty;
+
+    private List<ChartSeries> _series = [];
+    private string[] _labels = [];
+    private bool _loading = true;
+    private long _totalUp;
+    private long _totalDown;
+
+    private readonly ChartOptions _options = new()
+    {
+        ChartPalette = ["#2f6fed", "#22b07d"],
+        YAxisFormat = "0",
+        ShowLegend = true
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        var points = await Ops.GetEntryTrendAsync(EntryId, 7, CancellationToken.None);
+        _labels = points.Select(p => p.Date.ToString("MM-dd")).ToArray();
+        _series =
+        [
+            new ChartSeries
+            {
+                Name = "上行",
+                Data = points.Select(p => Math.Round(p.UpBytes / 1024d / 1024 / 1024, 2)).ToArray()
+            },
+            new ChartSeries
+            {
+                Name = "下行",
+                Data = points.Select(p => Math.Round(p.DownBytes / 1024d / 1024 / 1024, 2)).ToArray()
+            }
+        ];
+        _totalUp = points.Sum(p => p.UpBytes);
+        _totalDown = points.Sum(p => p.DownBytes);
+        await LoadSpeedAsync();
+        _loading = false;
+    }
+
+    private List<ChartSeries> _speedSeries = [];
+    private string[] _speedLabels = [];
+    private List<NodeSpeedSample> _speedSamples = [];
+    private bool _testing;
+    private string? _speedMsg;
+    private bool _speedOk;
+
+    private readonly ChartOptions _speedOptions = new()
+    {
+        ChartPalette = ["#7c5cf5", "#f0a020"],
+        YAxisFormat = "0",
+        ShowLegend = true
+    };
+
+    private async Task LoadSpeedAsync()
+    {
+        _speedSamples = (await SpeedTest.RecentAsync(EntryId, 24, CancellationToken.None)).ToList();
+        // 24 小时最多几十个采样点，横轴隔几个显示一个，否则挤成一团看不清。
+        var step = Math.Max(1, _speedSamples.Count / 8);
+        _speedLabels = _speedSamples
+            .Select((s, i) => i % step == 0 ? s.At.ToLocalTime().ToString("HH:mm") : "")
+            .ToArray();
+        _speedSeries =
+        [
+            new ChartSeries
+            {
+                Name = "延迟 ms",
+                Data = _speedSamples.Select(s => (double)(s.LatencyMs ?? 0)).ToArray()
+            },
+            new ChartSeries
+            {
+                Name = "带宽 Mbps",
+                Data = _speedSamples.Select(s => s.Mbps ?? 0).ToArray()
+            }
+        ];
+    }
+
+    private async Task RunSpeedTestAsync()
+    {
+        _testing = true;
+        try
+        {
+            var outcome = await SpeedTest.TestAsync(EntryId, CancellationToken.None);
+            if (outcome is null) { _speedMsg = "节点不存在了"; _speedOk = false; }
+            else if (outcome.Ok)
+            {
+                _speedOk = true;
+                _speedMsg = $"测速完成：{outcome.Mbps:0.0} Mbps（下载 {outcome.Bytes / 1024d / 1024:0.0} MB，用时 {outcome.Seconds:0.0}s）";
+            }
+            else
+            {
+                _speedOk = false;
+                _speedMsg = $"测速失败：{outcome.Error}";
+            }
+            await LoadSpeedAsync();
+        }
+        finally { _testing = false; }
+    }
+
+    private static string Gb(long bytes) => $"{bytes / 1024d / 1024 / 1024:0.##} GB";
+}

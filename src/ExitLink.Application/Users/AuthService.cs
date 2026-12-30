@@ -13,7 +13,7 @@ public sealed class AuthService(
     public async Task<SystemUser?> AuthenticateAsync(string username, string password, CancellationToken ct)
     {
         var u = await db.Users.FirstOrDefaultAsync(x => x.Username == username, ct);
-        if (u is null)
+        if (u is null || !u.Enabled)
         {
             return null;
         }

@@ -1,0 +1,261 @@
+@page "/settings/notify"
+@attribute [Authorize]
+@using ExitLink.Application.Data
+@using ExitLink.Domain.Entities
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject ExitLink.Web.Services.MailNotifier Mail
+@inject ExitLink.Web.Services.BackupService Backup
+@inject ISnackbar Snackbar
+
+<PageTitle>通知与备份 · ExitLink</PageTitle>
+
+<div class="ops-page-head">
+    <div>
+        <MudText Typo="Typo.h5">通知与备份</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">
+            邮件、自动备份、告警静默和维护窗口都在这；开关一改就落库，不用点保存。
+        </MudText>
+    </div>
+    <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync">刷新</MudButton>
+</div>
+
+@if (_cfg is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+}
+else
+{
+    <div class="set-grid">
+        <MudPaper Elevation="0" Class="ui-card">
+            <div class="ui-card-head">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.MailOutline" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">邮件通知（SMTP）</div>
+                    <div class="ui-sub">告警同时发一封到邮箱；国内邮箱用 465 + SSL 最省事</div>
+                </div>
+            </div>
+            <div class="d-flex gap-3 flex-wrap mt-2">
+                <MudTextField @bind-Value="_smtpHost" Label="SMTP 主机" Placeholder="smtp.qq.com"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-220" OnBlur="SaveAsync" />
+                <MudNumericField @bind-Value="_smtpPort" T="int" Label="端口" Variant="Variant.Outlined"
+                                 Margin="Margin.Dense" HideSpinButtons="true" Class="fld-110" OnBlur="SaveAsync" />
+                <MudSwitch T="bool" Value="_smtpSsl" ValueChanged="OnSslAsync" Label="SSL" Color="Color.Primary" Class="mt-3" />
+            </div>
+            <div class="d-flex gap-3 flex-wrap mt-2">
+                <MudTextField @bind-Value="_smtpUser" Label="账号" Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-220" OnBlur="SaveAsync" />
+                <MudTextField @bind-Value="_smtpPassword" Label="授权码 / 密码" InputType="InputType.Password"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-220" OnBlur="SaveAsync" />
+            </div>
+            <div class="d-flex gap-3 flex-wrap mt-2">
+                <MudTextField @bind-Value="_smtpFrom" Label="发件人（留空用账号）" Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-220" OnBlur="SaveAsync" />
+                <MudTextField @bind-Value="_smtpTo" Label="收件人（多个用逗号）" Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-320" OnBlur="SaveAsync" />
+            </div>
+            <div class="d-flex align-center gap-2 mt-3">
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Send" OnClick="TestMailAsync">发一封测试邮件</MudButton>
+                <span class="ui-hint">@_mailNote</span>
+            </div>
+        </MudPaper>
+
+        <MudPaper Elevation="0" Class="ui-card">
+            <div class="ui-card-head">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Backup" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">自动备份</div>
+                    <div class="ui-sub">每天定时生成加密包，存程序目录 data/backups，只留最近 N 份</div>
+                </div>
+            </div>
+            <div class="switch-row mt-2">
+                <MudSwitch T="bool" Value="_backupEnabled" Color="Color.Primary" Label="每天自动备份" ValueChanged="OnBackupAsync" />
+            </div>
+            <div class="d-flex gap-3 flex-wrap mt-1">
+                <MudNumericField @bind-Value="_backupHour" T="int" Label="执行小时（北京）" Min="0" Max="23"
+                                 Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" Class="fld-150" OnBlur="SaveAsync" />
+                <MudNumericField @bind-Value="_backupKeep" T="int" Label="保留份数" Min="1" Max="60"
+                                 Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" Class="fld-130" OnBlur="SaveAsync" />
+                <MudTextField @bind-Value="_backupPassword" Label="备份口令（至少 8 位）" InputType="InputType.Password"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-220" OnBlur="SaveAsync" />
+            </div>
+            <div class="d-flex align-center gap-2 mt-3">
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Download" OnClick="BackupNowAsync">立即备份一次</MudButton>
+                <span class="ui-hint">@_backupNote</span>
+            </div>
+        </MudPaper>
+
+        <MudPaper Elevation="0" Class="ui-card">
+            <div class="ui-card-head">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.NotificationsOff" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">告警去重与维护窗口</div>
+                    <div class="ui-sub">同一类告警在静默时间内只发一次；维护窗口内不告警、不自动摘除</div>
+                </div>
+            </div>
+            <div class="d-flex gap-3 flex-wrap mt-2 align-center">
+                <MudNumericField @bind-Value="_silence" T="int" Label="静默分钟" Min="0" Max="1440"
+                                 Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" Class="fld-130" OnBlur="SaveAsync" />
+                <MudSwitch T="bool" Value="_remind" Color="Color.Primary" Label="客户到期前 7/3/1 天提醒" ValueChanged="OnRemindAsync" />
+            </div>
+            <div class="sub-row mt-3">
+                <span class="sub-label">推送订阅</span>
+                <div class="sub-chips">
+                    <MudSwitch T="bool" Value="_subNode" ValueChanged="OnSubAsync" Color="Color.Primary" Size="Size.Small" Label="节点 / 线路" />
+                    <MudSwitch T="bool" Value="_subCustomer" ValueChanged="OnSubAsync" Color="Color.Primary" Size="Size.Small" Label="客户到期 / 配额" />
+                    <MudSwitch T="bool" Value="_subCert" ValueChanged="OnSubAsync" Color="Color.Primary" Size="Size.Small" Label="证书" />
+                    <MudSwitch T="bool" Value="_subDigest" ValueChanged="OnSubAsync" Color="Color.Primary" Size="Size.Small" Label="每日汇总" />
+                </div>
+            </div>
+            <div class="ui-hint mt-1">关掉的只是「推送到 webhook / Telegram / 邮件」，右上角铃铛和这里照旧记录。</div>
+
+            <div class="maint-row mt-3">
+                <span class="maint-state @(_maintUntil is { } m && m > DateTime.UtcNow.AddHours(8) ? "is-on" : "")">
+                    @MaintenanceText
+                </span>
+                <div class="d-flex gap-2">
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => SetMaintenanceAsync(30)">维护 30 分钟</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => SetMaintenanceAsync(120)">2 小时</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearMaintenanceAsync">取消维护</MudButton>
+                </div>
+            </div>
+        </MudPaper>
+
+        <MudPaper Elevation="0" Class="ui-card">
+            <div class="ui-card-head">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Webhook" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">用量 webhook（对接客户自己的系统）</div>
+                    <div class="ui-sub">每天到点把每个客户的用量推一条 JSON；带 HMAC-SHA256 签名，对方验签即用</div>
+                </div>
+            </div>
+            <div class="d-flex gap-3 flex-wrap mt-2">
+                <MudTextField @bind-Value="_usageUrl" Label="回调地址" Placeholder="https://example.com/exitlink/usage"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-320" OnBlur="SaveAsync" />
+                <MudNumericField @bind-Value="_usageHour" T="int" Label="每天几点推（北京时间）" Variant="Variant.Outlined"
+                                 Margin="Margin.Dense" HideSpinButtons="true" Class="fld-160" Min="0" Max="23" OnBlur="SaveAsync" />
+            </div>
+            <div class="d-flex gap-3 flex-wrap mt-2 align-center">
+                <MudTextField @bind-Value="_usageSecret" Label="签名密钥" InputType="InputType.Password"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="fld-320" OnBlur="SaveAsync" />
+                <span class="ui-hint">请求头 X-ExitLink-Signature = HMAC-SHA256(报文, 密钥)，留空则不带签名</span>
+            </div>
+            <div class="ui-hint mt-2">
+                字段：event、at、customer.id / name / group / used_bytes / quota_bytes / percent / expires_at / nodes / nodes_enabled / plan。
+                未配地址时不推送。
+            </div>
+        </MudPaper>
+    </div>
+}
+
+@code {
+    private GatewayConfig? _cfg;
+    private string? _smtpHost; private int _smtpPort = 465; private bool _smtpSsl = true;
+    private string? _smtpUser; private string? _smtpPassword; private string? _smtpFrom; private string? _smtpTo;
+    private bool _backupEnabled = true; private int _backupHour = 4; private int _backupKeep = 7; private string? _backupPassword;
+    private int _silence = 30; private bool _remind = true;
+    private bool _subNode = true; private bool _subCustomer = true; private bool _subCert = true; private bool _subDigest = true;
+    private DateTime? _maintUntil;
+    private string? _usageUrl; private string? _usageSecret; private int _usageHour = 6;
+    private string _mailNote = ""; private string _backupNote = "";
+
+    private async Task OnSslAsync(bool v) { _smtpSsl = v; await SaveAsync(); }
+    private async Task OnBackupAsync(bool v) { _backupEnabled = v; await SaveAsync(); }
+    private async Task OnRemindAsync(bool v) { _remind = v; await SaveAsync(); }
+    private async Task OnSubAsync(bool v) { await SaveAsync(); }
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var cfg = await db.GatewayConfigs.AsNoTracking().FirstOrDefaultAsync();
+        if (cfg is null) return;
+        _cfg = cfg;
+        _smtpHost = cfg.SmtpHost; _smtpPort = cfg.SmtpPort; _smtpSsl = cfg.SmtpSsl;
+        _smtpUser = cfg.SmtpUser; _smtpPassword = cfg.SmtpPassword; _smtpFrom = cfg.SmtpFrom; _smtpTo = cfg.SmtpTo;
+        _backupEnabled = cfg.BackupEnabled; _backupHour = cfg.BackupHour; _backupKeep = cfg.BackupKeep;
+        _backupPassword = cfg.BackupPassword;
+        _silence = cfg.AlertSilenceMinutes; _remind = cfg.CustomerExpiryRemind;
+        _subNode = cfg.AlertSubscribeNode; _subCustomer = cfg.AlertSubscribeCustomer;
+        _subCert = cfg.AlertSubscribeCert; _subDigest = cfg.AlertSubscribeDigest;
+        _maintUntil = cfg.MaintenanceUntil?.AddHours(8);
+        _usageUrl = cfg.UsageWebhookUrl; _usageSecret = cfg.UsageWebhookSecret; _usageHour = cfg.UsageWebhookHour;
+    }
+
+    private async Task SaveAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var cfg = await db.GatewayConfigs.FirstOrDefaultAsync();
+        if (cfg is null) return;
+        cfg.SmtpHost = string.IsNullOrWhiteSpace(_smtpHost) ? null : _smtpHost.Trim();
+        cfg.SmtpPort = _smtpPort <= 0 ? 465 : _smtpPort;
+        cfg.SmtpSsl = _smtpSsl;
+        cfg.SmtpUser = string.IsNullOrWhiteSpace(_smtpUser) ? null : _smtpUser.Trim();
+        cfg.SmtpPassword = string.IsNullOrWhiteSpace(_smtpPassword) ? null : _smtpPassword;
+        cfg.SmtpFrom = string.IsNullOrWhiteSpace(_smtpFrom) ? null : _smtpFrom.Trim();
+        cfg.SmtpTo = string.IsNullOrWhiteSpace(_smtpTo) ? null : _smtpTo.Trim();
+        cfg.BackupEnabled = _backupEnabled;
+        cfg.BackupHour = Math.Clamp(_backupHour, 0, 23);
+        cfg.BackupKeep = Math.Clamp(_backupKeep, 1, 60);
+        cfg.BackupPassword = string.IsNullOrWhiteSpace(_backupPassword) ? null : _backupPassword;
+        cfg.AlertSilenceMinutes = Math.Clamp(_silence, 0, 1440);
+        cfg.CustomerExpiryRemind = _remind;
+        cfg.AlertSubscribeNode = _subNode; cfg.AlertSubscribeCustomer = _subCustomer;
+        cfg.AlertSubscribeCert = _subCert; cfg.AlertSubscribeDigest = _subDigest;
+        cfg.UsageWebhookUrl = string.IsNullOrWhiteSpace(_usageUrl) ? null : _usageUrl.Trim();
+        cfg.UsageWebhookSecret = string.IsNullOrWhiteSpace(_usageSecret) ? null : _usageSecret;
+        cfg.UsageWebhookHour = Math.Clamp(_usageHour, 0, 23);
+        cfg.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        _cfg = cfg;
+        Snackbar.Add("已保存", Severity.Success, o => o.VisibleStateDuration = 800);
+    }
+
+    private string MaintenanceText
+        => _maintUntil is { } m && m > DateTime.UtcNow.AddHours(8) ? $"维护中 · 到 {m:HH:mm} 结束" : "不在维护窗口";
+
+    private async Task SetMaintenanceAsync(int minutes)
+    {
+        _maintUntil = DateTime.UtcNow.AddHours(8).AddMinutes(minutes);
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var cfg = await db.GatewayConfigs.FirstOrDefaultAsync();
+        if (cfg is null) return;
+        cfg.MaintenanceUntil = DateTime.UtcNow.AddMinutes(minutes);
+        await db.SaveChangesAsync();
+        Snackbar.Add($"已进入维护窗口（{minutes} 分钟）", Severity.Info);
+    }
+
+    private async Task ClearMaintenanceAsync()
+    {
+        _maintUntil = null;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var cfg = await db.GatewayConfigs.FirstOrDefaultAsync();
+        if (cfg is null) return;
+        cfg.MaintenanceUntil = null;
+        await db.SaveChangesAsync();
+        Snackbar.Add("已退出维护窗口", Severity.Success);
+    }
+
+    private async Task TestMailAsync()
+    {
+        _mailNote = "发送中…";
+        var (ok, msg) = await Mail.SendAsync("[ExitLink] 测试邮件", "如果你收到这封邮件，说明面板的 SMTP 配置可用。", CancellationToken.None);
+        _mailNote = msg;
+        Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
+    }
+
+    private async Task BackupNowAsync()
+    {
+        if ((_backupPassword ?? "").Length < 8) { _backupNote = "口令至少 8 位才能生成"; return; }
+        _backupNote = "生成中…";
+        try
+        {
+            var bytes = await Backup.ExportAsync(_backupPassword!, CancellationToken.None);
+            var dir = Path.Combine(AppContext.BaseDirectory, "data", "backups");
+            Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, $"exitlink-{DateTime.UtcNow.AddHours(8):yyyyMMdd-HHmmss}.elbk");
+            await File.WriteAllBytesAsync(file, bytes);
+            _backupNote = $"已生成 {Path.GetFileName(file)}（{bytes.Length / 1024} KB）";
+            Snackbar.Add("备份包已生成", Severity.Success);
+        }
+        catch (Exception ex) { _backupNote = "失败：" + ex.Message; }
+    }
+}

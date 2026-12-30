@@ -1,0 +1,171 @@
+@using ExitLink.Application.Ops
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.Tune" Size="Size.Small" />
+            <MudText Typo="Typo.h6">编辑节点 #@Entry.Id</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudGrid>
+            <MudItem xs="12" md="7">
+                <MudTextField @bind-Value="_remark" Label="备注名 / 客户名" Variant="Variant.Outlined"
+                              HelperText="生成链接和订阅时用的标题，建议写客户名或国家" MaxLength="255" />
+            </MudItem>
+            <MudItem xs="12" md="5">
+                <MudSelect T="EntryStatus" @bind-Value="_status" Label="状态" Variant="Variant.Outlined"
+                           HelperText="启用=下发到 Xray；停用=摘掉入站">
+                    <MudSelectItem Value="EntryStatus.Enabled">启用</MudSelectItem>
+                    <MudSelectItem Value="EntryStatus.Disabled">停用</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+
+            <MudItem xs="12"><MudDivider Class="my-1" /></MudItem>
+
+            <MudItem xs="12" md="8">
+                <MudTextField @bind-Value="_address" Label="上游 SOCKS5 地址" Variant="Variant.Outlined"
+                              Error="@(_addressError is not null)" ErrorText="@_addressError"
+                              HelperText="改这里会重建该节点的入站，客户手里的链接会变（订阅会自动更新）" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudNumericField @bind-Value="_port" T="int" Label="端口" Variant="Variant.Outlined"
+                                 Error="@(_portError is not null)" ErrorText="@_portError"
+                                 Min="1" Max="65535" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_socksUser" Label="上游账号" Variant="Variant.Outlined" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_socksPass" Label="上游密码" Variant="Variant.Outlined"
+                              InputType="InputType.Password" Adornment="Adornment.End"
+                              AdornmentIcon="@(_showPass ? Icons.Material.Filled.VisibilityOff : Icons.Material.Filled.Visibility)"
+                              OnAdornmentClick="() => _showPass = !_showPass" />
+            </MudItem>
+
+            <MudItem xs="12"><MudDivider Class="my-1" /></MudItem>
+
+            <MudItem xs="12" md="6">
+                <MudDatePicker @bind-Date="_expiryDate" Label="到期日期（北京时间）" Variant="Variant.Outlined"
+                               DateFormat="yyyy-MM-dd" HelperText="留空=长期有效；到期后巡检器自动停用" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudTimePicker @bind-Time="_expiryTime" Label="到期时刻" Variant="Variant.Outlined"
+                               TimeFormat="HH:mm" HelperText="精确到分钟，默认 23:59" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudNumericField @bind-Value="_quotaGb" T="double?" Label="流量配额（GB，留空=不限）"
+                                 Variant="Variant.Outlined" Min="0"
+                                 HelperText="累计上下行超过配额后自动停用" />
+            </MudItem>
+            <MudItem xs="12" md="6" Class="d-flex align-center">
+                <MudSwitch @bind-Value="_autoRemove" Color="Color.Warning"
+                           Label="上游连续失败自动摘除" />
+            </MudItem>
+
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_group" Label="分组 / 标签" Variant="Variant.Outlined"
+                              HelperText="客户名、国家、套餐名都行；节点运维里可按分组批量套用到期和配额" MaxLength="64" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudNumericField @bind-Value="_rateLimit" T="int?" Label="上行限速（Mbps，留空=不限）"
+                                 Variant="Variant.Outlined" Min="0" Max="100000"
+                                 HelperText="填了以后该节点单独走 fwmark + tc 整形；改完要在面板下载限速脚本到宿主机执行" />
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SubmitAsync" Disabled="_busy">
+            保存
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private static readonly TimeSpan PanelOffset = TimeSpan.FromHours(8);
+
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public EntryOpsInfo Entry { get; set; } = default!;
+
+    private string? _remark;
+    private EntryStatus _status;
+    private string? _address;
+    private int _port;
+    private string? _socksUser;
+    private string? _socksPass;
+    private DateTime? _expiryDate;
+    private TimeSpan? _expiryTime;
+    private double? _quotaGb;
+    private bool _autoRemove;
+    private string? _group;
+    private int? _rateLimit;
+    private bool _showPass;
+    private bool _busy;
+    private string? _addressError;
+    private string? _portError;
+
+    protected override void OnInitialized()
+    {
+        _remark = Entry.Remark;
+        _status = Entry.Status;
+        _address = Entry.Address;
+        _port = Entry.Port;
+        _socksUser = Entry.SocksUser;
+        _socksPass = Entry.SocksPass;
+        _autoRemove = Entry.AutoRemoveOnFailure;
+        _group = Entry.GroupName;
+        _rateLimit = Entry.RateLimitMbps;
+        _quotaGb = Entry.QuotaBytes is { } q ? Math.Round(q / 1024d / 1024 / 1024, 2) : null;
+
+        if (Entry.ExpiresAt is { } exp)
+        {
+            var panel = exp.Add(PanelOffset);
+            _expiryDate = panel.Date;
+            _expiryTime = panel.TimeOfDay;
+        }
+        else
+        {
+            _expiryTime = new TimeSpan(23, 59, 0);
+        }
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task SubmitAsync()
+    {
+        _addressError = string.IsNullOrWhiteSpace(_address) ? "上游地址必填" : null;
+        _portError = _port is < 1 or > 65535 ? "端口要在 1–65535 之间" : null;
+        if (_addressError is not null || _portError is not null) return;
+
+        _busy = true;
+        DateTime? expiryUtc = null;
+        if (_expiryDate is { } date)
+        {
+            var time = _expiryTime ?? new TimeSpan(23, 59, 0);
+            var panelLocal = DateTime.SpecifyKind(date.Date + time, DateTimeKind.Unspecified);
+            expiryUtc = DateTime.SpecifyKind(panelLocal - PanelOffset, DateTimeKind.Utc);
+        }
+
+        var edit = new EntryOpsEdit(
+            Entry.Id,
+            _remark,
+            TouchExpiry: true,
+            ExpiresAtUtc: expiryUtc,
+            TouchQuota: true,
+            QuotaBytes: _quotaGb is { } gb and > 0 ? (long)(gb * 1024 * 1024 * 1024) : null,
+            AutoRemoveOnFailure: _autoRemove,
+            Status: _status,
+            Address: _address,
+            Port: _port,
+            SocksUser: _socksUser,
+            SocksPass: _socksPass,
+            TouchGroup: true,
+            GroupName: _group,
+            TouchRateLimit: true,
+            RateLimitMbps: _rateLimit);
+
+        MudDialog.Close(DialogResult.Ok(edit));
+        await Task.CompletedTask;
+    }
+}

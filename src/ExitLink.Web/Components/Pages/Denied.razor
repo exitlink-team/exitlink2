@@ -1,0 +1,36 @@
+@page "/denied"
+@attribute [Authorize]
+@using System.Security.Claims
+@using ExitLink.Application.Security
+@inject IRoleService Roles
+@inject NavigationManager Nav
+@inject AuthenticationStateProvider Auth
+
+<PageTitle>没有权限 · ExitLink</PageTitle>
+
+<div class="deny-wrap">
+    <div class="deny-card">
+        <div class="deny-badge"><MudIcon Icon="@Icons.Material.Filled.Lock" /></div>
+        <div class="deny-title">这个板块不对你开放</div>
+        <div class="deny-sub">
+            当前账号 <b>@_me</b> 的角色是 <b>@_role</b>，没有这个板块的权限。<br />
+            需要的话让管理员在「设置 → 用户与角色」里给这个角色勾上。
+        </div>
+        <div class="deny-actions">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Nav.NavigateTo("/"))">回仪表盘</MudButton>
+        </div>
+    </div>
+</div>
+
+@code {
+    private string _me = "";
+    private string _role = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await Auth.GetAuthenticationStateAsync();
+        _me = state.User.Identity?.Name ?? "";
+        var (role, _) = await Roles.ResolveAsync(_me, CancellationToken.None);
+        _role = role;
+    }
+}

@@ -1,0 +1,293 @@
+@using ExitLink.Application.Abstractions
+@using ExitLink.Application.Data
+@using ExitLink.Application.Ops
+@using ExitLink.Domain.Entities
+@using ExitLink.Domain.Enums
+@using Microsoft.EntityFrameworkCore
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <div class="dlg-head">
+            <div class="dlg-badge"><MudIcon Icon="@Icons.Material.Filled.PersonSearch" Size="Size.Small" /></div>
+            <div>
+                <div class="dlg-title">@(_row?.Name ?? "客户详情")</div>
+                <div class="dlg-sub">
+                    一个客户的用量、节点、续费在一屏里；数据来自落库表，重启也不丢。
+                </div>
+            </div>
+            @if (_row is not null)
+            {
+                <MudChip T="string" Size="Size.Small" Class="cust-chip">@(string.IsNullOrWhiteSpace(_row.GroupName) ? "未分组" : _row.GroupName)</MudChip>
+            }
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @if (_row is null)
+        {
+            <div class="dlg-empty">正在读取客户…</div>
+        }
+        else
+        {
+            <div class="cd-status @StatusClass">
+                <MudIcon Icon="@StatusIcon" Size="Size.Small" />
+                <span>@StatusText</span>
+            </div>
+
+            <div class="cd-grid">
+                <div class="cd-tile">
+                    <span>到期时间</span>
+                    <b>@(_row.CustomerExpiresAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "未设置")</b>
+                    <em>@ExpiryHint</em>
+                </div>
+                <div class="cd-tile">
+                    <span>流量</span>
+                    <b>@DisplayBytes.Format(_row.UsedBytes) / @(QuotaText)</b>
+                    <em>已用 @UsedPercent</em>
+                    <div class="cd-meter"><i style="width:@UsedPercent"></i></div>
+                </div>
+                <div class="cd-tile">
+                    <span>并发上限</span>
+                    <b>@(_row.ConnLimit is { } c ? $"{c} 个连接" : "不限")</b>
+                    <em>近 1 分钟 @(OnlineHint)</em>
+                </div>
+                <div class="cd-tile">
+                    <span>限速</span>
+                    <b>@(_row.RateLimitMbps is { } r ? $"{r} Mbps" : "不限速")</b>
+                    <em>@(_row.PlanName ?? "未套套餐")</em>
+                </div>
+            </div>
+
+            <div class="cd-section-title">近 14 天用量</div>
+            @if (_days.Count == 0)
+            {
+                <div class="dlg-empty">这 14 天没有流量记录。</div>
+            }
+            else
+            {
+                <div class="cd-days">
+                    @foreach (var day in _days)
+                    {
+                        <div class="cd-day" title="@day.Date.ToString("MM-dd") · @DisplayBytes.Format(day.TotalBytes)">
+                            <i style="height:@DayHeight(day)"></i>
+                            <span>@day.Date.ToString("MM-dd")</span>
+                        </div>
+                    }
+                </div>
+            }
+
+            <div class="cd-section-title">名下节点（@_nodes.Count 个）</div>
+            @if (_nodes.Count == 0)
+            {
+                <div class="dlg-empty">还没给这个客户分配节点，去「客户 → 分配节点」勾几个。</div>
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="ui-table cd-node-table">
+                        <thead>
+                            <tr><th>节点</th><th>运营商 / 分组</th><th>状态</th><th>最近探测</th><th>到期</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var node in _nodes)
+                            {
+                                <tr>
+                                    <td>
+                                        <div class="cd-node-name">@node.Alias</div>
+                                        <div class="cd-node-addr">@(node.Address):@node.Port</div>
+                                    </td>
+                                    <td>@(string.IsNullOrWhiteSpace(node.Carrier) ? "未标注" : node.Carrier) · @(string.IsNullOrWhiteSpace(node.GroupName) ? "未分组" : node.GroupName)</td>
+                                    <td>
+                                        <span class="pill @(node.Status == EntryStatus.Enabled ? "pill-ok" : "")">
+                                            @(node.Status == EntryStatus.Enabled ? "启用" : "停用")
+                                        </span>
+                                    </td>
+                                    <td>@ProbeText(node)</td>
+                                    <td>@(node.ExpiresAt?.ToLocalTime().ToString("MM-dd HH:mm") ?? "—")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            <div class="cd-section-title">最近续费申请</div>
+            @if (_renewals.Count == 0)
+            {
+                <div class="dlg-empty">还没有续费申请。客户在自助页点「申请续费」会出现在这里。</div>
+            }
+            else
+            {
+                <div class="cd-renew-list">
+                    @foreach (var item in _renewals)
+                    {
+                        <div class="cd-renew">
+                            <span class="pill @(item.Status == 0 ? "pill-warn" : item.Status == 1 ? "pill-ok" : "")">
+                                @(item.Status == 0 ? "待处理" : item.Status == 1 ? "已处理" : "已忽略")
+                            </span>
+                            <div class="cd-renew-body">
+                                <div class="cd-renew-note">@(string.IsNullOrWhiteSpace(item.Note) ? "客户没写备注" : item.Note)</div>
+                                <div class="cd-renew-meta">@item.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm") · 来自 @SourceText(item.Source)</div>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <div class="dlg-actions">
+            <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="CopySelfUrlAsync"
+                       Disabled="_row is null">复制自助地址</MudButton>
+            <span style="flex:1"></span>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Close">关闭</MudButton>
+        </div>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public long CustomerId { get; set; }
+
+    [Inject] private ICustomerService Customers { get; set; } = default!;
+    [Inject] private IDbContextFactory<AppDbContext> Dbf { get; set; } = default!;
+    [Inject] private MetricsHistoryService Metrics { get; set; } = default!;
+    [Inject] private IOnlineSnapshotService OnlineSnapshots { get; set; } = default!;
+    [Inject] private ISnackbar Snackbar { get; set; } = default!;
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+
+    private CustomerRow? _row;
+    private List<CustomerNodeDetail> _nodes = [];
+    private IReadOnlyList<TrafficDayPoint> _days = [];
+    private List<RenewalRequest> _renewals = [];
+    private int _onlineNow;
+
+    private long MaxDayBytes => Math.Max(1, _days.Count == 0 ? 1 : _days.Max(d => d.TotalBytes));
+
+    private string QuotaText => _row?.QuotaBytes is { } q ? DisplayBytes.Format(q) : "不限量";
+    private string UsedPercent => _row?.QuotaBytes is { } q && q > 0
+        ? $"{Math.Clamp((int)Math.Round(_row!.UsedBytes * 100d / q), 0, 100)}%"
+        : "—";
+
+    private string ExpiryHint
+    {
+        get
+        {
+            if (_row?.CustomerExpiresAt is not { } exp) return "未设置到期就会一直可用";
+            var days = (exp.ToLocalTime() - DateTime.Now).TotalDays;
+            return days switch
+            {
+                < 0 => "已经过期",
+                < 1 => $"还剩 {Math.Max(0, (int)(days * 24))} 小时",
+                _ => $"还剩 {(int)days} 天"
+            };
+        }
+    }
+
+    private string OnlineHint => _onlineNow > 0 ? $"{_onlineNow} 个源 IP 在线" : "暂无在线连接";
+
+    private string StatusText => _row is null ? "" : !_row.Enabled ? "客户已停用"
+        : _row.CustomerExpiresAt is { } exp && exp.ToLocalTime() < DateTime.Now ? "已到期（节点会同时停用）"
+        : "正常使用中";
+
+    private string StatusClass => _row is null ? "" : !_row.Enabled ? "is-off"
+        : _row.CustomerExpiresAt is { } exp && exp.ToLocalTime() < DateTime.Now ? "is-expired"
+        : "is-ok";
+
+    private string StatusIcon => _row is null ? Icons.Material.Filled.Person
+        : !_row.Enabled ? Icons.Material.Filled.Block
+        : _row.CustomerExpiresAt is { } exp && exp.ToLocalTime() < DateTime.Now ? Icons.Material.Filled.EventBusy
+        : Icons.Material.Filled.CheckCircle;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _row = await Customers.GetAsync(CustomerId, CancellationToken.None);
+        if (_row is null) return;
+
+        var rows = await Customers.NodesAsync(CustomerId, CancellationToken.None);
+        _days = (await Metrics.GetCustomerTrafficAsync(CustomerId, 14, CancellationToken.None)).Days;
+
+        await using var db = await Dbf.CreateDbContextAsync();
+        var entries = await db.IpEntries.AsNoTracking()
+            .Where(e => e.CustomerId == CustomerId)
+            .Select(e => new
+            {
+                e.Id, e.Address, e.Port, e.Remark, e.Carrier, e.GroupName,
+                e.LastProbeOk, e.LastProbeLatencyMs, e.LastProbeAt
+            })
+            .ToListAsync();
+
+        _nodes = rows.Select(r =>
+        {
+            var e = entries.FirstOrDefault(x => x.Id == r.Id);
+            return new CustomerNodeDetail(
+                r.Id, r.Alias, r.Status, e?.Address ?? "", e?.Port ?? 0,
+                e?.Carrier ?? "", e?.GroupName ?? "", e?.LastProbeOk, e?.LastProbeLatencyMs, e?.LastProbeAt, r.ExpiresAt);
+        }).ToList();
+
+        try
+        {
+            var snapshot = await OnlineSnapshots.GetSnapshotAsync(CancellationToken.None);
+            if (snapshot.XrayReachable)
+            {
+                var ids = _nodes.Select(n => n.Id).ToHashSet();
+                _onlineNow = snapshot.Entries.Where(e => ids.Contains(e.Key)).Sum(e => e.Value.OnlineIpCount);
+            }
+        }
+        catch { /* 在线数拿不到不影响详情页 */ }
+
+        _renewals = await db.RenewalRequests.AsNoTracking()
+            .Where(r => r.CustomerId == CustomerId)
+            .OrderByDescending(r => r.CreatedAt)
+            .Take(5)
+            .ToListAsync();
+    }
+
+    private string DayHeight(TrafficDayPoint day)
+    {
+        var pct = Math.Clamp(day.TotalBytes * 100d / MaxDayBytes, 3, 100);
+        return FormattableString.Invariant($"{pct:0.#}%");
+    }
+
+    private static string ProbeText(CustomerNodeDetail node)
+        => node.LastProbeOk switch
+        {
+            true => $"可用 · {node.LastProbeLatencyMs ?? 0} ms",
+            false => "探测失败",
+            null => "还没测过"
+        };
+
+    private static string SourceText(string source) => source switch
+    {
+        "self" => "自助页",
+        "panel" => "面板登记",
+        "mail" => "邮件回复",
+        _ => source
+    };
+
+    private async Task CopySelfUrlAsync()
+    {
+        if (_row is null) return;
+        var url = $"{NavManager.BaseUri.TrimEnd('/')}/me/{_row.Token}";
+        try
+        {
+            if (await JS.InvokeAsync<bool>("exitlinkCopy", url))
+                Snackbar.Add("自助地址已复制", Severity.Success);
+            else
+                Snackbar.Add("浏览器没让写剪贴板，请手动选中复制", Severity.Warning);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("复制失败：" + ex.Message, Severity.Error);
+        }
+    }
+
+    private void Close() => Dialog.Close();
+
+    [Inject] private NavigationManager NavManager { get; set; } = default!;
+
+    private sealed record CustomerNodeDetail(
+        long Id, string Alias, EntryStatus Status, string Address, int Port,
+        string Carrier, string GroupName, bool? LastProbeOk, int? LastProbeLatencyMs,
+        DateTime? LastProbeAt, DateTime? ExpiresAt);
+}
