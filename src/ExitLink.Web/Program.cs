@@ -13,6 +13,7 @@ using ExitLink.Application.Common;
 using ExitLink.Application.Crypto;
 using ExitLink.Application.Data;
 using ExitLink.Application.IpPool;
+using ExitLink.Application.IpStore;
 using ExitLink.Application.LinkBuilders;
 using ExitLink.Application.Ops;
 using ExitLink.Application.Settings;
@@ -162,6 +163,7 @@ builder.Services.AddSingleton<RuntimeDashboardStatsService>();
 builder.Services.AddSingleton<XrayGrpcController>();
 builder.Services.AddSingleton<IXrayController>(sp => sp.GetRequiredService<XrayGrpcController>());
 builder.Services.AddScoped<IIpEntryService, IpEntryService>();
+builder.Services.AddScoped<IIpStoreService, IpStoreService>();
 builder.Services.AddScoped<IOpsService, OpsService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.ICustomerService, ExitLink.Application.Ops.CustomerService>();
 builder.Services.AddScoped<ExitLink.Application.Ops.IForecastService, ExitLink.Application.Ops.ForecastService>();
@@ -242,6 +244,19 @@ builder.Services
         o.Cookie.HttpOnly = true;
         o.Cookie.SameSite = SameSiteMode.Lax;
         o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    })
+    // 售卖门户的客户身份：独立 Cookie，和面板员工账号互不相通。
+    .AddCookie(StoreAuth.Scheme, o =>
+    {
+        o.Events.OnValidatePrincipal = StoreAuth.ValidatePrincipalAsync;
+        o.LoginPath = "/store/login";
+        o.AccessDeniedPath = "/store/login";
+        o.ExpireTimeSpan = TimeSpan.FromDays(14);
+        o.SlidingExpiration = true;
+        o.Cookie.Name = "exitlink.store";
+        o.Cookie.HttpOnly = true;
+        o.Cookie.SameSite = SameSiteMode.Lax;
+        o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
     });
 
 // 仅信任连接来源，不使用客户端可伪造的转发头。
@@ -256,6 +271,8 @@ builder.Services.AddRateLimiter(options =>
 builder.Services.AddAuthorization(o =>
 {
     o.AddPolicy("Authenticated", p => p.RequireAuthenticatedUser());
+    // 只有门户客户账号能过的策略，必须显式指定 store 方案，避免面板员工 Cookie 混进来。
+    o.AddPolicy(StoreAuth.Policy, p => p.AddAuthenticationSchemes(StoreAuth.Scheme).RequireAuthenticatedUser());
 });
 
 builder.Services.AddHttpContextAccessor();
@@ -297,6 +314,19 @@ using (var scope = app.Services.CreateScope())
 
         await db.Database.MigrateAsync();
         var initialized = await scope.ServiceProvider.GetRequiredService<SeedRunner>().RunAsync();
+
+        // 售卖门户：首次启动补齐四类默认商品，价格和上架状态都能在「商品价格」页改。
+        if (!await db.IpProducts.AnyAsync())
+        {
+            var now = DateTime.UtcNow;
+            db.IpProducts.AddRange(
+                new ExitLink.Domain.Entities.IpProduct { Code = "native-us", Name = "美国原生 · 洛杉矶", IpType = "native", Region = "美国·洛杉矶", Billing = "month", PriceCents = 3900, MinQty = 1, MaxQty = 50, Months = 1, BandwidthMbps = 20, Concurrency = 50, InstantDelivery = true, Enabled = true, Sort = 10, Description = "本地运营商直采，ISP 与 IP 归属一致，注册、登录场景首选。", CreatedAt = now },
+                new ExitLink.Domain.Entities.IpProduct { Code = "broadcast-hk", Name = "香港广播 · HKT", IpType = "broadcast", Region = "中国香港", Billing = "month", PriceCents = 4200, MinQty = 1, MaxQty = 30, Months = 1, BandwidthMbps = 30, Concurrency = 80, InstantDelivery = true, Enabled = true, Sort = 20, Description = "广播落地，延迟低，适合店铺、直播与跨境业务。", CreatedAt = now },
+                new ExitLink.Domain.Entities.IpProduct { Code = "dynamic-jp", Name = "日本动态 · 东京", IpType = "dynamic", Region = "日本·东京", Billing = "month", PriceCents = 5200, MinQty = 1, MaxQty = 20, Months = 1, BandwidthMbps = 50, Concurrency = 100, InstantDelivery = false, Enabled = true, Sort = 30, Description = "按时段自动换 IP，适合批量采集与多账号矩阵。", CreatedAt = now },
+                new ExitLink.Domain.Entities.IpProduct { Code = "idc-sg", Name = "全球机房 · IDC", IpType = "idc", Region = "", Billing = "month", PriceCents = 2400, MinQty = 10, MaxQty = 200, Months = 1, BandwidthMbps = 100, Concurrency = 200, InstantDelivery = true, Enabled = true, Sort = 40, Description = "机房独享段，带宽与并发高，适合爬虫与资源分发。", CreatedAt = now });
+            await db.SaveChangesAsync();
+            app.Logger.LogInformation("已写入 4 个默认售卖商品");
+        }
 
         // v1.5 之前建的库：ALTER TABLE 补出来的列全是 CLR 默认值（开关 false、保留 0 天、级别空），
         // 看起来像「代理日志怎么都不出」，这里补一次默认值。

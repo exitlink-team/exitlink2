@@ -1,0 +1,66 @@
+@page
+@model ShopModel
+@{
+    ViewData["Title"] = "购买 IP";
+}
+<div class="sw" style="padding:36px 26px 0">
+    <p class="kicker">可售商品</p>
+    <h1 style="font-size:32px;margin-bottom:8px">选购 IP</h1>
+    <p class="muted" style="max-width:620px;font-size:13.5px;margin:0 0 22px">
+        价格按 IP / 月计。下单时选择自动分配或指定 C 段，系统会先校验真实库存。
+    </p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:24px">
+        <a class="sbtn @(string.IsNullOrEmpty(Model.Type) ? "primary" : "")" href="/store/shop">全部</a>
+        @foreach (var t in IpStockTypes.All)
+        {
+            <a class="sbtn @(Model.Type == t.Key ? "primary" : "")" href="/store/shop?type=@t.Key">@t.Label</a>
+        }
+    </div>
+</div>
+
+<div class="sw" style="padding-bottom:56px">
+    @if (Model.Items.Count == 0)
+    {
+        <div class="card empty">这个类型暂时没有上架商品，换个类型看看，或联系客服补货。</div>
+    }
+    else
+    {
+        <div class="types" style="grid-template-columns:repeat(3,1fr)">
+            @foreach (var p in Model.Items)
+            {
+                <div class="type">
+                    <div style="display:flex;justify-content:space-between;align-items:center">
+                        <span class="badge blue">@p.IpTypeLabel</span>
+                        @if (p.StockAvailable > 0)
+                        {
+                            <span class="badge ok">可售 @p.StockAvailable</span>
+                        }
+                        else
+                        {
+                            <span class="badge warn">缺货</span>
+                        }
+                    </div>
+                    <h3>@p.Name</h3>
+                    <p>@(string.IsNullOrEmpty(p.Description) ? "运营商直采线路，按 IP 月付，支持 SOCKS5 / HTTP / HTTPS。" : p.Description)</p>
+                    <div style="display:flex;gap:14px;font-size:11.5px;color:var(--muted);margin-bottom:14px">
+                        <span>@(string.IsNullOrEmpty(p.Region) ? "全部区域" : p.Region)</span>
+                        <span>@p.BandwidthMbps Mbps</span>
+                        <span>并发 @p.Concurrency</span>
+                    </div>
+                    <div class="price">
+                        <b class="mono">¥@((p.PriceCents / 100m).ToString("0.##"))</b>
+                        <small>/ 个 · 月</small>
+                    </div>
+                    @if (p.StockAvailable > 0)
+                    {
+                        <a class="sbtn primary" style="margin-top:14px;width:100%" href="/store/buy?id=@p.ProductId">立即购买</a>
+                    }
+                    else
+                    {
+                        <button class="sbtn" style="margin-top:14px;width:100%" disabled>暂时缺货</button>
+                    }
+                </div>
+            }
+        </div>
+    }
+</div>

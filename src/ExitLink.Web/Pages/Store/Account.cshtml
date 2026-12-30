@@ -1,0 +1,138 @@
+@page
+@model AccountModel
+@{
+    ViewData["Title"] = "我的 IP";
+    var acct = Model.Account!;
+}
+<div class="sw acct">
+    <div class="acct-head">
+        <div>
+            <p class="kicker">客户中心</p>
+            <h1 style="font-size:30px;margin-bottom:6px">@(acct.DisplayName ?? acct.Email)</h1>
+            <p class="muted small" style="margin:0">@acct.Email · 注册于 @acct.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd")</p>
+        </div>
+        <div style="display:flex;gap:10px">
+            <a class="sbtn primary" href="/store/shop">再买一些 IP</a>
+            <a class="sbtn" href="/store#faq">需要帮助</a>
+        </div>
+    </div>
+
+    @if (Model.Notice is not null)
+    {
+        <div class="alert ok">@Model.Notice</div>
+    }
+
+    <div class="kpis">
+        <div class="kpi"><small>在用 IP</small><b>@Model.Ips.Count</b></div>
+        <div class="kpi"><small>最近到期</small><b style="font-size:17px">@(Model.NextExpiry?.ToLocalTime().ToString("MM-dd HH:mm") ?? "—")</b></div>
+        <div class="kpi"><small>订单总数</small><b>@Model.Orders.Count</b></div>
+        <div class="kpi"><small>待付款</small><b>@Model.Orders.Count(o => o.Status == IpOrderStatus.Pending)</b></div>
+    </div>
+
+    <div class="block">
+        <div class="block-head">
+            <h3>我的 IP</h3>
+            <span>@Model.Ips.Count 个 · 协议 SOCKS5 / HTTP / HTTPS</span>
+        </div>
+        @if (Model.Ips.Count == 0)
+        {
+            <div class="empty">还没有 IP。去 <a href="/store/shop" style="color:var(--acc)">选购</a> 一单，付款确认后自动分配到这里。</div>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="tbl">
+                    <thead><tr><th>地址</th><th>类型</th><th>区域 / 运营商</th><th>C 段</th><th>端口</th><th>账号</th><th>密码</th><th>到期</th><th></th></tr></thead>
+                    <tbody>
+                    @foreach (var ip in Model.Ips)
+                    {
+                        <tr>
+                            <td class="addr">@ip.Address</td>
+                            <td><span class="badge blue">@ip.IpTypeLabel</span></td>
+                            <td>@ip.Region<br /><span class="muted small">@ip.Operator</span></td>
+                            <td class="mono small">@ip.Cidr</td>
+                            <td class="mono">@ip.Port</td>
+                            <td class="mono">@ip.Username</td>
+                            <td class="mono">@ip.Password</td>
+                            <td class="mono small">@(ip.ExpiresAt?.ToLocalTime().ToString("yyyy-MM-dd") ?? "—")</td>
+                            <td><button class="copy" data-copy="@($"{ip.Address}:{ip.Port}:{ip.Username}:{ip.Password}")">复制</button></td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+
+    <div class="block">
+        <div class="block-head">
+            <h3>我的订单</h3>
+            <span>近 200 条</span>
+        </div>
+        @if (Model.Orders.Count == 0)
+        {
+            <div class="empty">还没有订单。</div>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="tbl">
+                    <thead><tr><th>订单号</th><th>商品</th><th>数量</th><th>金额</th><th>状态</th><th>下单时间</th><th>到期</th><th></th></tr></thead>
+                    <tbody>
+                    @foreach (var o in Model.Orders)
+                    {
+                        <tr>
+                            <td class="mono">@o.OrderNo</td>
+                            <td>@o.ProductName<br /><span class="muted small">@o.IpTypeLabel · @(o.Mode == "cidr" ? "指定 " + o.RequestedCidr : "自动分配")</span></td>
+                            <td class="mono">@o.Qty 个 / @o.Months 月</td>
+                            <td class="mono">¥@o.Amount.ToString("0.##")</td>
+                            <td>
+                                @switch (o.Status)
+                                {
+                                    case IpOrderStatus.Active:
+                                        <span class="badge ok">@o.StatusLabel</span>
+                                        break;
+                                    case IpOrderStatus.Pending:
+                                        <span class="badge warn">@o.StatusLabel</span>
+                                        break;
+                                    case IpOrderStatus.Short:
+                                        <span class="badge bad">@o.StatusLabel</span>
+                                        break;
+                                    default:
+                                        <span class="badge">@o.StatusLabel</span>
+                                        break;
+                                }
+                            </td>
+                            <td class="mono small">@o.CreatedAt.ToLocalTime().ToString("MM-dd HH:mm")</td>
+                            <td class="mono small">@(o.ExpiresAt?.ToLocalTime().ToString("yyyy-MM-dd") ?? "—")</td>
+                            <td>
+                                @if (o.Status == IpOrderStatus.Active)
+                                {
+                                    <form method="post" asp-page-handler="Renew" class="inline">
+                                        <input type="hidden" name="orderId" value="@o.Id" />
+                                        <input type="hidden" name="months" value="1" />
+                                        <button class="copy" type="submit">续费 1 月</button>
+                                    </form>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+</div>
+
+<script>
+    document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', async () => {
+        const text = b.getAttribute('data-copy');
+        try { await navigator.clipboard.writeText(text); }
+        catch {
+            const ta = document.createElement('textarea'); ta.value = text;
+            document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+        }
+        const old = b.textContent; b.textContent = '已复制';
+        setTimeout(() => b.textContent = old, 1500);
+    }));
+</script>

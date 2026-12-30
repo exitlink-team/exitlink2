@@ -30,6 +30,18 @@
                 <MudNavLink Href="/ops/customers" Icon="@Icons.Material.Filled.Groups" aria-label="客户" title="客户">客户</MudNavLink>
                 <MudNavLink Href="/ops/tickets" Icon="@Icons.Material.Filled.SupportAgent" aria-label="客户工单" title="客户工单">客户工单</MudNavLink>
             }
+            @if (Can("ipstock"))
+            {
+                <MudNavLink Href="/ops/ip-stock" Icon="@Icons.Material.Filled.Inventory2" aria-label="IP 库存池" title="IP 库存池">IP 库存池</MudNavLink>
+            }
+            @if (Can("iporders"))
+            {
+                <MudNavLink Href="/ops/ip-orders" Icon="@Icons.Material.Filled.ShoppingCart" aria-label="IP 订单" title="IP 订单">IP 订单</MudNavLink>
+            }
+            @if (Can("ipproducts"))
+            {
+                <MudNavLink Href="/ops/ip-products" Icon="@Icons.Material.Filled.Sell" aria-label="商品价格" title="商品价格">商品价格</MudNavLink>
+            }
             @if (Can("ops"))
             {
                 <MudNavLink Href="/ops" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.HealthAndSafety" aria-label="运维中心" title="运维中心">运维中心</MudNavLink>

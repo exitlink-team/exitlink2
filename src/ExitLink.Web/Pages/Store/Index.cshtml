@@ -1,0 +1,125 @@
+@page
+@model IndexModel
+@{
+    ViewData["Title"] = "运营商代理 IP";
+    var types = Model.Types;
+}
+<div class="hero">
+    <div class="sw hero-in">
+        <div>
+            <p class="kicker">运营商直采 · 库存实时可见</p>
+            <h1>四类 IP 分开卖，<br>下单就<em>自动分配</em></h1>
+            <p class="lead">
+                原生、广播、动态、机房四条产品线独立库存。系统按类型与区域自动挑 IP，
+                也可以指定到 <b>C 段</b>；具体主机位由系统分配，客户侧永远看不到 D 段，避免整段被扫。
+            </p>
+            <div class="hero-cta">
+                <a class="sbtn primary lg" href="/store/shop">查看可售库存</a>
+                <a class="sbtn lg" href="/store/register">注册开通账号</a>
+            </div>
+            <div class="spec">
+                <div><b class="mono">@Model.TotalAvailable</b><small>当前可售 IP</small></div>
+                <div><b class="mono">@Model.TypeCount</b><small>产品线</small></div>
+                <div><b class="mono">@Model.CidrCount</b><small>可售 C 段</small></div>
+                <div><b class="mono">99.9%</b><small>月可用率</small></div>
+            </div>
+        </div>
+        <div class="card" style="overflow:hidden">
+            <table class="tbl">
+                <thead><tr><th>类型</th><th>起价</th><th>可售</th><th>状态</th></tr></thead>
+                <tbody>
+                @foreach (var t in types)
+                {
+                    <tr>
+                        <td style="color:#fff">@t.Label</td>
+                        <td class="mono">@(t.MinPrice > 0 ? "¥" + (t.MinPrice / 100m).ToString("0.##") : "询价")</td>
+                        <td class="mono">@t.Stock 个</td>
+                        <td>
+                            @if (t.Stock > 0)
+                            {
+                                <span class="badge ok">可下单</span>
+                            }
+                            else
+                            {
+                                <span class="badge warn">补货中</span>
+                            }
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+            <div style="padding:12px 16px;border-top:1px solid var(--line2);font-family:var(--mono);font-size:11px;color:var(--muted)">
+                库存数字直接来自系统，付款确认后立即分配
+            </div>
+        </div>
+    </div>
+</div>
+
+<section class="sec">
+    <div class="sw">
+        <div class="sec-head">
+            <div>
+                <p class="kicker">01 / 产品线</p>
+                <h2>先选类型，再选区域</h2>
+            </div>
+            <p>四类库存物理隔离、不能互相顶替。原生与广播按 IP 月付；动态与机房可按月，也可按段。</p>
+        </div>
+        <div class="types">
+            @foreach (var t in types)
+            {
+                <div class="type">
+                    <div class="ticon">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none"><path d="M3 5.5h14v9H3z" stroke="currentColor" stroke-width="1.3"/><path d="M6 9h5M6 12h8" stroke="currentColor" stroke-width="1.2"/></svg>
+                    </div>
+                    <h3>@t.Label</h3>
+                    <p>@t.Description</p>
+                    <div class="price">
+                        <b class="mono">@(t.MinPrice > 0 ? "¥" + (t.MinPrice / 100m).ToString("0.##") : "—")</b>
+                        <small>@t.UnitHint</small>
+                    </div>
+                    <div class="stock">可售 @t.Stock 个 · @t.CidrCount 个 C 段</div>
+                </div>
+            }
+        </div>
+    </div>
+</section>
+
+<section class="sec">
+    <div class="sw">
+        <div class="sec-head">
+            <div>
+                <p class="kicker">02 / 下单流程</p>
+                <h2>三步拿到能用的 IP</h2>
+            </div>
+            <p>注册后即可下单。库存足够时系统当场分配，库存不足会直接拦下，不会让你付了钱等货。</p>
+        </div>
+        <div class="steps">
+            <div class="step"><b>STEP 01</b><h4>注册并登录</h4><p>邮箱注册，自动开通客户档案与自助入口，不需要等人工审核。</p></div>
+            <div class="step"><b>STEP 02</b><h4>选类型与数量</h4><p>可以全自动分配，也可以指定到某个 C 段；系统会先校验该段可售数量再落单。</p></div>
+            <div class="step"><b>STEP 03</b><h4>付款确认后开通</h4><p>对公转账或联系客服确认收款，确认后系统按单分配 IP，账号密码在「我的 IP」里查看。</p></div>
+        </div>
+    </div>
+</section>
+
+<section class="sec" id="faq">
+    <div class="sw">
+        <div class="sec-head" style="justify-content:center;text-align:left">
+            <div>
+                <p class="kicker">03 / 常见问题</p>
+                <h2>交付前会问的几件事</h2>
+            </div>
+        </div>
+        <div class="faq">
+            <details open><summary>C 段和 D 段分别是什么？</summary>
+                <p>一个 /24 段的前三段（A.B.C）是网段，最后一段是主机位。你在本站只能看到并指定到 C 段，例如 45.1.0.0/24；具体分配到哪个主机位由系统决定，购买成功后才在「我的 IP」里显示完整地址。这样既方便你按网段规划，也避免整段被遍历。</p></details>
+            <details><summary>库存显示 0 还能下单吗？</summary>
+                <p>不能。下单时会再次校验库存，不足会直接拦截并提示当前可分配数量。补货后页面数字会实时变化。</p></details>
+            <details><summary>原生、广播、动态、机房有什么区别？</summary>
+                <p>原生是运营商直采、未做二次标记的段；广播是上游广播段，覆盖国家/城市可能随上游调整；动态是可在池内轮换的地址；机房是 IDC 出口，延迟低但属性为机房。四条线库存分开，按业务场景选。</p></details>
+            <details><summary>怎么付款、能不能开票？</summary>
+                <p>支持对公转账，确认收款后系统自动开通；可开增值税发票，按自然月结算。大额或独享段请走商务报价。</p></details>
+            <details><summary>IP 被封了怎么办？</summary>
+                <p>非滥用前提下可提交工单申请更换；动态与机房线支持在池内换 IP。滥用导致的封禁不在免费更换范围内。</p></details>
+        </div>
+    </div>
+</section>

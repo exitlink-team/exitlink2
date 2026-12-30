@@ -1,0 +1,153 @@
+@page "/ops/ip-orders"
+@attribute [Authorize]
+@using ExitLink.Application.IpStore
+@using ExitLink.Domain.Entities
+@inject IIpStoreService Store
+@inject ISnackbar Snackbar
+
+<PageTitle>IP 订单 - ExitLink</PageTitle>
+
+<section class="app-page">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">售卖</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">IP 订单</MudText>
+            <div class="app-page-subtitle">确认收款后自动分配 IP；库存不足的订单停在「库存不足」，补货后重试即可。</div>
+        </div>
+        <div class="app-page-actions">
+            <MudSelect T="string" @bind-Value="_status" @bind-Value:after="LoadAsync" Label="状态" Clearable Variant="Variant.Outlined" Margin="Margin.Dense" Style="min-width:140px">
+                <MudSelectItem T="string" Value="@IpOrderStatus.Pending">待支付</MudSelectItem>
+                <MudSelectItem T="string" Value="@IpOrderStatus.Paid">待开通</MudSelectItem>
+                <MudSelectItem T="string" Value="@IpOrderStatus.Active">已开通</MudSelectItem>
+                <MudSelectItem T="string" Value="@IpOrderStatus.Short">库存不足</MudSelectItem>
+                <MudSelectItem T="string" Value="@IpOrderStatus.Cancelled">已取消</MudSelectItem>
+            </MudSelect>
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync">刷新</MudButton>
+        </div>
+    </div>
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main"><h3 class="ui-card-title">订单列表</h3><span class="ui-card-sub">@_orders.Count 条</span></div>
+        </div>
+        <MudTable Items="_orders" Elevation="0" Dense="true" Hover="true" Class="app-table" Breakpoint="Breakpoint.None">
+            <HeaderContent>
+                <MudTh>订单号</MudTh><MudTh>商品</MudTh><MudTh Style="text-align:right">数量</MudTh>
+                <MudTh Style="text-align:right">金额</MudTh><MudTh>方式</MudTh><MudTh>状态</MudTh><MudTh>下单时间</MudTh>
+                <MudTh>已分配 IP</MudTh><MudTh Style="text-align:right">操作</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd><span class="mono">@context.OrderNo</span></MudTd>
+                <MudTd>
+                    <div class="cell-2l"><b>@context.ProductName</b><span class="small">@context.IpTypeLabel</span></div>
+                </MudTd>
+                <MudTd Style="text-align:right"><span class="mono">@context.Qty × @context.Months 月</span></MudTd>
+                <MudTd Style="text-align:right"><span class="mono">¥@context.Amount.ToString("0.##")</span></MudTd>
+                <MudTd>@(context.Mode == "cidr" ? "指定 " + context.RequestedCidr : "自动分配")</MudTd>
+                <MudTd>
+                    <span class="tag-solid @(context.Status == "active" ? "ok" : context.Status == "short" ? "bad" : context.Status == "pending" ? "warn" : "")">@context.StatusLabel</span>
+                    @if (!string.IsNullOrWhiteSpace(context.FailReason))
+                    {
+                        <div class="small bad">@context.FailReason</div>
+                    }
+                </MudTd>
+                <MudTd><span class="mono small">@context.CreatedAt.AddHours(8).ToString("MM-dd HH:mm")</span></MudTd>
+                <MudTd Style="max-width:220px">
+                    @if (context.Addresses.Count == 0) { <span class="small">—</span> }
+                    else
+                    {
+                        <span class="mono small">@string.Join("、", context.Addresses.Take(2))@(context.Addresses.Count > 2 ? $" 等 {context.Addresses.Count} 个" : "")</span>
+                    }
+                </MudTd>
+                <MudTd Style="text-align:right;white-space:nowrap">
+                    @if (context.Status is "pending" or "short")
+                    {
+                        <MudTooltip Text="确认已收款并立即分配">
+                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Paid" Color="Color.Primary" OnClick="@(() => ConfirmAsync(context.Id))" />
+                        </MudTooltip>
+                    }
+                    @if (context.Status != "active" && context.Status != "cancelled")
+                    {
+                        <MudTooltip Text="取消订单">
+                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Close" OnClick="@(() => CancelAsync(context.Id))" />
+                        </MudTooltip>
+                    }
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent><div class="empty-cell">没有订单。</div></NoRecordsContent>
+        </MudTable>
+    </MudPaper>
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main"><h3 class="ui-card-title">门户账号</h3><span class="ui-card-sub">从官网注册的客户</span></div>
+        </div>
+        <MudTable Items="_accounts" Elevation="0" Dense="true" Hover="true" Class="app-table" Breakpoint="Breakpoint.None">
+            <HeaderContent>
+                <MudTh>邮箱</MudTh><MudTh>客户</MudTh><MudTh Style="text-align:right">在用 IP</MudTh><MudTh>注册时间</MudTh><MudTh>状态</MudTh><MudTh Style="text-align:right">操作</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd><span class="mono">@context.Email</span></MudTd>
+                <MudTd>@context.CustomerName</MudTd>
+                <MudTd Style="text-align:right"><span class="mono">@context.IpCount</span></MudTd>
+                <MudTd><span class="mono small">@context.CreatedAt.AddHours(8).ToString("yyyy-MM-dd")</span></MudTd>
+                <MudTd><span class="tag-solid @(context.Enabled ? "ok" : "bad")">@(context.Enabled ? "正常" : "停用")</span></MudTd>
+                <MudTd Style="text-align:right">
+                    <MudTooltip Text="@(context.Enabled ? "停用后无法登录官网" : "恢复登录")">
+                        <MudIconButton Size="Size.Small" Icon="@(context.Enabled ? Icons.Material.Filled.Pause : Icons.Material.Filled.PlayArrow)"
+                                       OnClick="@(() => ToggleAccountAsync(context.Id, !context.Enabled))" />
+                    </MudTooltip>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent><div class="empty-cell">还没有客户从官网注册。</div></NoRecordsContent>
+        </MudTable>
+    </MudPaper>
+</section>
+
+<style>
+    .empty-cell{padding:26px;text-align:center;color:#8a94a6;font-size:13px}
+    .mono{font-family:var(--mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-variant-numeric:tabular-nums}
+    .small{font-size:12px;color:#66707f}
+    .small.bad{color:#b42318}
+    .cell-2l{display:flex;flex-direction:column;line-height:1.35}
+    .tag-solid{display:inline-flex;align-items:center;height:21px;padding:0 8px;border-radius:4px;font-size:11.5px;
+        background:#f1f4f9;color:#3b4657;border:1px solid #e2e8f1}
+    .tag-solid.ok{background:#eaf8f1;border-color:#bfe8d4;color:#0a7d5a}
+    .tag-solid.warn{background:#fff7e6;border-color:#f2d9a4;color:#8a5a00}
+    .tag-solid.bad{background:#fdf0ef;border-color:#f5c9c4;color:#b42318}
+</style>
+
+@code {
+    private List<OrderView> _orders = new();
+    private List<(long Id, string Email, string? Name, string CustomerName, bool Enabled, DateTime CreatedAt, int IpCount)> _accounts = new();
+    private string? _status;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _orders = await Store.AdminOrdersAsync(_status);
+        _accounts = await Store.AccountsAsync();
+    }
+
+    private async Task ConfirmAsync(long id)
+    {
+        var (ok, error) = await Store.ConfirmPaidAsync(id, "panel");
+        Snackbar.Add(ok ? "已开通并分配 IP" : error ?? "开通失败", ok ? Severity.Success : Severity.Error);
+        await LoadAsync();
+    }
+
+    private async Task CancelAsync(long id)
+    {
+        var (ok, error) = await Store.CancelOrderAsync(id, "panel");
+        Snackbar.Add(ok ? "订单已取消" : error ?? "取消失败", ok ? Severity.Success : Severity.Error);
+        await LoadAsync();
+    }
+
+    private async Task ToggleAccountAsync(long id, bool enabled)
+    {
+        var (ok, error) = await Store.SetAccountEnabledAsync(id, enabled);
+        Snackbar.Add(ok ? "已更新" : error ?? "操作失败", ok ? Severity.Success : Severity.Error);
+        await LoadAsync();
+    }
+}

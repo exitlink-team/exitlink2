@@ -25,6 +25,14 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<PlanTemplate> PlanTemplates => Set<PlanTemplate>();
     public DbSet<GroupSla> GroupSlas => Set<GroupSla>();
 
+    // === 售卖门户 / IP 库存 ===
+    public DbSet<IpSegment> IpSegments => Set<IpSegment>();
+    public DbSet<IpStockIp> IpStockIps => Set<IpStockIp>();
+    public DbSet<IpProduct> IpProducts => Set<IpProduct>();
+    public DbSet<IpOrder> IpOrders => Set<IpOrder>();
+    public DbSet<IpOrderItem> IpOrderItems => Set<IpOrderItem>();
+    public DbSet<PortalAccount> PortalAccounts => Set<PortalAccount>();
+
     /// <summary>禁止使用旧版或其他应用的数据库。连接打开后、启用 WAL 和迁移前检查。</summary>
     public async Task EnsureCompatibleDatabaseAsync(CancellationToken ct = default)
     {
@@ -59,6 +67,75 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.Role).IsRequired().HasMaxLength(32).HasDefaultValue("admin");
             e.Property(x => x.Enabled).HasDefaultValue(true);
             e.Property(x => x.ScopeCustomers).HasMaxLength(1000);
+        });
+
+        b.Entity<IpSegment>(e =>
+        {
+            e.ToTable("IpSegment");
+            e.HasIndex(x => x.Cidr).IsUnique();
+            e.Property(x => x.Cidr).HasMaxLength(32).IsRequired();
+            e.Property(x => x.IpType).HasMaxLength(16).IsRequired();
+            e.Property(x => x.Region).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Operator).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Asn).HasMaxLength(32);
+            e.Property(x => x.Note).HasMaxLength(256);
+        });
+
+        b.Entity<IpStockIp>(e =>
+        {
+            e.ToTable("IpStockIp");
+            e.HasIndex(x => x.Address).IsUnique();
+            e.HasIndex(x => new { x.SegmentId, x.Status });
+            e.HasIndex(x => x.CustomerId);
+            e.Property(x => x.Address).HasMaxLength(45).IsRequired();
+            e.Property(x => x.Username).HasMaxLength(64);
+            e.Property(x => x.Password).HasMaxLength(64);
+            e.Property(x => x.Note).HasMaxLength(256);
+        });
+
+        b.Entity<IpProduct>(e =>
+        {
+            e.ToTable("IpProduct");
+            e.HasIndex(x => x.Code).IsUnique();
+            e.Property(x => x.Code).HasMaxLength(32).IsRequired();
+            e.Property(x => x.Name).HasMaxLength(64).IsRequired();
+            e.Property(x => x.IpType).HasMaxLength(16).IsRequired();
+            e.Property(x => x.Region).HasMaxLength(64);
+            e.Property(x => x.Billing).HasMaxLength(24).IsRequired();
+            e.Property(x => x.Description).HasMaxLength(512);
+        });
+
+        b.Entity<IpOrder>(e =>
+        {
+            e.ToTable("IpOrder");
+            e.HasIndex(x => x.OrderNo).IsUnique();
+            e.HasIndex(x => new { x.CustomerId, x.CreatedAt });
+            e.Property(x => x.OrderNo).HasMaxLength(32).IsRequired();
+            e.Property(x => x.IpType).HasMaxLength(16).IsRequired();
+            e.Property(x => x.Region).HasMaxLength(64);
+            e.Property(x => x.Mode).HasMaxLength(8).IsRequired();
+            e.Property(x => x.RequestedCidr).HasMaxLength(32);
+            e.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            e.Property(x => x.Remark).HasMaxLength(32);
+            e.Property(x => x.FailReason).HasMaxLength(256);
+        });
+
+        b.Entity<IpOrderItem>(e =>
+        {
+            e.ToTable("IpOrderItem");
+            e.HasIndex(x => x.OrderId);
+            e.Property(x => x.Address).HasMaxLength(45).IsRequired();
+        });
+
+        b.Entity<PortalAccount>(e =>
+        {
+            e.ToTable("PortalAccount");
+            e.HasIndex(x => x.Email).IsUnique();
+            e.HasIndex(x => x.CustomerId).IsUnique();
+            e.Property(x => x.Email).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Phone).HasMaxLength(32);
+            e.Property(x => x.PasswordHash).HasMaxLength(256).IsRequired();
+            e.Property(x => x.DisplayName).HasMaxLength(64);
         });
 
         b.Entity<PlanTemplate>(e =>
