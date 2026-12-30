@@ -1,0 +1,120 @@
+@page "/ops/tickets"
+@attribute [Authorize]
+@using ExitLink.Domain.Entities
+@inject IDbContextFactory<ExitLink.Application.Data.AppDbContext> DbFactory
+@inject ISnackbar Snackbar
+@inject ExitLink.Application.Ops.IOpsService Ops
+@using Microsoft.EntityFrameworkCore
+
+<PageTitle>客户工单 - ExitLink</PageTitle>
+
+<section class="app-page">
+    <div class="app-page-header">
+        <div>
+            <div class="app-page-kicker">客户</div>
+            <MudText Typo="Typo.h4" Class="app-page-title">客户工单</MudText>
+            <div class="app-page-subtitle">客户在自助页提交的问题落在这里。回一句话就会显示在客户的自助页上。</div>
+        </div>
+        <div class="app-page-actions">
+            <MudSelect T="int?" @bind-Value="_status" @bind-Value:after="LoadAsync" Label="状态" Variant="Variant.Outlined"
+                       Margin="Margin.Dense" Class="ticket-filter">
+                <MudSelectItem T="int?" Value="@((int?)null)">全部</MudSelectItem>
+                <MudSelectItem T="int?" Value="0">待处理</MudSelectItem>
+                <MudSelectItem T="int?" Value="1">已回复</MudSelectItem>
+                <MudSelectItem T="int?" Value="2">已关闭</MudSelectItem>
+            </MudSelect>
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync">刷新</MudButton>
+        </div>
+    </div>
+
+    @if (_rows.Count == 0)
+    {
+        <MudPaper Elevation="0" Class="ui-card">
+            <div class="ticket-empty">还没有工单。客户在自助页「遇到问题？提交工单」提交后会出现在这里。</div>
+        </MudPaper>
+    }
+    else
+    {
+        <div class="ticket-list">
+            @foreach (var t in _rows)
+            {
+                <MudPaper Elevation="0" Class="@($"ticket-card {(t.Status == 0 ? "is-open" : "")}")">
+                    <div class="ticket-head">
+                        <span class="ticket-status @(t.Status == 1 ? "is-replied" : t.Status == 2 ? "is-closed" : "")">
+                            @(t.Status == 1 ? "已回复" : t.Status == 2 ? "已关闭" : "待处理")
+                        </span>
+                        <span class="ticket-subject">@t.Subject</span>
+                        <span class="ticket-meta">@t.CustomerName · @t.CreatedAt.AddHours(8).ToString("MM-dd HH:mm")</span>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(t.Body))
+                    {
+                        <div class="ticket-body">@t.Body</div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(t.Reply))
+                    {
+                        <div class="ticket-reply"><b>@(t.RepliedBy ?? "运维")</b>：@t.Reply</div>
+                    }
+                    <div class="ticket-actions">
+                        <MudTextField @bind-Value="_replies[t.Id]" Label="回复客户" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      Lines="2" Class="ticket-reply-input" />
+                        <div class="ticket-btns">
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Reply" OnClick="@(() => ReplyAsync(t))">回复</MudButton>
+                            @if (t.Status != 2)
+                            {
+                                <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => CloseAsync(t))">关闭</MudButton>
+                            }
+                        </div>
+                    </div>
+                </MudPaper>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private List<CustomerTicket> _rows = new();
+    private Dictionary<long, string?> _replies = new();
+    private int? _status;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var q = db.CustomerTickets.AsNoTracking().AsQueryable();
+        if (_status is { } st) q = q.Where(t => t.Status == st);
+        _rows = await q.OrderBy(t => t.Status).ThenByDescending(t => t.CreatedAt).Take(200).ToListAsync();
+        _replies = _rows.ToDictionary(t => t.Id, _ => (string?)null);
+    }
+
+    private async Task ReplyAsync(CustomerTicket t)
+    {
+        var text = (_replies.GetValueOrDefault(t.Id) ?? "").Trim();
+        if (text.Length == 0) { Snackbar.Add("先写一句回复", Severity.Warning); return; }
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var row = await db.CustomerTickets.FirstOrDefaultAsync(x => x.Id == t.Id);
+        if (row is null) return;
+        row.Reply = text;
+        row.RepliedAt = DateTime.UtcNow;
+        row.RepliedBy = "运维";
+        row.Status = 1;
+        row.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        await Ops.RecordAuditAsync("页面", "回复工单", "CustomerTicket", row.Id, row.Subject, null, CancellationToken.None);
+        Snackbar.Add("已回复", Severity.Success);
+        await LoadAsync();
+    }
+
+    private async Task CloseAsync(CustomerTicket t)
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var row = await db.CustomerTickets.FirstOrDefaultAsync(x => x.Id == t.Id);
+        if (row is null) return;
+        row.Status = 2;
+        row.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        Snackbar.Add("已关闭", Severity.Success);
+        await LoadAsync();
+    }
+}

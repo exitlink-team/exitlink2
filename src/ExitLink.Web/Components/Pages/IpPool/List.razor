@@ -48,6 +48,16 @@
                     <MudSelectItem T="EntryStatus?" Value="EntryStatus.Disabled">停用</MudSelectItem>
                 </MudSelect>
             </MudItem>
+            <MudItem xs="6" sm="2" Class="ip-pool-filter-group">
+                <MudSelect T="string" @bind-Value="_groupFilter" Label="分组" Variant="Variant.Outlined"
+                           Margin="Margin.Dense" Clearable="true">
+                    <MudSelectItem T="string" Value="@((string?)null)">全部分组</MudSelectItem>
+                    @foreach (var g in _groups)
+                    {
+                        <MudSelectItem T="string" Value="@g">@g</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
             <MudItem xs="6" sm="2" Class="ip-pool-filter-country">
                 <MudAutocomplete T="string" @bind-Value="_countryFilter" Label="国家" Placeholder="中文名 / 国家码"
                                  Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true" Strict="false"
@@ -90,6 +100,10 @@
                        Class="ip-pool-selection-action" data-ip-pool-selection-action="true" OnClick="OnCopySelectedLinks">
                 复制选中链接<span class="ip-pool-selected-count" data-ip-pool-selected-count="true"></span>
             </MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.DriveFileMove"
+                       Class="ip-pool-selection-action" data-ip-pool-selection-action="true" OnClick="OnBulkUpdateAsync">
+                分组 / 批量改<span class="ip-pool-selected-count" data-ip-pool-selected-count="true"></span>
+            </MudButton>
             <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete"
                        Class="ip-pool-selection-action" data-ip-pool-selection-action="true" OnClick="OnDeleteSelected">
                 删除选中<span class="ip-pool-selected-count" data-ip-pool-selected-count="true"></span>
@@ -116,6 +130,7 @@
             <MudTh Style="width:72px">ID</MudTh>
             <MudTh Style="width:214px">出口节点</MudTh>
             <MudTh Style="width:104px">国家</MudTh>
+            <MudTh Style="width:104px">分组</MudTh>
             <MudTh Style="width:302px">协议</MudTh>
             <MudTh Style="width:88px">状态</MudTh>
             <MudTh Style="width:84px">在线</MudTh>
@@ -149,6 +164,16 @@
                 </div>
             </MudTd>
             <MudTd DataLabel="国家">@(context.CountryCode is null ? "—" : CountryCatalog.Text(context.CountryCode))</MudTd>
+            <MudTd DataLabel="分组">
+                @if (string.IsNullOrWhiteSpace(context.GroupName))
+                {
+                    <span class="mud-text-secondary">—</span>
+                }
+                else
+                {
+                    <span class="ip-pool-group-tag">@context.GroupName</span>
+                }
+            </MudTd>
             <MudTd DataLabel="协议">
                 <div class="ip-pool-chip-row ip-pool-protocol-cell">
                     @foreach (var p in context.Protocols)
@@ -289,6 +314,8 @@
     private bool _resetClientSelectionPending;
     private string? _search;
     private EntryStatus? _statusFilter;
+    private string? _groupFilter;
+    private List<string> _groups = new();
     private string? _countryFilter;
     private DateRange? _dateRange;
     private bool _onlineOnly;
@@ -438,6 +465,7 @@
         {
             if (firstRender)
             {
+                await LoadGroupsAsync();
                 await RestoreFilterStateAsync();
                 try { _compact = await JS.InvokeAsync<string?>("exitlinkGetDensity") == "compact"; } catch { }
             }
@@ -515,6 +543,7 @@
                 Search: _search,
                 Status: _statusFilter,
                 CountryCode: _countryFilter,
+                GroupName: _groupFilter,
                 CreatedFrom: _dateRange?.Start?.Date.ToUniversalTime(),
                 CreatedTo: _dateRange?.End?.Date.AddDays(1).AddTicks(-1).ToUniversalTime(),
                 Page: state.Page + 1,
@@ -538,6 +567,35 @@
             Snackbar.Add("加载失败：" + ex.Message, Severity.Error);
             _currentPageIds = Array.Empty<long>();
             return new TableData<IpEntryListItem> { TotalItems = 0, Items = Array.Empty<IpEntryListItem>() };
+        }
+    }
+
+    private async Task LoadGroupsAsync()
+    {
+        try { _groups = (await Service.ListGroupsAsync(CancellationToken.None)).ToList(); }
+        catch { _groups = new List<string>(); }
+    }
+
+    private async Task OnBulkUpdateAsync()
+    {
+        var ids = (await GetSelectedIdsAsync()).ToArray();
+        if (ids.Length == 0)
+        {
+            Snackbar.Add("先勾选要改的节点", Severity.Warning);
+            return;
+        }
+        await LoadGroupsAsync();
+        var parameters = new DialogParameters<BulkNodesDialog>
+        {
+            { x => x.Ids, ids },
+            { x => x.Groups, _groups }
+        };
+        var dialog = await Dialog.ShowAsync<BulkNodesDialog>("批量改节点", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = true });
+        if (!(await dialog.Result)!.Canceled)
+        {
+            await LoadGroupsAsync();
+            await (_table?.ReloadServerData() ?? Task.CompletedTask);
         }
     }
 

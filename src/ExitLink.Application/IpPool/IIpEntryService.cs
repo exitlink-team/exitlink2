@@ -10,7 +10,8 @@ public record IpEntryFilter(
     int Page = 1,
     int PageSize = 20,
     IReadOnlyCollection<long>? EntryIds = null,
-    string? CountryCode = null);
+    string? CountryCode = null,
+    string? GroupName = null);
 
 public record IpEntryListItem(
     long Id,
@@ -34,7 +35,8 @@ public record IpEntryListItem(
     DateTime? LastProbeAt = null,
     bool? LastProbeOk = null,
     int? LastProbeLatencyMs = null,
-    string? LastProbeError = null);
+    string? LastProbeError = null,
+    string? GroupName = null);
 
 public record IpEntryCreateInput(
     string Address,
@@ -65,9 +67,10 @@ public record IpEntryQuery(
     int Page = 1,
     int PageSize = 20,
     IReadOnlyCollection<long>? EntryIds = null,
-    string? CountryCode = null)
+    string? CountryCode = null,
+    string? GroupName = null)
 {
-    public IpEntryFilter ToFilter() => new(Search, Status, CreatedFrom, CreatedTo, Page, PageSize, EntryIds, CountryCode);
+    public IpEntryFilter ToFilter() => new(Search, Status, CreatedFrom, CreatedTo, Page, PageSize, EntryIds, CountryCode, GroupName);
 }
 
 public record IpEntryInput(
@@ -116,6 +119,15 @@ public interface IIpEntryService
     Task DeleteAsync(long id, CancellationToken ct);
     Task<int> DeleteManyAsync(IReadOnlyCollection<long> ids, CancellationToken ct);
     Task ChangeStatusAsync(long id, EntryStatus status, CancellationToken ct);
+
+    /// <summary>
+    /// 批量改：一次把选中节点的分组、状态改掉。两个参数都传 null 时什么都不做。
+    /// 分组传空字符串表示「清空分组」。
+    /// </summary>
+    Task<int> BulkUpdateAsync(IReadOnlyCollection<long> ids, string? groupName, EntryStatus? status, CancellationToken ct);
+
+    /// <summary>现有分组名（去重），用于批量改和筛选时的下拉选项。</summary>
+    Task<IReadOnlyList<string>> ListGroupsAsync(CancellationToken ct);
     Task<IReadOnlyList<string>> BuildLinksAsync(long id, CancellationToken ct);
     Task<IReadOnlyDictionary<string, string>> BuildLabeledLinksAsync(long id, CancellationToken ct);
     Task<IpEntryLinkShareInfo> BuildLinkShareInfoAsync(long id, CancellationToken ct);

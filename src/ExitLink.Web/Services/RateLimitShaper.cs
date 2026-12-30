@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using ExitLink.Application.Data;
+using ExitLink.Domain.Entities;
 using ExitLink.Domain.Enums;
 using ExitLink.Infrastructure.Xray;
 using Microsoft.EntityFrameworkCore;
@@ -76,7 +77,8 @@ public sealed class RateLimitShaper(
             await using var db = await dbf.CreateDbContextAsync(ct);
             var gateway = await db.GatewayConfigs.AsNoTracking().OrderBy(g => g.Id).FirstOrDefaultAsync(ct);
             _autoApply = gateway?.TcAutoApplyEnabled ?? true;
-            _rules = await BuildRulesAsync(db, ct);
+            _boost = OffPeakBoost(gateway);
+            _rules = await BuildRulesAsync(db, _boost, ct);
 
             var (tc, iface, reason, supported) = Probe();
             _tcPath = tc;
@@ -163,7 +165,21 @@ public sealed class RateLimitShaper(
         => string.Join(';', rules.OrderBy(r => r.Mark).Select(r => $"{r.Mark}:{r.RateMbps}"));
 
     /// <summary>算这一轮该有哪些桶：节点单独限速优先，其次按客户合计。</summary>
-    private static async Task<List<ShaperRule>> BuildRulesAsync(AppDbContext db, CancellationToken ct)
+    /// <summary>闲时倍数：1 = 不放大。按面板本地时间（UTC+8）判断。</summary>
+    private int _boost = 1;
+
+    private static int OffPeakBoost(GatewayConfig? gateway)
+    {
+        if (gateway is null || !gateway.OffPeakEnabled) return 1;
+        var hour = DateTime.UtcNow.AddHours(8).Hour;
+        var start = Math.Clamp(gateway.OffPeakStartHour, 0, 23);
+        var end = Math.Clamp(gateway.OffPeakEndHour, 0, 24);
+        var inWindow = start <= end ? hour >= start && hour < end : hour >= start || hour < end;
+        if (!inWindow) return 1;
+        return Math.Clamp(gateway.OffPeakMultiplierPercent, 100, 1000) / 100;
+    }
+
+    private static async Task<List<ShaperRule>> BuildRulesAsync(AppDbContext db, int boost, CancellationToken ct)
     {
         var custRows = await db.Customers.AsNoTracking()
             .Where(c => c.RateLimitMbps != null && c.RateLimitMbps > 0)
@@ -184,6 +200,7 @@ public sealed class RateLimitShaper(
             var custRate = e.CustomerId is { } cid && custRates.TryGetValue(cid, out var cr) ? cr : (int?)null;
             var (mark, rate) = RateMarkPolicy.Resolve(e.Id, e.CustomerId, e.RateLimitMbps, custRate);
             if (mark == 0 || rate <= 0) continue;
+            if (boost > 1) rate *= boost;
 
             var label = string.IsNullOrWhiteSpace(e.Remark) ? $"{e.Address}:{e.Port}" : e.Remark!;
             if (e.RateLimitMbps is > 0)

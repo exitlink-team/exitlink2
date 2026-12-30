@@ -28,10 +28,11 @@
             @if (Can("customers"))
             {
                 <MudNavLink Href="/ops/customers" Icon="@Icons.Material.Filled.Groups" aria-label="客户" title="客户">客户</MudNavLink>
+                <MudNavLink Href="/ops/tickets" Icon="@Icons.Material.Filled.SupportAgent" aria-label="客户工单" title="客户工单">客户工单</MudNavLink>
             }
             @if (Can("ops"))
             {
-                <MudNavLink Href="/ops" Icon="@Icons.Material.Filled.HealthAndSafety" aria-label="运维中心" title="运维中心">运维中心</MudNavLink>
+                <MudNavLink Href="/ops" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.HealthAndSafety" aria-label="运维中心" title="运维中心">运维中心</MudNavLink>
             }
             @if (Can("tools"))
             {
@@ -57,6 +58,7 @@
             @if (Can("update"))
             {
                 <MudNavLink Href="/settings/update" Icon="@Icons.Material.Filled.SystemUpdateAlt" aria-label="系统更新" title="系统更新">系统更新</MudNavLink>
+                <MudNavLink Href="/settings/api-docs" Icon="@Icons.Material.Filled.Api" aria-label="API 与 Webhook" title="API 与 Webhook">API 与 Webhook</MudNavLink>
             }
         </Authorized>
     </AuthorizeView>

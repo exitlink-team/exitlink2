@@ -1,6 +1,8 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using ExitLink.Application.Data;
 using ExitLink.Web.Workers;
+using Microsoft.EntityFrameworkCore;
 
 namespace ExitLink.Web.Services;
 
@@ -20,13 +22,48 @@ public interface IWebhookNotifier
 /// 告警推送：webhook（企业微信 / 飞书机器人、自建网关）+ Telegram Bot API。
 /// 推送失败只写日志，不影响面板本身。
 /// </summary>
-public sealed class WebhookNotifier(IHttpClientFactory httpFactory, ILogger<WebhookNotifier> log) : IWebhookNotifier
+public sealed class WebhookNotifier(
+    IHttpClientFactory httpFactory,
+    IDbContextFactory<AppDbContext> dbf,
+    ILogger<WebhookNotifier> log) : IWebhookNotifier
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task SendAsync(AlertTarget target, AlertEvent alert, CancellationToken ct = default)
     {
-        if (target.Any) await Task.WhenAll(SendWebhookAsync(target.WebhookUrl, alert, ct), SendTelegramAsync(target, alert, ct));
+        if (!target.Any) return;
+
+        // 订阅开关：铃铛照旧记，推送按分类过滤，客服不想被节点告警刷屏就关掉那一类。
+        if (await SuppressedAsync(alert.Kind, ct)) return;
+
+        await Task.WhenAll(SendWebhookAsync(target.WebhookUrl, alert, ct), SendTelegramAsync(target, alert, ct));
+    }
+
+    private async Task<bool> SuppressedAsync(string kind, CancellationToken ct)
+    {
+        try
+        {
+            await using var db = await dbf.CreateDbContextAsync(ct);
+            var gw = await db.GatewayConfigs.AsNoTracking().FirstOrDefaultAsync(ct);
+            if (gw is null) return false;
+
+            if (kind.StartsWith("entry-", StringComparison.OrdinalIgnoreCase) ||
+                kind.StartsWith("patrol", StringComparison.OrdinalIgnoreCase))
+                return !gw.AlertSubscribeNode;
+            if (kind.StartsWith("customer-", StringComparison.OrdinalIgnoreCase) ||
+                kind.StartsWith("renewal-", StringComparison.OrdinalIgnoreCase))
+                return !gw.AlertSubscribeCustomer;
+            if (kind.Contains("cert", StringComparison.OrdinalIgnoreCase))
+                return !gw.AlertSubscribeCert;
+            if (kind == "daily-digest")
+                return !gw.AlertSubscribeDigest;
+            return false;
+        }
+        catch (Exception ex)
+        {
+            log.LogDebug(ex, "读告警订阅开关失败，按默认推送");
+            return false;
+        }
     }
 
     private async Task SendWebhookAsync(string? webhookUrl, AlertEvent alert, CancellationToken ct)

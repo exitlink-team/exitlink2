@@ -498,13 +498,14 @@ else
     {
         await using var db = await DbFactory.CreateDbContextAsync();
         var nodes = await db.IpEntries.AsNoTracking().OrderBy(e => e.Id)
-            .Select(e => new { e.Id, e.Remark, e.Address, e.Port, e.CustomerId })
+            .Select(e => new { e.Id, e.Remark, e.Address, e.Port, e.CustomerId, e.LastProbeOk, e.LastProbeLatencyMs, e.GroupName })
             .ToListAsync();
         var names = await db.Customers.AsNoTracking().ToDictionaryAsync(c => c.Id, c => c.Name);
         return nodes.Select(n => new CustomerNodeOption(n.Id,
             $"#{n.Id} {(string.IsNullOrWhiteSpace(n.Remark) ? n.Address + ":" + n.Port : n.Remark)}",
             n.CustomerId,
-            n.CustomerId is { } cid && names.TryGetValue(cid, out var nm) ? nm : null)).ToList();
+            n.CustomerId is { } cid && names.TryGetValue(cid, out var nm) ? nm : null,
+            n.LastProbeOk, n.LastProbeLatencyMs, n.GroupName)).ToList();
     }
 
     private string ExpirySub(CustomerRow r)

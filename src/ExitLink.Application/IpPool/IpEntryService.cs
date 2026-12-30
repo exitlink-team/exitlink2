@@ -43,6 +43,11 @@ public sealed class IpEntryService(
         q = ApplySearchTerms(q, searchTerms);
         if (filter.Status.HasValue)
             q = q.Where(e => e.Status == filter.Status.Value);
+        if (!string.IsNullOrWhiteSpace(filter.GroupName))
+        {
+            var group = filter.GroupName.Trim();
+            q = q.Where(e => e.GroupName == group);
+        }
         if (filter.FromCreated.HasValue)
             q = q.Where(e => e.CreatedAt >= filter.FromCreated.Value);
         if (filter.ToCreated.HasValue)
@@ -340,6 +345,33 @@ public sealed class IpEntryService(
 
         await DeleteEntriesAsync([entry], ct);
     }
+
+    public async Task<int> BulkUpdateAsync(IReadOnlyCollection<long> ids, string? groupName, EntryStatus? status, CancellationToken ct)
+    {
+        var distinct = ids.Distinct().ToArray();
+        if (distinct.Length == 0) return 0;
+        if (groupName is null && status is null) return 0;
+
+        var entries = await db.IpEntries.Where(x => distinct.Contains(x.Id)).ToListAsync(ct);
+        var group = groupName?.Trim();
+        foreach (var e in entries)
+        {
+            if (groupName is not null)
+                e.GroupName = string.IsNullOrWhiteSpace(group) ? null : group;
+            if (status is { } st)
+                e.Status = st;
+        }
+        await db.SaveChangesAsync(ct);
+        return entries.Count;
+    }
+
+    public async Task<IReadOnlyList<string>> ListGroupsAsync(CancellationToken ct)
+        => await db.IpEntries.AsNoTracking()
+            .Where(x => x.GroupName != null && x.GroupName != "")
+            .Select(x => x.GroupName!)
+            .Distinct()
+            .OrderBy(x => x)
+            .ToListAsync(ct);
 
     public async Task<int> DeleteManyAsync(IReadOnlyCollection<long> ids, CancellationToken ct)
     {
@@ -649,5 +681,6 @@ public sealed class IpEntryService(
         LastProbeAt: e.LastProbeAt,
         LastProbeOk: e.LastProbeOk,
         LastProbeLatencyMs: e.LastProbeLatencyMs,
-        LastProbeError: e.LastProbeError);
+        LastProbeError: e.LastProbeError,
+        GroupName: e.GroupName);
 }

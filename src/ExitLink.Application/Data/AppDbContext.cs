@@ -21,6 +21,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<NodeSpeedSample> NodeSpeedSamples => Set<NodeSpeedSample>();
     public DbSet<PanelRole> Roles => Set<PanelRole>();
     public DbSet<RenewalRequest> RenewalRequests => Set<RenewalRequest>();
+    public DbSet<CustomerTicket> CustomerTickets => Set<CustomerTicket>();
     public DbSet<PlanTemplate> PlanTemplates => Set<PlanTemplate>();
     public DbSet<GroupSla> GroupSlas => Set<GroupSla>();
 
@@ -85,6 +86,18 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.Source).HasMaxLength(16);
             e.Property(x => x.HandledBy).HasMaxLength(64);
             e.Property(x => x.HandledNote).HasMaxLength(500);
+        });
+
+        b.Entity<CustomerTicket>(e =>
+        {
+            e.ToTable("CustomerTicket");
+            e.HasIndex(x => new { x.Status, x.CreatedAt });
+            e.HasIndex(x => x.CustomerId);
+            e.Property(x => x.CustomerName).HasMaxLength(64);
+            e.Property(x => x.Subject).HasMaxLength(120);
+            e.Property(x => x.Body).HasMaxLength(2000);
+            e.Property(x => x.Reply).HasMaxLength(2000);
+            e.Property(x => x.RepliedBy).HasMaxLength(64);
         });
 
         b.Entity<PanelRole>(e =>

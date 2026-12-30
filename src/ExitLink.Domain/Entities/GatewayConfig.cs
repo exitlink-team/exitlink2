@@ -136,6 +136,30 @@ public class GatewayConfig
     /// <summary>自动备份包的口令（至少 8 位；改了口令旧包仍用旧口令解）。</summary>
     public string? BackupPassword { get; set; }
 
+    /// <summary>时段限速：深夜放开带宽（按倍数放大限速值），白天恢复。</summary>
+    public bool OffPeakEnabled { get; set; }
+
+    /// <summary>闲时开始小时（北京时区，0-23）。</summary>
+    public int OffPeakStartHour { get; set; } = 1;
+
+    /// <summary>闲时结束小时（北京时区，0-23，不含）。</summary>
+    public int OffPeakEndHour { get; set; } = 8; // 0 视为 8（老库补丁前的值）
+
+    /// <summary>闲时限速倍数（百分比，200 = 限速翻倍）。</summary>
+    public int OffPeakMultiplierPercent { get; set; } = 200;
+
+    /// <summary>推送订阅：节点 / 线路类告警（节点挂了、到期、超额、恢复）。</summary>
+    public bool AlertSubscribeNode { get; set; } = true;
+
+    /// <summary>推送订阅：客户类告警（快到期、并发打满、续费申请）。</summary>
+    public bool AlertSubscribeCustomer { get; set; } = true;
+
+    /// <summary>推送订阅：证书类告警。</summary>
+    public bool AlertSubscribeCert { get; set; } = true;
+
+    /// <summary>推送订阅：每日汇总。</summary>
+    public bool AlertSubscribeDigest { get; set; } = true;
+
     /// <summary>客户到期前 7 / 3 / 1 天提醒一次。</summary>
     public bool CustomerExpiryRemind { get; set; } = true;
 

@@ -26,6 +26,14 @@
                         <MudCheckBox T="bool" Value="@_selected.Contains(option.Id)" Dense="true" Color="Color.Primary"
                                      ValueChanged="@((bool v) => Toggle(option.Id, v))" />
                         <span class="node-name">@option.Label</span>
+                        @if (option.LatencyMs is { } ms)
+                        {
+                            <span class="node-metric @(option.ProbeOk == true ? "is-ok" : option.ProbeOk == false ? "is-bad" : "")">@ms ms</span>
+                        }
+                        else if (option.ProbeOk == false)
+                        {
+                            <span class="node-metric is-bad">不可用</span>
+                        }
                         @if (option.CustomerId is { } owner && !mine)
                         {
                             <span class="node-tag node-tag-warn">现属 @(option.OwnerName ?? "其他客户")</span>
@@ -42,6 +50,13 @@
                 }
             </div>
         }
+        <div class="auto-row">
+            <MudNumericField @bind-Value="_autoCount" T="int" Label="要几个" Min="1" Max="10"
+                             Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" Class="fld-110" />
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.AutoFixHigh"
+                       OnClick="AutoPickAsync" Disabled="_busy">自动挑节点（空闲 + 低延迟）</MudButton>
+            <span class="auto-hint">@_autoNote</span>
+        </div>
         <div class="dlg-hint">取消勾选会从客户名下移除，节点本身和被转发不受影响。</div>
     </DialogContent>
     <DialogActions>
@@ -62,6 +77,36 @@
 
     private readonly HashSet<long> _selected = [];
     private bool _busy;
+    private int _autoCount = 2;
+    private string _autoNote = "";
+
+    /// <summary>
+    /// 自动调度：优先挑「没归别人」的节点，探测失败的排除，按延迟升序；延迟一样时按 ID（负载小）先后。
+    /// 只补足到 _autoCount，不动已勾选的。
+    /// </summary>
+    private Task AutoPickAsync()
+    {
+        var want = Math.Clamp(_autoCount, 1, 10);
+        var pool = Options
+            .Where(o => o.CustomerId is null || o.CustomerId == CustomerId)
+            .Where(o => o.ProbeOk != false)
+            .OrderBy(o => o.ProbeOk == true ? 0 : 1)
+            .ThenBy(o => o.LatencyMs ?? int.MaxValue)
+            .ThenBy(o => o.Id)
+            .ToList();
+
+        var picked = 0;
+        foreach (var o in pool)
+        {
+            if (_selected.Count >= want) break;
+            if (_selected.Add(o.Id)) picked++;
+        }
+
+        _autoNote = picked > 0
+            ? $"已补 {picked} 个：{string.Join("、", pool.Where(o => _selected.Contains(o.Id)).Take(want).Select(o => o.Label))}"
+            : "没有可用的空闲节点（都归了别的客户，或探测失败）。";
+        return Task.CompletedTask;
+    }
 
     protected override void OnInitialized()
     {

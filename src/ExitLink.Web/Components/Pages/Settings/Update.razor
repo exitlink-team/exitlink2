@@ -1,6 +1,11 @@
 @page "/settings/update"
 @attribute [Authorize]
 @inject PanelUpdates Updates
+@inject ExitLink.Web.Services.BackupService Backup
+@inject IDbContextFactory<ExitLink.Application.Data.AppDbContext> DbFactory
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@using Microsoft.EntityFrameworkCore
 
 <PageTitle>系统更新 - ExitLink</PageTitle>
 
@@ -90,14 +95,95 @@
             }
         }
     </MudPaper>
+
+    <MudPaper Class="app-panel mt-4" Elevation="0">
+        <div class="app-section-title">
+            <MudIcon Icon="@Icons.Material.Filled.HealthAndSafety" Color="Color.Primary" />
+            <span>升级保险</span>
+        </div>
+        <p class="app-section-note">
+            升级会换掉程序文件、重启容器。保险有三道：①升级脚本先把程序目录打包成 <code>app-版本-时间.tar.gz</code>；
+            ②这里再单独存一份加密数据包，数据库坏了能单独恢复；③新版本 90 秒内没起来，脚本自动切回上一版程序。
+        </p>
+        <div class="ins-row">
+            <MudTextField @bind-Value="_backupPassword" Label="数据包口令（至少 8 位）" InputType="InputType.Password"
+                          Variant="Variant.Outlined" Margin="Margin.Dense" Class="ins-pw" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save"
+                       Disabled="_backupBusy" OnClick="MakeBackupAsync">@(_backupBusy ? "生成中…" : "升级前存一份数据包")</MudButton>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(_backupNote))
+        {
+            <div class="ins-note">@_backupNote</div>
+        }
+        <div class="ins-cmds">
+            <div class="ins-cmd">
+                <span class="ins-cmd-label">装过的脚本能一键回滚上一版程序</span>
+                <code>bash /root/exitlink-update.sh --rollback</code>
+                <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" Color="Color.Primary"
+                               OnClick="@(() => CopyAsync("bash /root/exitlink-update.sh --rollback"))" />
+            </div>
+            <div class="ins-cmd">
+                <span class="ins-cmd-label">数据包目录（容器内）</span>
+                <code>/opt/exitlink/data/backups</code>
+                <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" Color="Color.Primary"
+                               OnClick="@(() => CopyAsync("/opt/exitlink/data/backups"))" />
+            </div>
+        </div>
+    </MudPaper>
 </section>
 
 @code {
     [CascadingParameter] private ReleaseCheck Check { get; set; } = new();
     [SupplyParameterFromQuery(Name = "rejected")] private string? Rejected { get; set; }
     private string? _confirm;
+    private string? _backupPassword;
+    private bool _backupBusy;
+    private string _backupNote = "";
     private string ReleaseUrl => $"https://github.com/{Updates.Repository}/releases" +
         (Check.Latest is null ? "" : $"/tag/{Check.Latest}");
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _backupPassword = (await db.GatewayConfigs.AsNoTracking().FirstOrDefaultAsync())?.BackupPassword;
+    }
+
+    private async Task MakeBackupAsync()
+    {
+        if ((_backupPassword ?? "").Length < 8)
+        {
+            _backupNote = "口令至少 8 位——恢复时要用同一个口令，丢了就打不开。";
+            return;
+        }
+        _backupBusy = true;
+        try
+        {
+            var bytes = await Backup.ExportAsync(_backupPassword!, CancellationToken.None);
+            var dir = Path.Combine(AppContext.BaseDirectory, "data", "backups");
+            Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, $"exitlink-preupdate-{DateTime.UtcNow.AddHours(8):yyyyMMdd-HHmmss}.elbk");
+            await File.WriteAllBytesAsync(file, bytes);
+            _backupNote = $"已存 {Path.GetFileName(file)}（{bytes.Length / 1024} KB）。升级出问题就用它恢复数据。";
+            Snackbar.Add("数据包已生成", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _backupNote = "失败：" + ex.Message;
+        }
+        finally
+        {
+            _backupBusy = false;
+        }
+    }
+
+    private async Task CopyAsync(string text)
+    {
+        try
+        {
+            if (await JS.InvokeAsync<bool>("exitlinkCopy", text)) Snackbar.Add("已复制", Severity.Success, o => o.VisibleStateDuration = 900);
+        }
+        catch (Exception ex) { Snackbar.Add("复制失败：" + ex.Message, Severity.Error); }
+    }
 
     private Task CheckNow()
     {

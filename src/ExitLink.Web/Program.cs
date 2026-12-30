@@ -140,6 +140,7 @@ builder.Services.AddScoped<ApiTokenService>();
 builder.Services.AddSingleton<TrafficHistory>();
 builder.Services.AddHostedService<MetricsRollupWorker>();
 builder.Services.AddHostedService<DailyHealthWorker>();
+builder.Services.AddHostedService<CustomerLifecycleWorker>();
 builder.Services.AddSingleton<MonitoringService>();
 builder.Services.AddSingleton<XrayTrafficSnapshotProvider>();
 builder.Services.AddSingleton<IXrayTrafficSnapshotProvider>(sp => sp.GetRequiredService<XrayTrafficSnapshotProvider>());

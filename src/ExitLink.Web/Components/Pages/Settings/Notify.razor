@@ -95,6 +95,17 @@ else
                                  Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" Class="fld-130" OnBlur="SaveAsync" />
                 <MudSwitch T="bool" Value="_remind" Color="Color.Primary" Label="客户到期前 7/3/1 天提醒" ValueChanged="OnRemindAsync" />
             </div>
+            <div class="sub-row mt-3">
+                <span class="sub-label">推送订阅</span>
+                <div class="sub-chips">
+                    <MudSwitch T="bool" Value="_subNode" ValueChanged="OnSubAsync" Color="Color.Primary" Size="Size.Small" Label="节点 / 线路" />
+                    <MudSwitch T="bool" Value="_subCustomer" ValueChanged="OnSubAsync" Color="Color.Primary" Size="Size.Small" Label="客户到期 / 配额" />
+                    <MudSwitch T="bool" Value="_subCert" ValueChanged="OnSubAsync" Color="Color.Primary" Size="Size.Small" Label="证书" />
+                    <MudSwitch T="bool" Value="_subDigest" ValueChanged="OnSubAsync" Color="Color.Primary" Size="Size.Small" Label="每日汇总" />
+                </div>
+            </div>
+            <div class="ui-hint mt-1">关掉的只是「推送到 webhook / Telegram / 邮件」，右上角铃铛和这里照旧记录。</div>
+
             <div class="maint-row mt-3">
                 <span class="maint-state @(_maintUntil is { } m && m > DateTime.UtcNow.AddHours(8) ? "is-on" : "")">
                     @MaintenanceText
@@ -140,6 +151,7 @@ else
     private string? _smtpUser; private string? _smtpPassword; private string? _smtpFrom; private string? _smtpTo;
     private bool _backupEnabled = true; private int _backupHour = 4; private int _backupKeep = 7; private string? _backupPassword;
     private int _silence = 30; private bool _remind = true;
+    private bool _subNode = true; private bool _subCustomer = true; private bool _subCert = true; private bool _subDigest = true;
     private DateTime? _maintUntil;
     private string? _usageUrl; private string? _usageSecret; private int _usageHour = 6;
     private string _mailNote = ""; private string _backupNote = "";
@@ -147,6 +159,7 @@ else
     private async Task OnSslAsync(bool v) { _smtpSsl = v; await SaveAsync(); }
     private async Task OnBackupAsync(bool v) { _backupEnabled = v; await SaveAsync(); }
     private async Task OnRemindAsync(bool v) { _remind = v; await SaveAsync(); }
+    private async Task OnSubAsync(bool v) { await SaveAsync(); }
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
@@ -161,6 +174,8 @@ else
         _backupEnabled = cfg.BackupEnabled; _backupHour = cfg.BackupHour; _backupKeep = cfg.BackupKeep;
         _backupPassword = cfg.BackupPassword;
         _silence = cfg.AlertSilenceMinutes; _remind = cfg.CustomerExpiryRemind;
+        _subNode = cfg.AlertSubscribeNode; _subCustomer = cfg.AlertSubscribeCustomer;
+        _subCert = cfg.AlertSubscribeCert; _subDigest = cfg.AlertSubscribeDigest;
         _maintUntil = cfg.MaintenanceUntil?.AddHours(8);
         _usageUrl = cfg.UsageWebhookUrl; _usageSecret = cfg.UsageWebhookSecret; _usageHour = cfg.UsageWebhookHour;
     }
@@ -183,6 +198,8 @@ else
         cfg.BackupPassword = string.IsNullOrWhiteSpace(_backupPassword) ? null : _backupPassword;
         cfg.AlertSilenceMinutes = Math.Clamp(_silence, 0, 1440);
         cfg.CustomerExpiryRemind = _remind;
+        cfg.AlertSubscribeNode = _subNode; cfg.AlertSubscribeCustomer = _subCustomer;
+        cfg.AlertSubscribeCert = _subCert; cfg.AlertSubscribeDigest = _subDigest;
         cfg.UsageWebhookUrl = string.IsNullOrWhiteSpace(_usageUrl) ? null : _usageUrl.Trim();
         cfg.UsageWebhookSecret = string.IsNullOrWhiteSpace(_usageSecret) ? null : _usageSecret;
         cfg.UsageWebhookHour = Math.Clamp(_usageHour, 0, 23);

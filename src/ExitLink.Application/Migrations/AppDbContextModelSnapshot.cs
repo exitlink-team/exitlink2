@@ -127,6 +127,12 @@ namespace ExitLink.Application.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("DisabledAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DisabledReason")
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("Enabled")
                         .HasColumnType("INTEGER");
 
@@ -136,6 +142,9 @@ namespace ExitLink.Application.Migrations
                     b.Property<string>("GroupName")
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsTrial")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -183,6 +192,61 @@ namespace ExitLink.Application.Migrations
                         .IsUnique();
 
                     b.ToTable("Customer", (string)null);
+                });
+
+            modelBuilder.Entity("ExitLink.Domain.Entities.CustomerTicket", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Body")
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("CustomerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CustomerName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("EntryId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("RepliedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RepliedBy")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Reply")
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CustomerId");
+
+                    b.HasIndex("Status", "CreatedAt");
+
+                    b.ToTable("CustomerTicket", (string)null);
                 });
 
             modelBuilder.Entity("ExitLink.Domain.Entities.EntryTrafficDaily", b =>
@@ -236,6 +300,18 @@ namespace ExitLink.Application.Migrations
                     b.Property<int>("AlertSilenceMinutes")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("AlertSubscribeCert")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("AlertSubscribeCustomer")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("AlertSubscribeDigest")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("AlertSubscribeNode")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("AlertWebhookUrl")
                         .HasColumnType("TEXT");
 
@@ -278,6 +354,18 @@ namespace ExitLink.Application.Migrations
 
                     b.Property<DateTime?>("MaintenanceUntil")
                         .HasColumnType("TEXT");
+
+                    b.Property<bool>("OffPeakEnabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("OffPeakEndHour")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("OffPeakMultiplierPercent")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("OffPeakStartHour")
+                        .HasColumnType("INTEGER");
 
                     b.Property<bool>("PanelLanOnly")
                         .HasColumnType("INTEGER");

@@ -27,6 +27,15 @@ public class Customer
     /// <summary>客户级到期日（整单到期），空表示只看各节点的到期。批量设到期写这里。</summary>
     public DateTime? ExpiresAt { get; set; }
 
+    /// <summary>试用客户：到期后自动停用，不走进正式客户的宽限期。</summary>
+    public bool IsTrial { get; set; }
+
+    /// <summary>被系统自动停用的原因；人工停用留空。</summary>
+    public string? DisabledReason { get; set; }
+
+    /// <summary>被系统自动停用的时间。</summary>
+    public DateTime? DisabledAt { get; set; }
+
     // === v1.11 客户级限制 ===
 
     /// <summary>客户级限速（Mbps），空表示不限。下发时给该客户名下所有节点打同一个 fwmark，由 tc 按桶整形。</summary>

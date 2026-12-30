@@ -6,6 +6,10 @@
 @inject AuthenticationStateProvider Auth
 @inject ISnackbar Snackbar
 @inject ExitLink.Application.Ops.IOpsService Ops
+@inject IDbContextFactory<ExitLink.Application.Data.AppDbContext> DbFactory
+@inject IJSRuntime JS
+@using ExitLink.Application.Data
+@using Microsoft.EntityFrameworkCore
 
 <PageTitle>我的账号 · ExitLink</PageTitle>
 
@@ -101,6 +105,66 @@ else
     <MudPaper Elevation="0" Class="ui-card">
         <div class="ui-card-head">
             <div class="ui-head-main">
+                <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Security" Size="Size.Small" /></div>
+                <div>
+                    <div class="ui-title">两步验证</div>
+                    <div class="ui-sub">开启后登录要再填一个 6 位动态码；验证器丢了只能让管理员在服务器上重置</div>
+                </div>
+            </div>
+            <MudChip T="string" Size="Size.Small" Color="@(_me.Totp ? Color.Success : Color.Default)" Variant="Variant.Outlined">
+                @(_me.Totp ? "已开启" : "未开启")
+            </MudChip>
+        </div>
+
+        @if (!_me.Totp)
+        {
+            @if (_totpSecret is null)
+            {
+                <div class="totp-start">
+                    <span class="ui-hint">用 Google Authenticator / 1Password / 微软验证器都能扫。</span>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.QrCode2" OnClick="StartTotpAsync">开始设置</MudButton>
+                </div>
+            }
+            else
+            {
+                <div class="totp-body">
+                    <img class="totp-qr" src="@_totpQr" alt="两步验证二维码" />
+                    <div class="totp-side">
+                        <div class="totp-step">1. 用验证器扫左边的码，或手动输入这个密钥：</div>
+                        <div class="totp-secret">
+                            <code>@_totpSecret</code>
+                            <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" Color="Color.Primary"
+                                           OnClick="CopySecretAsync" />
+                        </div>
+                        <div class="totp-step">2. 填验证器里当前的 6 位码，点启用：</div>
+                        <div class="totp-confirm">
+                            <MudTextField @bind-Value="_totpCode" Label="6 位动态码" MaxLength="6" Variant="Variant.Outlined"
+                                          Margin="Margin.Dense" Class="fld-150" />
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                                       Disabled="@(_totpBusy)" OnClick="EnableTotpAsync">启用</MudButton>
+                            <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="CancelTotp">取消</MudButton>
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(_totpNote)) { <div class="ui-hint mt-1">@_totpNote</div> }
+                    </div>
+                </div>
+            }
+        }
+        else
+        {
+            <div class="totp-confirm mt-2">
+                <MudTextField @bind-Value="_totpCode" Label="当前动态码" MaxLength="6" Variant="Variant.Outlined"
+                              Margin="Margin.Dense" Class="fld-150" HelperText="关闭前先验证一次，防止别人趁你离开屏幕关掉" />
+                <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small"
+                           Disabled="@(_totpBusy)" OnClick="DisableTotpAsync">关闭两步验证</MudButton>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_totpNote)) { <div class="ui-hint mt-1">@_totpNote</div> }
+        }
+    </MudPaper>
+
+    <MudPaper Elevation="0" Class="ui-card">
+        <div class="ui-card-head">
+            <div class="ui-head-main">
                 <div class="ui-badge"><MudIcon Icon="@Icons.Material.Filled.Shield" Size="Size.Small" /></div>
                 <div>
                     <div class="ui-title">账号状态</div>
@@ -125,6 +189,11 @@ else
     private bool _saving, _pwdOk;
     private string _pwdNote = "";
     private HashSet<string> _perms = [];
+    private string? _totpSecret;
+    private string? _totpQr;
+    private string _totpCode = "";
+    private string _totpNote = "";
+    private bool _totpBusy;
     @inject IRoleService Roles
 
     private string Initial => _display.Trim() is { Length: > 0 } d ? d[..1].ToUpperInvariant()
@@ -186,6 +255,100 @@ else
             Snackbar.Add("已移除头像", Severity.Success);
         }
         catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task StartTotpAsync()
+    {
+        _totpSecret = ExitLink.Application.Users.Totp.CreateSecret();
+        var uri = ExitLink.Application.Users.Totp.BuildOtpAuthUri("ExitLink 面板", _me!.Username, _totpSecret);
+        _totpQr = BuildQr(uri);
+        _totpCode = "";
+        _totpNote = "";
+        // 先落库但不开：刷新页面不会丢，也不会在没验证前生效。
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var u = await db.Users.FirstOrDefaultAsync(x => x.Username == _me.Username);
+        if (u is not null) { u.TotpSecret = _totpSecret; u.TotpEnabled = false; u.UpdatedAt = DateTime.UtcNow; await db.SaveChangesAsync(); }
+        await Task.CompletedTask;
+    }
+
+    private static string BuildQr(string text)
+    {
+        using var gen = new QRCoder.QRCodeGenerator();
+        using var data = gen.CreateQrCode(text, QRCoder.QRCodeGenerator.ECCLevel.Q);
+        var png = new QRCoder.PngByteQRCode(data).GetGraphic(6);
+        return "data:image/png;base64," + Convert.ToBase64String(png);
+    }
+
+    private async Task CopySecretAsync()
+    {
+        try
+        {
+            if (await JS.InvokeAsync<bool>("exitlinkCopy", _totpSecret ?? ""))
+                Snackbar.Add("密钥已复制", Severity.Success, o => o.VisibleStateDuration = 900);
+        }
+        catch (Exception ex) { Snackbar.Add("复制失败：" + ex.Message, Severity.Error); }
+    }
+
+    private void CancelTotp()
+    {
+        _totpSecret = null;
+        _totpQr = null;
+        _totpCode = "";
+        _totpNote = "";
+    }
+
+    private async Task EnableTotpAsync()
+    {
+        if (_totpSecret is null) return;
+        if (!ExitLink.Application.Users.Totp.Verify(_totpSecret, _totpCode, DateTimeOffset.UtcNow))
+        {
+            _totpNote = "码不对，等验证器刷新下一组再试。";
+            return;
+        }
+        _totpBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var u = await db.Users.FirstOrDefaultAsync(x => x.Username == _me!.Username);
+            if (u is null) return;
+            u.TotpSecret = _totpSecret;
+            u.TotpEnabled = true;
+            u.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+            await Ops.RecordAuditAsync("页面", "开启两步验证", "SystemUser", u.Id, u.Username, null, CancellationToken.None);
+            Snackbar.Add("两步验证已开启，下次登录要填动态码", Severity.Success);
+            CancelTotp();
+            await LoadAsync();
+        }
+        catch (Exception ex) { _totpNote = ex.Message; }
+        finally { _totpBusy = false; }
+    }
+
+    private async Task DisableTotpAsync()
+    {
+        _totpBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var u = await db.Users.FirstOrDefaultAsync(x => x.Username == _me!.Username);
+            if (u is null) return;
+            if (!ExitLink.Application.Users.Totp.Verify(u.TotpSecret ?? "", _totpCode, DateTimeOffset.UtcNow))
+            {
+                _totpNote = "动态码不对，没法关闭。";
+                return;
+            }
+            u.TotpEnabled = false;
+            u.TotpSecret = null;
+            u.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+            await Ops.RecordAuditAsync("页面", "关闭两步验证", "SystemUser", u.Id, u.Username, null, CancellationToken.None);
+            Snackbar.Add("已关闭两步验证", Severity.Success);
+            _totpCode = "";
+            _totpNote = "";
+            await LoadAsync();
+        }
+        catch (Exception ex) { _totpNote = ex.Message; }
+        finally { _totpBusy = false; }
     }
 
     private async Task ChangePasswordAsync()

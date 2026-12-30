@@ -11,6 +11,9 @@
 @inject ISnackbar Snackbar
 @inject IDialogService Dialogs
 @inject ExitLink.Application.Ops.IRenewalService Renewals
+@inject IDbContextFactory<ExitLink.Application.Data.AppDbContext> DbFactory
+@using ExitLink.Application.Data
+@using Microsoft.EntityFrameworkCore
 
 <PageTitle>我的流量 · ExitLink</PageTitle>
 
@@ -150,6 +153,51 @@
             </MudPaper>
         }
 
+        <MudPaper Elevation="0" Class="me-card">
+            <div class="me-ticket-head">
+                <div>
+                    <div class="me-ticket-title">遇到问题？提交工单</div>
+                    <div class="me-ticket-sub">连不上、速度慢、某个网站打不开，写一句就行；服务商在面板里回复。</div>
+                </div>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_ticketNote))
+            {
+                <div class="me-ticket-note">@_ticketNote</div>
+            }
+            <div class="me-ticket-form">
+                <MudTextField @bind-Value="_ticketSubject" Label="一句话说问题" MaxLength="120" Immediate="true"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="me-ticket-subject"
+                              Placeholder="例：晚上 8 点后 YouTube 一直转圈" />
+                <MudTextField @bind-Value="_ticketBody" Label="补充说明（可留空）" Lines="3" MaxLength="1200"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Class="me-ticket-body" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_ticketBusy"
+                           StartIcon="@Icons.Material.Filled.SupportAgent" OnClick="SubmitTicketAsync">
+                    @(_ticketBusy ? "提交中…" : "提交工单")
+                </MudButton>
+            </div>
+            @if (_tickets.Count > 0)
+            {
+                <div class="me-ticket-list">
+                    @foreach (var t in _tickets)
+                    {
+                        <div class="me-ticket-row">
+                            <div class="me-ticket-row-head">
+                                <span class="me-ticket-status @(t.Status == 1 ? "is-replied" : t.Status == 2 ? "is-closed" : "")">
+                                    @(t.Status == 1 ? "已回复" : t.Status == 2 ? "已关闭" : "等待处理")
+                                </span>
+                                <span class="me-ticket-subject">@t.Subject</span>
+                                <span class="me-ticket-time">@t.CreatedAt.Add(PanelOffset).ToString("MM-dd HH:mm")</span>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(t.Reply))
+                            {
+                                <div class="me-ticket-reply">服务商回复：@t.Reply</div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </MudPaper>
+
         <div class="me-foot">
             用量按上下行合计统计，每小时刷新一次。到期或流量用尽后节点会自动停用，续费后请找服务商重新启用。
         </div>
@@ -167,6 +215,11 @@
     private long _remain;
     private double[] _chartData = [0, 1];
     private string? _qr;
+    private string _ticketSubject = "";
+    private string _ticketBody = "";
+    private string _ticketNote = "";
+    private bool _ticketBusy;
+    private List<ExitLink.Domain.Entities.CustomerTicket> _tickets = new();
 
     private readonly ChartOptions _chartOptions = new()
     {
@@ -187,6 +240,7 @@
         try
         {
             _info = await Ops.GetSelfServiceAsync(Token, CancellationToken.None);
+            if (_info.CustomerId is { } tid) await LoadTicketsAsync(tid);
         }
         catch
         {
@@ -244,6 +298,53 @@
 
     private bool _renewBusy;
     private bool _renewDone;
+
+    private async Task LoadTicketsAsync(long customerId)
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            _tickets = await db.CustomerTickets.AsNoTracking()
+                .Where(t => t.CustomerId == customerId)
+                .OrderByDescending(t => t.CreatedAt)
+                .Take(8)
+                .ToListAsync();
+        }
+        catch { _tickets = new(); }
+    }
+
+    private async Task SubmitTicketAsync()
+    {
+        if (_info?.CustomerId is not { } cid) { _ticketNote = "这个链接打不开提交，找服务商要新链接。"; return; }
+        var subject = (_ticketSubject ?? "").Trim();
+        if (subject.Length < 4) { _ticketNote = "标题写清楚点（至少 4 个字），服务商才知道你在说啥。"; return; }
+
+        _ticketBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            db.CustomerTickets.Add(new ExitLink.Domain.Entities.CustomerTicket
+            {
+                CustomerId = cid,
+                CustomerName = _info.Name ?? "",
+                Subject = subject,
+                Body = string.IsNullOrWhiteSpace(_ticketBody) ? null : _ticketBody.Trim(),
+                Status = 0,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            _ticketSubject = "";
+            _ticketBody = "";
+            _ticketNote = "已提交，服务商在面板里能看到，回复后这里会显示。";
+            await LoadTicketsAsync(cid);
+        }
+        catch (Exception ex)
+        {
+            _ticketNote = "提交失败：" + ex.Message;
+        }
+        finally { _ticketBusy = false; }
+    }
 
     private async Task AskRenewAsync()
     {
