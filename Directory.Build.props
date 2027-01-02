@@ -13,4 +13,11 @@
     <Copyright>Copyright © ExitLink</Copyright>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(ExitLinkCommercialPolicy)' == 'true'">
+    <DefineConstants>$(DefineConstants);EXITLINK_COMMERCIAL_POLICY</DefineConstants>
+    <!-- The two builds have different references; never reuse the default .deps.json or build cache. -->
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <OutputPath>bin/$(Configuration)/commercial/</OutputPath>
+    <IntermediateOutputPath>obj/$(Configuration)/commercial/</IntermediateOutputPath>
+  </PropertyGroup>
 </Project>

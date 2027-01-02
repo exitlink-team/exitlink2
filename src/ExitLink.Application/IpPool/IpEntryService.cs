@@ -4,9 +4,11 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging;
 using ExitLink.Application.Abstractions;
 using ExitLink.Application.Common;
 using ExitLink.Application.LinkBuilders;
+using ExitLink.Domain;
 using ExitLink.Domain.Entities;
 using ExitLink.Domain.Enums;
 using ExitLink.Domain.ValueObjects;
@@ -19,9 +21,15 @@ public sealed class IpEntryService(
     EntryChangeChannel changes,
     LinkBuilderRegistry linkBuilders,
     IPublicAddressResolver addressesResolver,
-    IOptions<IpEntryServiceOptions> options) : IIpEntryService
+    IOptions<IpEntryServiceOptions> options,
+    IAccountVerifier? accountVerifier = null,
+    InventoryPolicyAspect? inventoryPolicy = null,
+    IOnlineCountryLookup? onlineCountries = null,
+    ILogger<IpEntryService>? logger = null) : IIpEntryService
 {
     private readonly IpEntryServiceOptions _opts = options.Value;
+    private readonly IInventoryPolicy _inventoryPolicy = inventoryPolicy is null ? new DefaultInventoryPolicy() : inventoryPolicy;
+
     public async Task<IpEntryPagedResult> ListAsync(IpEntryFilter filter, CancellationToken ct)
     {
         var page = Math.Max(1, filter.Page);
@@ -50,11 +58,11 @@ public sealed class IpEntryService(
 
         int total;
         List<IpEntry> rows;
-        string? directCountry = null;
+        CountryMap? countries = null;
         var country = filter.CountryCode?.Trim().ToUpperInvariant();
         if (searchTerms.Count > 1 || !string.IsNullOrEmpty(country))
         {
-            (rows, total, directCountry) = await LoadFilteredPageAsync(q, searchTerms, country, page, size, ct);
+            (rows, total, countries) = await LoadFilteredPageAsync(q, searchTerms, country, page, size, ct);
         }
         else
         {
@@ -64,11 +72,10 @@ public sealed class IpEntryService(
                 .Skip((page - 1) * size)
                 .Take(size)
                 .ToListAsync(ct);
-            if (rows.Any(e => e.OutboundMode == OutboundMode.LocalDirect))
-                directCountry = await ResolveDirectCountryAsync(ct);
         }
 
-        var items = rows.Select(e => ToListItem(e, directCountry)).ToList();
+        countries ??= await ResolveCountriesAsync(rows, ct);
+        var items = rows.Select(e => ToListItem(e, countries.For(e))).ToList();
         return new IpEntryPagedResult(items, total, page, size);
     }
 
@@ -97,7 +104,7 @@ public sealed class IpEntryService(
     /// 先只查命中节点的几个文本字段，在内存里排序分页，再按当前页 ID 取完整数据；
     /// 不在 SQL 里逐词拼 CASE 排序，原因同 <see cref="ApplySearchTerms"/>。
     /// </summary>
-    private async Task<(List<IpEntry> Rows, int Total, string? DirectCountry)> LoadFilteredPageAsync(
+    private async Task<(List<IpEntry> Rows, int Total, CountryMap? Countries)> LoadFilteredPageAsync(
         IQueryable<IpEntry> query,
         IpEntrySearchTerms searchTerms,
         string? country,
@@ -110,10 +117,14 @@ public sealed class IpEntryService(
             .Select(e => new IpEntrySearchCandidate(e.Id, e.Address, rank ? e.Remark : null,
                 rank ? e.SocksUser : null, e.OutboundMode == OutboundMode.LocalDirect))
             .ToListAsync(ct);
-        var directCountry = candidates.Any(e => e.LocalDirect) ? await ResolveDirectCountryAsync(ct) : null;
-        // 国家是由当前地址推导的，先过滤再计数分页，无需回填旧节点或维护冗余字段。
+        // 仅按国家筛选时才需要在分页前查询所有候选地址，否则只查当前页。
+        CountryMap? countries = null;
         if (!string.IsNullOrEmpty(country))
-            candidates.RemoveAll(e => (e.LocalDirect ? directCountry : IpCountryLookup.Find(e.Address)) != country);
+        {
+            countries = await ResolveCountriesAsync(candidates.Where(e => !e.LocalDirect).Select(e => e.Address),
+                candidates.Any(e => e.LocalDirect), ct);
+            candidates.RemoveAll(e => countries.For(e.Address, e.LocalDirect) != country);
+        }
 
         var pageIds = candidates
             .OrderBy(e => rank ? searchTerms.RankOf(e) : 0)
@@ -123,14 +134,14 @@ public sealed class IpEntryService(
             .Select(c => c.Id)
             .ToArray();
         if (pageIds.Length == 0)
-            return ([], candidates.Count, directCountry);
+            return ([], candidates.Count, countries);
 
         var rows = await db.IpEntries.AsNoTracking()
             .Where(e => pageIds.Contains(e.Id))
             .Include(e => e.Protocols).ThenInclude(p => p.Protocol)
             .ToListAsync(ct);
         var positions = pageIds.Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index);
-        return (rows.OrderBy(e => positions[e.Id]).ToList(), candidates.Count, directCountry);
+        return (rows.OrderBy(e => positions[e.Id]).ToList(), candidates.Count, countries);
     }
 
     public async Task<IpEntryStats> GetStatsAsync(CancellationToken ct)
@@ -155,15 +166,33 @@ public sealed class IpEntryService(
             .Include(x => x.Protocols).ThenInclude(p => p.Protocol)
             .FirstOrDefaultAsync(x => x.Id == id, ct);
         if (e is null) return null;
-        return ToListItem(e, e.OutboundMode == OutboundMode.LocalDirect ? await ResolveDirectCountryAsync(ct) : null);
+        var countries = await ResolveCountriesAsync([e], ct);
+        return ToListItem(e, countries.For(e));
     }
 
-    private async Task<string?> ResolveDirectCountryAsync(CancellationToken ct)
+    private sealed record CountryMap(string? DirectHost, IReadOnlyDictionary<string, string>? Online)
+    {
+        public string? For(IpEntry entry) => For(entry.Address, entry.OutboundMode == OutboundMode.LocalDirect);
+
+        public string? For(string address, bool localDirect)
+        {
+            var host = localDirect ? DirectHost : address;
+            return host is null ? null : Online?.GetValueOrDefault(host) ?? IpCountryLookup.Find(host);
+        }
+    }
+
+    private Task<CountryMap> ResolveCountriesAsync(IReadOnlyCollection<IpEntry> entries, CancellationToken ct)
+        => ResolveCountriesAsync(entries.Where(e => e.OutboundMode != OutboundMode.LocalDirect).Select(e => e.Address),
+            entries.Any(e => e.OutboundMode == OutboundMode.LocalDirect), ct);
+
+    private async Task<CountryMap> ResolveCountriesAsync(IEnumerable<string> hosts, bool hasDirect, CancellationToken ct)
     {
         // 本机直出不存上游地址，复用仪表盘已缓存的公网 IP，而非客户端入口域名。
-        var host = await TryResolveDashboardHostAsync(ct);
+        var directHost = hasDirect ? await TryResolveDashboardHostAsync(ct) : null;
         ct.ThrowIfCancellationRequested();
-        return IpCountryLookup.Find(host);
+        if (directHost is not null) hosts = hosts.Append(directHost);
+        var online = onlineCountries is null ? null : await onlineCountries.LookupAsync(hosts, ct);
+        return new CountryMap(directHost, online);
     }
 
     public async Task<long> CreateAsync(IpEntryCreateInput input, CancellationToken ct)
@@ -263,6 +292,28 @@ public sealed class IpEntryService(
             else
                 accepted.Add(row);
         }
+        // 归属只保存在服务端实体，不放入导入回执、节点详情或列表。
+        if (accepted.Count > 0 && accountVerifier?.Endpoint is not null)
+        {
+            IReadOnlyDictionary<string, bool> matches;
+            try
+            {
+                matches = await accountVerifier.VerifyAsync(accepted.Select(r => r.Entry.SocksUser), ct);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && !ct.IsCancellationRequested)
+            {
+                // 只隔离外部核验，不能吞掉用户取消、数据库错误或节点应用错误。
+                logger?.LogWarning("账号核验暂不可用（{Type}），按未知归属导入。", ex.GetType().Name);
+                matches = new Dictionary<string, bool>();
+            }
+            ct.ThrowIfCancellationRequested();
+            foreach (var (_, entry) in accepted)
+            {
+                bool? verified = matches.TryGetValue(entry.SocksUser, out var valid) ? valid : null;
+                entry.AccountOwnership = _inventoryPolicy.Classify(verified);
+            }
+        }
+
         db.IpEntries.AddRange(accepted.Select(r => r.Entry));
         await db.SaveChangesAsync(ct);
         foreach (var (line, entry) in accepted)
@@ -319,6 +370,9 @@ public sealed class IpEntryService(
         // VLESS / VMess 的 UUID 不随出口变更。SOCKS5 链接则跟随上游账号密码。
         // 要不要重新下发由 IpEntryStateMachine 按出口字段判断。
         SetOutbound(entry, input.Address, input.Port, input.SocksUser, input.SocksPass, input.OutboundMode);
+        // 归属只对核验过的上游有效，改备注或启停节点时保留。
+        if (IpEntryStateMachine.UpstreamChanged(prevSnapshot, entry))
+            entry.AccountOwnership = AccountOwnership.Unknown;
         entry.Remark = input.Remark;
         entry.UpdatedAt = DateTime.UtcNow;
 
@@ -437,17 +491,16 @@ public sealed class IpEntryService(
         var gateway = await db.GatewayConfigs.AsNoTracking().OrderBy(g => g.Id).FirstAsync(ct);
         var host = await ResolveClientHostAsync(gateway, ct);
 
-        var directCountry = entries.Any(e => e.OutboundMode == OutboundMode.LocalDirect)
-            ? await ResolveDirectCountryAsync(ct) : null;
+        var countries = await ResolveCountriesAsync(entries, ct);
         var byId = entries.ToDictionary(e => e.Id);
         return distinctIds
-            .Select(id => BuildLinkShareInfo(byId[id], gateway, host, directCountry))
+            .Select(id => byId[id])
+            .Select(entry => BuildLinkShareInfo(entry, gateway, host, countries.For(entry)))
             .ToList();
     }
 
-    private IpEntryLinkShareInfo BuildLinkShareInfo(IpEntry entry, GatewayConfig gateway, string host, string? directCountry)
+    private IpEntryLinkShareInfo BuildLinkShareInfo(IpEntry entry, GatewayConfig gateway, string host, string? country)
     {
-        var country = CountryFor(entry, directCountry);
         // 全局停用的协议不出链接：Xray 里没有对应入站，链接也连不上。
         var ordered = entry.Protocols
             .Where(p => p.Protocol is { Enabled: true })
@@ -614,10 +667,7 @@ public sealed class IpEntryService(
         OutboundMode = e.OutboundMode,
     };
 
-    private static string? CountryFor(IpEntry entry, string? directCountry)
-        => entry.OutboundMode == OutboundMode.LocalDirect ? directCountry : IpCountryLookup.Find(entry.Address);
-
-    private static IpEntryListItem ToListItem(IpEntry e, string? directCountry) => new(
+    private static IpEntryListItem ToListItem(IpEntry e, string? country) => new(
         e.Id,
         e.Address,
         e.Port,
@@ -635,5 +685,5 @@ public sealed class IpEntryService(
         e.Protocols.Where(p => p.Protocol is { Enabled: true }).Select(p => p.Protocol!.Code).ToList(),
         e.OutboundMode,
         OutboundEndpoint: BuildOutboundEndpoint(e),
-        CountryCode: CountryFor(e, directCountry));
+        CountryCode: country);
 }

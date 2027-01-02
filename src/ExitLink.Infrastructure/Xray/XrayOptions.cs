@@ -13,6 +13,9 @@ public class XrayOptions
     /// <summary>留空时按当前 RID 自动选择 tools/xray/xray.exe 或 tools/xray/xray。</summary>
     public string? BinaryPath { get; set; }
 
+    /// <summary>由 Linux 启动脚本在本次服务的 nftables 限速规则加载成功后开启。</summary>
+    public bool ExternalIpLimitEnabled { get; set; }
+
     /// <summary>
     /// Xray 启动快照路径。该文件由 DB 派生生成，供 xray run -c 加载，不是源配置。
     /// </summary>

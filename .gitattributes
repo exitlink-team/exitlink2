@@ -2,7 +2,9 @@
 
 *.bat text eol=crlf
 *.cmd text eol=crlf
+/components/*.dll binary
 
 # Internal work notes are not part of public source archives.
+/private export-ignore
 /docs/plans export-ignore
 /.vscode export-ignore

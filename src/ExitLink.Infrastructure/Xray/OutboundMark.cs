@@ -1,46 +1,34 @@
 using System.Net.Sockets;
-using ExitLink.Application.IpPool;
 using ExitLink.Domain.Entities;
 using ExitLink.Domain.Enums;
+using ExitLink.Domain.ValueObjects;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace ExitLink.Infrastructure.Xray;
 
-/// <summary>临时离线判定。只在生成节点出站时执行，不参与每次拨号或逐包处理。</summary>
+/// <summary>启动快照和 gRPC 共用同一策略。只标记账号已核验为外部且地址为 IP 的 SOCKS5 出站。</summary>
 public sealed class OutboundMark
 {
-    // 暂停打标时不探测套接字权限，也不加载归属地数据。
     public static OutboundMark Disabled { get; } = new(available: false);
+    public bool Available { get; }
 
-    // 与 deploy/exitlink.nft 一致。上游按落地 IP 分组，直出不能按用户访问的目标 IP 分组。
-    private const int NonUs = 0x01000000;
-    private const int NonUsDirect = NonUs | 1;
-    private readonly bool _available;
-    private readonly string? _directExitIp;
+    // 与 deploy/exitlink.nft 的 external 一致。内核按实际落地 IP 分桶。
+    private const int External = 0x01000000;
 
-    // 只在服务启动时探测一次。沿用启动脚本自动检测到的公网地址，不采信手工指定的面板地址。
-    public OutboundMark(ILogger<OutboundMark> log)
-        : this(CanSetMark(), File.Exists(Path.Combine(AppContext.BaseDirectory, "panel-dynamic"))
-            ? Environment.GetEnvironmentVariable("Panel__PublicIPv4") : null)
+    public OutboundMark(IOptions<XrayOptions> options, ILogger<OutboundMark> log)
+        : this(options.Value.ExternalIpLimitEnabled && CanSetMark())
     {
-        if (OperatingSystem.IsLinux() && !_available)
-            log.LogWarning("SO_MARK unavailable; running without outbound marks.");
+        if (options.Value.ExternalIpLimitEnabled && !Available)
+            log.LogWarning("SO_MARK 不可用，外部 IP 上下行限速未生效。请检查内核及 CAP_NET_RAW。");
     }
 
-    internal OutboundMark(bool available, string? directExitIp = null)
-    {
-        _available = available;
-        _directExitIp = directExitIp;
-    }
+    internal OutboundMark(bool available) => Available = available;
 
-    internal int ForEntry(IpEntry entry)
-    {
-        if (!_available) return 0;
-        var direct = entry.OutboundMode == OutboundMode.LocalDirect;
-        var country = IpCountryLookup.Find(direct ? _directExitIp : entry.Address);
-        if (country is null or "US") return 0;
-        return direct ? NonUsDirect : NonUs;
-    }
+    internal int ForEntry(IpEntry entry) =>
+        Available && entry.OutboundMode == OutboundMode.Socks5Landing &&
+        entry.AccountOwnership == AccountOwnership.External &&
+        IpAddressLiteral.TryParse(entry.Address, out _) ? External : 0;
 
     // Linux x64/arm64。用未连接的套接字实测，不发包，也不依赖内核版本号猜测权限。
     private static bool CanSetMark()
@@ -50,9 +38,9 @@ public sealed class OutboundMark
         try
         {
             using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            socket.SetRawSocketOption(solSocket, soMark, BitConverter.GetBytes(NonUs));
+            socket.SetRawSocketOption(solSocket, soMark, BitConverter.GetBytes(External));
             Span<byte> actual = stackalloc byte[sizeof(int)];
-            return socket.GetRawSocketOption(solSocket, soMark, actual) == actual.Length && BitConverter.ToInt32(actual) == NonUs;
+            return socket.GetRawSocketOption(solSocket, soMark, actual) == actual.Length && BitConverter.ToInt32(actual) == External;
         }
         catch (SocketException) { return false; }
     }

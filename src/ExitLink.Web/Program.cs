@@ -19,11 +19,20 @@ using ExitLink.Application.Setup;
 using ExitLink.Application.Users;
 using ExitLink.Domain.Entities;
 using ExitLink.Infrastructure.Identity;
+using ExitLink.Infrastructure.IpPool;
 using ExitLink.Infrastructure.Xray;
 using ExitLink.Web.Components;
 using ExitLink.Web.Endpoints;
 using ExitLink.Web.Services;
 using ExitLink.Web.Workers;
+using ExitLink.Web.TrafficControl;
+
+// Separate restricted systemd unit. Never start the HTTP host in this process.
+if (args is ["--tc-worker", ..])
+{
+    Environment.ExitCode = TcWorker.Run(args);
+    return;
+}
 
 var resetPassword = args is ["reset-password", ..];
 if (resetPassword && args.Length != 1)
@@ -115,6 +124,7 @@ builder.Services.AddPooledDbContextFactory<AppDbContext>(
 builder.Services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContext());
 
 // ---------- Options ----------
+builder.Services.Configure<IpEntryServiceOptions>(cfg.GetSection(IpEntryServiceOptions.SectionName));
 builder.Services.AddOptions<XrayOptions>().Bind(cfg.GetSection(XrayOptions.SectionName))
     .Validate(o => Uri.TryCreate(o.GrpcEndpoint, UriKind.Absolute, out var api) && api.Scheme == "http" &&
         api.Host == "127.0.0.1" && api.Port > 0, "Xray:GrpcEndpoint 必须使用 http://127.0.0.1:端口")
@@ -137,7 +147,8 @@ builder.Services.AddSingleton<XrayTrafficSnapshotProvider>();
 builder.Services.AddSingleton<IXrayTrafficSnapshotProvider>(sp => sp.GetRequiredService<XrayTrafficSnapshotProvider>());
 
 // 启动快照和 gRPC 运行态管理。
-builder.Services.AddSingleton(OutboundMark.Disabled);
+builder.Services.AddSingleton<OutboundMark>();
+builder.Services.AddHostedService<TcTargets>();
 builder.Services.AddSingleton<BootstrapConfigWriter>();
 builder.Services.AddSingleton<XrayProcessHost>();
 builder.Services.AddSingleton<IXrayConfigManager>(sp => sp.GetRequiredService<XrayProcessHost>());
@@ -152,6 +163,8 @@ builder.Services.AddSingleton<RuntimeDashboardStatsService>();
 // 注册成 Singleton 让 Workers 直接消费。
 builder.Services.AddSingleton<XrayGrpcController>();
 builder.Services.AddSingleton<IXrayController>(sp => sp.GetRequiredService<XrayGrpcController>());
+builder.Services.AddInventoryPolicy();
+builder.Services.AddIpInfoCountryLookup(cfg["IpInfo:Token"]);
 builder.Services.AddScoped<IIpEntryService, IpEntryService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IGatewayConfigService, GatewayConfigService>();

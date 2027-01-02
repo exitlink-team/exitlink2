@@ -1,7 +1,6 @@
-# This table belongs to a single release. The installer substitutes a unique table name.
+# exitlink-qos substitutes a table name unique to this systemd invocation.
 # 5,000,000 bits/s = 625,000 bytes/s. Share a bucket across ports and protocols, not IPs.
-define upstream = 0x01000000
-define direct = 0x01000001
+define external = 0x01000000
 
 create table inet exitlink_qos
 table inet exitlink_qos {
@@ -10,23 +9,27 @@ table inet exitlink_qos {
     set up6   { type ipv6_addr; flags dynamic,timeout; timeout 1m; size 65536; }
     set down6 { type ipv6_addr; flags dynamic,timeout; timeout 1m; size 65536; }
 
+    # A short, per-interface lease only after both CAKE queues have been checked.
+    set tc4 { type ifname . ipv4_addr; flags timeout; timeout 45s; size 1024; }
+    set tc6 { type ifname . ipv6_addr; flags timeout; timeout 45s; size 1024; }
+
     chain upload {
         type filter hook output priority mangle; policy accept;
-        meta mark != { $upstream, $direct } return
+        meta mark != $external return
         meta skuid != "exitlink" return
         # Only tag previously unmarked connections. Never restore a ct mark to packet marks.
-        meta mark $upstream ct mark 0 ct mark set 0x454c0100
-        meta mark $direct ct mark 0 ct mark set 0x454c0101
-        meta mark $upstream update @up4 { ip daddr limit rate over 625000 bytes/second burst 64 kbytes } counter drop
-        meta mark $upstream update @up6 { ip6 daddr limit rate over 625000 bytes/second burst 64 kbytes } counter drop
-        # All destinations reached through the local exit share one pair of buckets.
-        meta mark $direct limit rate over 625000 bytes/second burst 64 kbytes counter drop
+        ct mark 0 ct mark set 0x454c0100
+        ct mark 0x454c0100 oifname . ip daddr @tc4 counter return
+        ct mark 0x454c0100 oifname . ip6 daddr @tc6 counter return
+        update @up4 { ip daddr limit rate over 625000 bytes/second burst 64 kbytes } counter drop
+        update @up6 { ip6 daddr limit rate over 625000 bytes/second burst 64 kbytes } counter drop
     }
 
     chain download {
         type filter hook input priority mangle; policy accept;
+        ct direction reply ct mark 0x454c0100 iifname . ip saddr @tc4 counter return
+        ct direction reply ct mark 0x454c0100 iifname . ip6 saddr @tc6 counter return
         ct direction reply ct mark 0x454c0100 update @down4 { ip saddr limit rate over 625000 bytes/second burst 64 kbytes } counter drop
         ct direction reply ct mark 0x454c0100 update @down6 { ip6 saddr limit rate over 625000 bytes/second burst 64 kbytes } counter drop
-        ct direction reply ct mark 0x454c0101 limit rate over 625000 bytes/second burst 64 kbytes counter drop
     }
 }

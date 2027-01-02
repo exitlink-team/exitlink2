@@ -140,6 +140,9 @@ package_for() {
         *:sha256sum | *:install) echo coreutils ;;
         *:runuser | *:flock) echo util-linux ;;
         apt-get:useradd) echo passwd ;;
+        dnf:iproute2 | yum:iproute2) echo iproute ;;
+        dnf:tc | yum:tc) echo iproute-tc ;;
+        *:tc) echo iproute2 ;;
         zypper:useradd) echo shadow ;;
         *:useradd) echo shadow-utils ;;
         apt-get:libstdc++ | zypper:libstdc++) echo libstdc++6 ;;
@@ -150,10 +153,8 @@ package_for() {
         *) echo "$2" ;;
     esac
 }
-ensure_dependencies() {
-    local missing manager='' packages=() item package
-    mapfile -t missing < <(missing_dependencies)
-    ((${#missing[@]})) || return 0
+install_packages() {
+    local missing=("$@") manager='' packages=() item package
     for item in apt-get dnf yum zypper; do
         if command -v "$item" >/dev/null; then manager=$item; break; fi
     done
@@ -171,6 +172,12 @@ ensure_dependencies() {
         dnf | yum) "$manager" -y install "${packages[@]}" ;;
         zypper) zypper --non-interactive install --no-recommends "${packages[@]}" ;;
     esac || fail "Could not install ${packages[*]}. Install them manually, then rerun."
+}
+ensure_dependencies() {
+    local missing
+    mapfile -t missing < <(missing_dependencies)
+    ((${#missing[@]})) || return 0
+    install_packages "${missing[@]}"
     mapfile -t missing < <(missing_dependencies)
     ((${#missing[@]} == 0)) || fail "Still missing after installation: ${missing[*]}"
 }
@@ -244,6 +251,27 @@ if ! id -u exitlink >/dev/null 2>&1; then
 fi
 [[ $(id -u exitlink) != 0 && $(id -gn exitlink) == exitlink ]] || reject 'Expected a dedicated non-root exitlink user and group.'
 install -d -m 700 -o exitlink -g exitlink "$base/data"
+prepare_qos() {
+    # Older packages may ship a different ruleset without these hooks.
+    grep -Fq '/exitlink-qos start' "$release/exitlink.service" || return 0
+    [[ -x $release/exitlink-qos && -s $release/exitlink.nft ]] || reject 'Missing external IP bandwidth helper or rules.'
+    # Some containers forbid CAP_NET_RAW. A missing ambient capability would prevent systemd startup.
+    local caps
+    caps=$(awk '/^CapBnd:/ {print $2}' /proc/self/status)
+    if (( (16#${caps:-0} & 0x2000) == 0 )); then
+        sed -i -e 's/ CAP_NET_RAW//g' -e '/^ExecStartPre=.*exitlink-qos /d' -e '/^ExecStopPost=.*exitlink-qos /d' "$release/exitlink.service"
+        echo 'ExitLink: CAP_NET_RAW is unavailable. External IP bandwidth limits disabled.' >&2
+    else
+        echo 'ExitLink: external upstreams only: 5 Mbps up and down per IP via TC, with nftables fallback.'
+        if ! command -v tc >/dev/null || ! command -v ip >/dev/null; then
+            (install_packages iproute2 tc) || echo 'ExitLink: TC needs iproute2; using nftables fallback.' >&2
+        fi
+        if ! command -v nft >/dev/null; then
+            (install_packages nftables) || echo 'ExitLink: bandwidth limits need nftables. Install it and restart ExitLink.' >&2
+        fi
+    fi
+}
+prepare_qos
 if [[ $panel != loopback ]]; then
     echo 'Before first setup, restrict TCP 5080 to trusted administrators. The first person to finish setup controls the panel.'
 fi

@@ -82,6 +82,14 @@ DEPLOY-AGENT.md
 /docs/plans/
 /docs/internal/
 
+# Never commit operator or distribution credential files.
+*.cred
+*.elv
+*.sealed
+
+# Local commercial policy workspace (not included in public builds)
+/private/
+
 # Local indexes and private runtime data
 .codegraph/
 /src/ExitLink.Web/data/

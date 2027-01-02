@@ -41,7 +41,7 @@ usage() {
 不带命令时进入交互菜单。
 
   status               查看版本、服务和初始化状态
-  network [status]     查看 TCP 拥塞控制、网卡队列和连接跟踪用量
+  network [status]     查看 TCP 拥塞控制、网卡队列、连接跟踪和外部 IP 限速规则
   network bbr          启用整机 TCP BBR，保存原设置
   network restore      撤销本命令设置的 BBR
   start | stop | restart
@@ -133,7 +133,7 @@ cmd_status() {
 }
 
 network_status() {
-    local count max previous
+    local count max previous invocation active
     printf 'CPU：%s 核\n' "$(nproc 2>/dev/null || echo 未知)"
     awk '/^MemTotal:/ {printf "内存：%.0f MiB\n", $2 / 1024}' /proc/meminfo
     printf 'TCP 默认拥塞控制：%s（当前可用：%s）\n' "$(sysctl -n "$TCP_CC" 2>/dev/null || echo 未知)" \
@@ -147,9 +147,24 @@ network_status() {
     fi
     printf '默认队列：%s\n' "$(sysctl -n net.core.default_qdisc 2>/dev/null || echo 未知)"
     if command -v tc >/dev/null; then
-        tc qdisc show | awk '/ root / {print "  " $0}' || echo '无法读取网卡队列。'
+        tc qdisc show | awk '/ root / && $5 !~ /^eltc[[:xdigit:]]{7}[ud][[:xdigit:]]{2}$/ {print "  " $0}' || echo '无法读取网卡队列。'
     else
         echo '未找到 tc（iproute2），无法查看网卡实际队列。'
+    fi
+    if (( EUID != 0 )); then
+        echo '外部 IP 限速规则：请用 sudo exitlink network 查看。'
+    elif invocation=$(systemctl show -p InvocationID --value "$SERVICE" 2>/dev/null) &&
+         [[ $invocation =~ ^[0-9a-f]{32}$ ]] && nft -t list table inet "exitlink_qos_$invocation" >/dev/null 2>&1; then
+        echo '外部 IP 限速规则：已加载，每个 IP 上下行各 5 Mbps。'
+        if systemctl is-active --quiet "exitlink-tc-$invocation.service" &&
+           active=$(nft list table inet "exitlink_qos_$invocation" 2>/dev/null |
+                    awk '/set tc[46] / {on=1} on {n+=gsub(/expires /,"&")} /^[[:space:]]*}/ {on=0} END {print n+0}'); then
+            echo "TC 双向整形：运行中，$active 个 IP 使用 CAKE，其余外部 IP 由 nftables 限速。"
+        else
+            echo 'TC 双向整形：未运行，使用 nftables 回退限速。'
+        fi
+    else
+        echo '外部 IP 限速规则：未加载或无法读取，请检查服务日志。'
     fi
     count=$(sysctl -n net.netfilter.nf_conntrack_count 2>/dev/null)
     max=$(sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null)

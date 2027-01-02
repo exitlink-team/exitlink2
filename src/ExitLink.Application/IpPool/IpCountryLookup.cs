@@ -4,7 +4,13 @@ using ExitLink.Domain.ValueObjects;
 
 namespace ExitLink.Application.IpPool;
 
-/// <summary>离线匹配出口 IP，不把节点地址交给外部查询服务，也不对域名发起 DNS 请求。</summary>
+/// <summary>按原始地址返回查到的国家码，不解析域名。</summary>
+public interface IOnlineCountryLookup
+{
+    Task<IReadOnlyDictionary<string, string>> LookupAsync(IEnumerable<string> hosts, CancellationToken ct);
+}
+
+/// <summary>未配置在线查询或查询无结果时使用的离线国家库。</summary>
 public static class IpCountryLookup
 {
     // 小内存主机通常只用 IPv4，不为首次 IPv4 查询常驻约 9 MiB 的 IPv6 表。

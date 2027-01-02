@@ -196,26 +196,23 @@ public sealed class BootstrapConfigWriterTests
     }
 
     [Theory]
-    [InlineData("1.0.0.1", 0x01000000)]
-    [InlineData("::ffff:1.0.0.1", 0x01000000)]
-    [InlineData("2400:3200::1", 0x01000000)]
-    [InlineData("8.8.8.8", 0)]
-    [InlineData("2001:4860:4860::8888", 0)]
-    [InlineData("10.0.0.10", 0)]
-    [InlineData("2001:db8::1", 0)]
-    [InlineData("edge.example.org", 0)]
-    public void Mark_OnlyKnownNonUsExits_UsesDirectIpInsteadOfStaleAddress(string address, int expected)
+    [InlineData("1.0.0.1", AccountOwnership.External, 0x01000000)]
+    [InlineData("8.8.8.8", AccountOwnership.External, 0x01000000)]
+    [InlineData("::ffff:192.0.2.1", AccountOwnership.External, 0x01000000)]
+    [InlineData("2001:db8::1", AccountOwnership.External, 0x01000000)]
+    [InlineData("1.0.0.1", AccountOwnership.Owned, 0)]
+    [InlineData("1.0.0.1", AccountOwnership.Unknown, 0)]
+    [InlineData("2001:db8::1", AccountOwnership.Owned, 0)]
+    [InlineData("edge.example.org", AccountOwnership.External, 0)]
+    public void Mark_OnlyExternalIpUpstreams_RegardlessOfCountry(string address, AccountOwnership ownership, int expected)
     {
-        var entry = new IpEntry { Address = address };
+        var entry = new IpEntry { Address = address, AccountOwnership = ownership };
         var policy = new OutboundMark(available: true);
         Assert.Equal(0, OutboundMark.Disabled.ForEntry(entry));
         Assert.Equal(expected, policy.ForEntry(entry));
         entry.OutboundMode = OutboundMode.LocalDirect;
-        entry.Address = "1.0.0.1";
         Assert.Equal(0, OutboundMark.Disabled.ForEntry(entry));
         Assert.Equal(0, policy.ForEntry(entry));
-        Assert.Equal(expected == 0 ? 0 : 0x01000001,
-            new OutboundMark(available: true, directExitIp: address).ForEntry(entry));
     }
 
     [Fact]
@@ -225,7 +222,8 @@ public sealed class BootstrapConfigWriterTests
         await using var fixture = await Fixture.CreateAsync(false, ct);
         var entry = await fixture.Db.IpEntries.SingleAsync(e => e.Id == 1, ct);
         entry.OutboundMode = OutboundMode.Socks5Landing;
-        entry.Address = "1.0.0.1";
+        entry.Address = "192.0.2.1";
+        entry.AccountOwnership = AccountOwnership.External;
         entry.Port = 1080;
         entry.SocksUser = "test";
         entry.SocksPass = "test-password";
@@ -248,7 +246,7 @@ public sealed class BootstrapConfigWriterTests
         }
         Assert.DoesNotContain("\"mark\"", fixture.Gateway.BootstrapTemplate);
         Assert.DoesNotContain("\"mark\"", (await fixture.GenerateAsync(ct)).ToJsonString());
-        entry.Address = "8.8.8.8";
+        entry.AccountOwnership = AccountOwnership.Owned;
         await fixture.Db.SaveChangesAsync(ct);
         Assert.Null(XrayGrpcController.BuildOutboundHandlerConfig(entry, "out_1_socks", policy.ForEntry(entry)).SenderSettings);
         Assert.DoesNotContain("\"mark\"", (await fixture.GenerateAsync(ct, mark: true)).ToJsonString());
@@ -268,7 +266,8 @@ public sealed class BootstrapConfigWriterTests
             if (entry.Id == 1)
             {
                 entry.OutboundMode = OutboundMode.Socks5Landing;
-                entry.Address = "1.0.0.1";
+                entry.Address = "192.0.2.1";
+                entry.AccountOwnership = AccountOwnership.External;
                 entry.Port = 1080;
                 entry.SocksUser = "upstream";
                 entry.SocksPass = "test-password";

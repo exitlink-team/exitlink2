@@ -1,117 +1,207 @@
-# ExitLink
+<p align="center">
+  <img src="src/ExitLink.Web/wwwroot/mark.svg" width="72" height="72" alt="">
+</p>
+<h1 align="center">ExitLink</h1>
+<p align="center"><strong>A self-hosted Xray control panel for managing network exits</strong></p>
+<p align="center">
+  <a href="README.md">简体中文</a> ·
+  <a href="https://github.com/exitlink-team/exitlink2/releases">Releases</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/architecture.md">Architecture &amp; builds</a> ·
+  <a href="https://github.com/exitlink-team/exitlink2/issues">Issues</a>
+</p>
 
-[中文](README.md) · [Architecture & releases](docs/architecture.md)
+ExitLink lets a single Linux server offer multiple network exits on a shared set of inbound ports. Route traffic directly through the server or through existing SOCKS5 upstreams, then generate client links and QR codes for each exit.
 
-ExitLink is a single-admin Xray panel with a Chinese interface. Add a SOCKS5 upstream or use a direct connection, then copy VLESS-REALITY, VMess or SOCKS5 client links. ExitLink runs Xray as a child process. No Docker, external database or separate Xray service is required.
+For example, a direct node and a SOCKS5-backed node can both accept VLESS connections on port `443`. Clients switch exits by switching profiles. You do not need to open a new port for every node.
 
-## Install
+ExitLink runs as a single instance with one administrator and a Chinese-language interface. It manages Xray as a child process and stores configuration in SQLite. Linux packages include the .NET runtime and Xray. No Docker, external database or separate Xray service is required.
 
-Use Linux x86_64 or ARM64 with glibc and systemd, such as Debian 12, Ubuntu 22.04 or later. Packages include the .NET runtime and Xray, so .NET does not need to be installed. The installer checks the host first and installs missing components such as curl, CA certificates, OpenSSL and libstdc++ with apt, dnf/yum or zypper. On hosts with an old glibc, such as CentOS 7, it stops before switching versions and leaves the running version untouched. Obtain the installer, archives and checksums from a trusted source and review the script before running it as root.
+## Features
+
+| Area | Capabilities |
+| --- | --- |
+| Exit nodes | Add, edit, enable and disable nodes. Import SOCKS5 upstreams in batches and skip duplicates. |
+| Client profiles | Copy links in bulk by protocol or scan locally generated QR codes for VLESS + REALITY, VMess and SOCKS5. |
+| Configuration | Apply node changes incrementally over gRPC. For listener or REALITY changes, validate the configuration before restarting Xray and attempt to restore the previous configuration on failure. |
+| Connections and traffic | Group active connections by source IP, identify the exit in use and inspect per-node counters and daily usage for up to 14 days. |
+| Operations | Renew panel certificates automatically, manage the service from the command line and approve upgrades in the panel. |
+
+## Quick start
+
+**Requirements:** Linux x86_64 or ARM64 with glibc and systemd, such as Debian 12, Ubuntu 22.04 or later. Installation requires root privileges. These commands install the latest stable release. See the [release notes](https://github.com/exitlink-team/exitlink2/releases) for features available in each version.
+
+**Recommended hosting provider:** [NodeMach](https://www.nodemach.com/welcome?vcd=c54619a9)
+
+> [!IMPORTANT]
+> A fresh installation requires no setup token. **The first person to complete setup becomes the sole administrator.** Restrict access to the management port before installation or use loopback mode. The installer does not open firewall ports.
+
+### 1. Download the installer
 
 ```bash
-# Install from a GitHub release: substitute the repository.
-# Append a tag such as v1.0.0, or omit it to install the latest non-prerelease version.
-# Without curl, download the same URL with wget -O install.sh.
-curl -fsSLO https://github.com/OWNER/REPO/releases/latest/download/install.sh
-sudo bash install.sh OWNER/REPO
-
-# Local archive with its matching .sha256 file
-sudo bash install.sh --local ./artifacts
+curl -fsSL -o install.sh https://github.com/exitlink-team/exitlink2/releases/latest/download/install.sh
 ```
 
-After installation, manage the service with `sudo exitlink`. See Maintenance.
+Review `install.sh` before running it. The installer detects the CPU architecture, checks system dependencies and verifies the package SHA-256 checksum. A checksum detects download corruption but does not authenticate the publisher.
 
-Both fresh installs and upgrades serve **`https://PUBLIC_IPV4:5080`** without an SSH tunnel. Restrict TCP 5080 to trusted administrator IPs in both the cloud security group and the host firewall. **Keep Xray management port 10085 private.** The installer does not open firewall ports. It checks local interfaces, then tries ipify if needed. Verify the inbound IP and port forwarding behind NAT.
+### 2. Choose how to access the panel
 
-**Even existing loopback deployments will become public.** Back up before upgrading and verify that the existing administrator password is strong. For private deployments use `--loopback` on every install and upgrade instead of `exitlink update`. Public mode binds all IPv4 interfaces. The detected address is used for display and certificate generation, not access control; override it with `--public=IPv4` behind NAT. Choose one:
+Choose **one** of the following modes. The panel binding is independent of the inbound ports used by clients.
+
+**Loopback only** keeps the panel off the public network. Use SSH to reach it from your computer.
 
 ```bash
-sudo bash install.sh --local .             # public, automatic IPv4 detection
-sudo bash install.sh --loopback --local .  # loopback only
+# On the server
+sudo bash install.sh --loopback exitlink-team/exitlink2
 ```
 
-**HTTP redirects:** In public mode, `http://PUBLIC_IPV4:5080/` redirects to `https://PUBLIC_IPV4:5080/`, preserving the path and query. `http://PUBLIC_IPV4/` also works if TCP 80 is free and reachable. A service or Xray inbound using port 80 does not affect redirects on 5080. Plain HTTP never handles logins or form submissions. Use HTTPS directly for sensitive information. Loopback mode does not listen on 80.
-
-**Public HTTPS:** the default installation accepts the [Let's Encrypt subscriber agreement](https://letsencrypt.org/repository/) and publishes the public IP in certificate transparency logs. Issuance and renewal share the redirect listener on **TCP 80** (HTTP-01). Only a local bind conflict or an Xray reservation on 80 switches validation to a temporary **TCP 443** listener (TLS-ALPN-01). Allow inbound access to the selected port; a firewall blocking 80 does not trigger fallback. A 443 inbound reserved for Xray is skipped even during restart. Neither listener takes over existing services. The panel stays on 5080. DNS and outbound HTTPS are required. No domain or separate ACME client is needed. To opt out, run `sudo bash install.sh --self-signed --local .` on every install and upgrade. Loopback mode never requests a certificate.
-
-The service checks the IP and cached certificate on startup, then checks hourly and renews within 72 hours of expiry. Certificates are swapped without restarting Xray. Check `sudo exitlink cert status`. Failures keep the current valid certificate, retrying after 30 minutes with backoff up to four hours. Check ports 80/443, firewall and NAT, then run `sudo exitlink cert retry` for an early check. Automatic detection refreshes the address on service restart.
-
-If no valid public certificate is available, wait for issuance or verify the self-signed fallback fingerprint in a trusted terminal before entering credentials: `sudo openssl x509 -in /opt/exitlink/data/panel.crt -noout -fingerprint -sha256`. This fingerprint does not apply to the public CA certificate. Never share `panel.pfx`, `panel-acme.pem` or `acme-account.pem`. For loopback mode, run `ssh -N -L 5080:127.0.0.1:5080 user@server` locally and open `https://127.0.0.1:5080`.
-
-## First run
-
-1. Open the panel address printed by the installer. A fresh installation takes you directly to administrator creation, without a special link. **The first person to finish the wizard becomes the only administrator. Restrict panel access before installation and complete setup immediately.**
-2. Choose an administrator name and a strong password (both modes default to a minimum of 6 characters, including digits only; use a longer random password for a public panel). On the address step, the server queries ipify or icanhazip in the background to prefill the public IP. Check the result, especially behind NAT or a proxy. You can use a hostname pointing directly at this server without a scheme, port, path or CDN proxy.
-3. VLESS-REALITY (443), VMess (10086) and SOCKS5 (5001) are all selected by default. Uncheck any you don't need, keeping at least one enabled. These settings apply to all nodes. Ports must be distinct.
-4. For VLESS, generate REALITY keys or enter a private key. ExitLink generates a random Short ID. The first time you reach the REALITY step, the server automatically checks Apple, Cloudflare and Amazon in parallel. It fills in the target and Server Names using the fastest site with a valid certificate, TLS 1.3 and HTTP/2. Click 自动检测 to retry or pick a site yourself. Failed detection leaves both fields unchanged. For manual entry, use a reachable `hostname:443` target and put that hostname first in Server Names.
-5. Setup creates a local direct node by default. Uncheck this option if you don't need one. Confirm to sign in and close setup permanently. Open **出口节点** to add upstreams and copy client links. Click the QR icon next to the protocols, choose a protocol and scan with a compatible mobile client. QR codes contain credentials; keep them private.
-
-**SOCKS5 inbound authentication reuses the upstream username and password. The link contains both.** Share only with trusted recipients and use SOCKS5 over a trusted network or an encrypted tunnel. Active usernames must be unique when SOCKS5 is enabled. Direct nodes use their UUID and a random password.
-
-## Operation
-
-- Import one upstream per line: `host port user password`, `host:port:user:password` or `socks://user:password@host:port#remark`. Links also accept `socks5://`. The remark is optional. Credentials and remarks support percent encoding. Duplicates by host, port and username are skipped.
-- Node changes are applied via gRPC. Online connections are grouped by source IP. Node counters reset when the core restarts. The Traffic page keeps up to 14 days of daily usage in memory and resets when the panel restarts.
-- Changing only the public address does not restart Xray. Protocol, port, REALITY and template changes trigger validation and restart. If startup fails, ExitLink attempts to restore the previous configuration. Restarts interrupt connections. Share updated VLESS links after rotating keys.
-
-## Maintenance
-
-### Panel updates
-
-GitHub Release installations check for a newer stable `vX.Y.Z` at startup and every six hours. Click the version notice in the top bar or open **系统更新** to check manually or read release notes. **Checks never install or restart anything.** Local packages and source builds do not check online.
-
-Back up your data first. Select the offered version and confirm the restart when convenient. Web upgrades preserve loopback/public binding, IP selection and certificate mode. All proxy connections will drop during the restart. The progress page returns automatically. On failure, check `sudo journalctl -u 'exitlink-update@*'` and `sudo exitlink logs`. Executable rollback does not restore the database.
-
-Older installations need a one-time upgrade with the new GitHub release installer to enable this feature. Pass your existing `--loopback`, `--self-signed` or `--public=IPv4` options as applicable.
-
-### Command line
-
-The installer creates the `exitlink` management command. Run `sudo exitlink` for a menu, or pass a subcommand:
-
 ```bash
-sudo exitlink status            # version, service and setup state
-sudo exitlink logs -f           # follow the log; Ctrl+C to stop
-sudo exitlink restart           # interrupts all proxy connections
-sudo exitlink reset-password    # reset the administrator password
-sudo exitlink setup-url         # show the panel address; fresh installs open the setup wizard
-sudo exitlink update            # upgrade to the latest release, or pass vX.Y.Z
-sudo exitlink uninstall         # keeps data; add --purge to delete data and the exitlink user
+# On your computer, replace user@server with your SSH login and keep the session open
+ssh -N -L 5080:127.0.0.1:5080 user@server
 ```
 
-The password reset prompts for the new password. Never pass it as an argument. All previous sessions become invalid, and open pages sign out within a minute.
+Open `https://127.0.0.1:5080`. This mode uses a self-signed certificate. Verify its fingerprint as described below.
 
-Before upgrading, run `sudo exitlink stop` and back up all of `/opt/exitlink/data`, including the database, keys, certificate and runtime configuration. Preserve ownership and permissions. Treat logs, links and backups as sensitive. `exitlink update` runs the installer of the target release, keeps the data directory and switches back to the previous executable if the new one does not become ready. Only the current and previous releases are kept in `/opt/exitlink/releases`. Rolling back the executable does not restore the database. To upgrade a host installed from a local package, run the new `install.sh --local`.
-
-`exitlink` is installed in `/usr/local/bin`. If sudo cannot find it because of `secure_path`, run `sudo /usr/local/bin/exitlink`.
-
-### Network checks and optional BBR
+**Public HTTPS (installer default)** binds the panel to all IPv4 interfaces. First restrict TCP `5080` to trusted administrator IPs in both the cloud security group and the host firewall. By default, the installer requests a Let's Encrypt certificate. This accepts the [subscriber agreement](https://letsencrypt.org/repository/) and makes the public IP visible in certificate transparency logs. To opt out, add `--self-signed` before the repository name.
 
 ```bash
-exitlink network                # read-only: CPU, RAM, TCP algorithms, qdiscs and conntrack usage
-sudo exitlink network bbr       # save the previous algorithm and set the host TCP default to BBR
-sudo exitlink network restore   # undo the BBR setting made by ExitLink
+sudo bash install.sh exitlink-team/exitlink2
 ```
 
-Installation and upgrades do not tune the host. Check during peak traffic. Without `tc`, only the default qdisc is shown. These commands do not replace queues, enlarge conntrack tables or TCP buffers, or start a background service. **BBR neither caps node bandwidth nor affects UDP.**
+Open the `https://PUBLIC_IPV4:5080` address printed by the installer. Automatic certificate issuance normally requires public access to TCP `80`. **Keep Xray management port `10085` private.**
 
-Enabling BBR requires kernel support and permission to change sysctls. It affects the whole host without restarting the service. Existing connections and listeners may keep the old algorithm. If needed, recreate listeners with `sudo exitlink restart` during a maintenance window; this disconnects clients.
+<details>
+<summary>Verify a self-signed certificate or troubleshoot public HTTPS</summary>
 
-The setting and previous value are stored in `/etc/sysctl.d/90-exitlink-bbr.conf`. ExitLink does not take ownership of pre-existing BBR. Other boot settings may override this file; check `exitlink network` after reboot. If the live algorithm has since changed, restore only removes the ExitLink file. Manually edited files are never overwritten or removed. **Uninstall keeps host settings**; run `network restore` before uninstalling to revert them.
-
-## Run from source
-
-Install the .NET 10 SDK. From the repository root on Linux:
+If your browser warns that the certificate is untrusted, wait for a public certificate or run the following command in a trusted terminal on the server. Compare the SHA-256 fingerprint with the one shown by your browser. Do not enter credentials if they differ.
 
 ```bash
-bash scripts/fetch-xray.sh  # requires unzip
+sudo openssl x509 -in /opt/exitlink/data/panel.crt -noout -fingerprint -sha256
+```
+
+This fingerprint applies only to the self-signed certificate. Public certificate issuance and renewal require DNS resolution and outbound HTTPS:
+
+- HTTP-01 validation uses TCP `80`. Only a local port conflict or an Xray reservation on `80` triggers a temporary TLS-ALPN-01 listener on TCP `443`. A firewall blocking `80` does not trigger fallback. A `443` port reserved for Xray is never used for validation.
+- Public mode redirects plain HTTP page requests on `5080` and, when available, `80` to HTTPS. Sign in over HTTPS directly. Never submit credentials over HTTP.
+- The service checks certificates at startup and hourly, renewing within 72 hours of expiry and switching certificates without a restart. Failures leave a valid certificate in place. Retries start after 30 minutes and back off to four hours.
+- Run `sudo exitlink cert status` to check progress. After fixing port conflicts, NAT or firewall rules, use `sudo exitlink cert retry` to request an early check without restarting Xray.
+
+</details>
+
+<details>
+<summary>Install a specific version, set a public IP behind NAT or use a local package</summary>
+
+The installer checks local interfaces and queries ipify for the public IPv4 address if necessary. Automatic detection runs again on restart. Behind NAT, verify the public address and port forwarding. `--public=IPv4` sets the advertised address and certificate identity, not an access restriction.
+
+The examples below are alternatives. Substitute the desired release tag or address. Place installer options before the repository name or `--local`.
+
+```bash
+# Pin a stable tag, using the installer from that release
+sudo bash install.sh --loopback exitlink-team/exitlink2 vX.Y.Z
+
+# Specify the public IPv4 address and use a self-signed certificate
+sudo bash install.sh --self-signed --public=192.0.2.10 exitlink-team/exitlink2
+
+# Supply the correct architecture's .tar.gz and matching .tar.gz.sha256 files
+sudo bash install.sh --loopback --local ./artifacts
+```
+
+The installer attempts to install missing dependencies using apt, dnf/yum or zypper. Incompatible runtime libraries such as an outdated glibc cause installation to stop before the existing service is shut down. Local installations do not register a GitHub update source.
+
+</details>
+
+### 3. Create your first exit node
+
+1. **Create the administrator account.** The setup wizard opens automatically. The minimum password length is six characters. Use a long, randomly generated password.
+2. **Confirm the server address.** Enter the client-facing IP or a hostname pointing directly to this server, without a scheme, port or path. The wizard queries ipify or icanhazip to prefill the address. Verify it behind NAT.
+3. **Choose inbound protocols.** The defaults are VLESS + REALITY on `443`, VMess on `10086` and SOCKS5 on `5001`. Keep at least one enabled and use distinct ports. Allow client access only to the ports you enable.
+4. **Configure REALITY.** For VLESS, generate keys or import a private key. Use automatic target detection or specify a reachable `hostname:443` target and put that hostname first in Server Names.
+5. **Connect a client.** Keep the default direct node, finish setup and open **出口节点** (Exit nodes). Copy the link or scan the QR code. If you already have SOCKS5 upstreams, skip the direct node and use **快捷导入** (Quick import) instead.
+
+> [!WARNING]
+> Links and QR codes contain credentials. For SOCKS5-backed nodes, SOCKS5 inbound access reuses the upstream username and password. These credentials are visible in the panel. Do not post links, QR codes or unredacted screenshots. Use SOCKS5 on a trusted network or through an encrypted tunnel because SOCKS5 itself does not encrypt traffic.
+
+## Nodes and networking
+
+**Exit country:** To enable IPinfo Lite, set the panel service environment variable `IpInfo__Token` to your own IPinfo token and restart the service. The panel sends only public exit IPs, requests only the two-letter country code and caches it in memory for 24 hours. It skips hostnames and private addresses. Without a token or if a lookup fails, it uses the bundled offline index. Keep tokens out of the repository and release packages.
+
+**Before importing:** When verification is enabled, Verify and import sends new upstream SOCKS usernames over HTTPS directly to the provider, without an ExitLink relay. It does not send upstream addresses, ports, passwords or remarks. Confirm that you may share those usernames first.
+
+<details>
+<summary>Bulk import formats and account verification</summary>
+
+Enter one upstream per line using an IP or hostname. The following examples show the accepted formats:
+
+```text
+proxy-a.example.org 1080 userA passwordA
+proxy-b.example.org:1080:userB:passwordB
+socks5://userC:passwordC@proxy-c.example.org:1080#example
+```
+
+Links may also use `socks://`. Remarks are optional. Usernames, passwords and remarks support percent encoding. Imports skip duplicates with the same host, port and username. When SOCKS5 inbound access is enabled, active usernames must be unique. Direct nodes use a UUID and a random password.
+
+The default source build has no external verifier. Packaged clients use `ExitLink.Commercial.Policy.dll` to contact `https://admin.quanqiudaili.com/externalapi/tool/account_verify` directly. No activation or host binding is required. A provider-approved distribution credential can be included at packaging time. Without a valid credential verification is skipped. Set `IpEntryService__AccountVerifyCredentialFile` to an absolute local override path, or `IpEntryService__AccountVerificationEnabled=false` to disable verification, then restart. Never ship privileged credentials: customers can recover a credential that their own installation decrypts. Rotation requires an updated credential or package.
+
+Verification runs only during Quick import. Each batch contains up to 100 distinct usernames, split by encoded length. The local limit is ten attempts per panel per rolling minute including retries; the supplier may impose a shared quota. Temporary network failures and selected 5xx errors get at most one retry within a five-second total budget. Throttling and authentication failures suspend subsequent calls without losing completed batches. Both IP and hostname upstreams are checked by username. Only explicit per-account results count as evidence. Unsupported usernames (such as those containing commas), missing results, throttling, timeouts and failures leave the classification unknown without blocking imports or retrying automatically. Verification does not check passwords or node availability.
+
+</details>
+
+<details>
+<summary>Traffic counters, configuration changes and BBR</summary>
+
+Node counters reset when Xray restarts. The Traffic page keeps up to 14 days of daily usage in memory. Restarting the panel clears this history. Do not rely on these statistics for billing.
+
+Changing only the advertised address does not restart Xray or modify links already distributed. Reissue VLESS links after rotating REALITY keys. Changes to inbound protocols, ports, REALITY or the startup template restart Xray and interrupt existing connections.
+
+Installation and upgrades do not enable BBR. On supported kernels, `sudo exitlink network bbr` sets the default TCP congestion control algorithm for the entire host. Use `sudo exitlink network restore` to revert the change. BBR does not affect UDP. Existing connections and listeners may keep the previous algorithm.
+
+Settings are saved in `/etc/sysctl.d/90-exitlink-bbr.conf`. ExitLink does not take over existing BBR settings or overwrite manually edited files. Uninstalling preserves host settings, so run `network restore` first if you want to revert them.
+
+</details>
+
+## Operations
+
+Run `sudo exitlink` for the interactive menu or use the commands below. If `sudo` cannot find the command, use `/usr/local/bin/exitlink`.
+
+| Command | Purpose |
+| --- | --- |
+| `sudo exitlink status` | Check the version, service and setup state |
+| `sudo exitlink setup-url` | Display the panel address |
+| `sudo exitlink logs -f` | Follow logs until you press `Ctrl+C` |
+| `sudo exitlink network` | Inspect TCP congestion control, network queues and connection tracking |
+| `sudo exitlink cert status` | Check the public certificate and its expiry date |
+| `sudo exitlink reset-password` | Reset the administrator password interactively and invalidate prior sessions |
+| `sudo exitlink restart` | Restart the panel and Xray, disconnecting clients |
+| `sudo exitlink uninstall` | Remove the program and keep data; adding `--purge` also deletes data and the service user |
+
+### Backups and upgrades
+
+GitHub Release installations check for newer stable versions at startup and every six hours. **Checks never install updates or restart the service.** Local packages and source builds do not check for updates online.
+
+1. **Back up.** In a maintenance window, run `sudo exitlink stop`, copy all of `/opt/exitlink/data` while preserving ownership and permissions, then run `sudo exitlink start`. Protect the backup as it contains the database, private keys and certificates.
+2. **Upgrade.** Review the release notes in **系统更新** (System update) and confirm the restart. Panel upgrades preserve access mode, IP selection and certificate settings. The restart disconnects all active clients.
+3. **Verify.** Run `sudo exitlink status` and `sudo exitlink network`. If the new version fails its readiness check, the installer attempts to switch back to the previous executable. **This does not restore the database.** Check `sudo journalctl -u 'exitlink-update@*'` and `sudo exitlink logs` for details.
+
+The CLI command `sudo exitlink update` installs the latest stable version or an optional tag, but uses the public defaults. For loopback, fixed-IP or self-signed deployments, use the panel or pass the original options to the target release's installer. Older versions without the update component need a one-time upgrade using the GitHub installer. For local packages, use the new installer with `--local`.
+
+## Development and contributions
+
+On Linux, install the .NET 10 SDK, Bash, curl and unzip. From the repository root, run:
+
+```bash
+bash scripts/fetch-xray.sh
 export XRAY_TEST_BINARY="$PWD/tools/xray/xray"
-dotnet test
+dotnet test -c Release
 dotnet dev-certs https --trust
 dotnet run --project src/ExitLink.Web
 ```
 
-Alternatively set `Xray__BinaryPath` to an existing executable. On Windows the default is `tools/xray/xray.exe`. Do not start a separate instance. Development data defaults to `data/` in the repository. Run `dotnet run --project src/ExitLink.Web -- reset-password` to reset the password.
+Development data defaults to `data/`. Set `Xray__BinaryPath` to use an existing Xray executable. The Windows default is `tools/xray/xray.exe`. Do not start a separate Xray instance. To reset the administrator password in development, run `dotnet run --project src/ExitLink.Web -- reset-password`.
+
+[Issues](https://github.com/exitlink-team/exitlink2/issues) and pull requests are welcome. Include the version, OS, architecture, reproduction steps and redacted logs in bug reports. Read the [architecture and build guide](docs/architecture.md) and run the relevant tests before submitting changes. Never upload databases, private keys, node credentials or real deployment addresses.
 
 ## License
 
-ExitLink code: [MIT](LICENSE). Xray and related protocol definitions: [MPL-2.0](LICENSES/MPL-2.0.txt). See [third-party notices](THIRD_PARTY_NOTICES.md).
+ExitLink's open-source code is licensed under the [MIT License](LICENSE). Linux releases use a separate commercial runtime component `ExitLink.Commercial.Policy.dll` for account verification and classification and include its SHA-256 checksum. The default source build does not require it.
+
+Xray and the related protocol definitions are distributed under [MPL-2.0](LICENSES/MPL-2.0.txt). See [third-party notices](THIRD_PARTY_NOTICES.md) for other dependencies and data sources.

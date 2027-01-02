@@ -17,6 +17,16 @@ public static class IpAddressLiteral
         return IPAddress.TryParse(normalized, out address!);
     }
 
+    public static bool IsPublicIpv4(IPAddress ip) => ip.GetAddressBytes() switch
+    {
+        [0 or 10 or 127 or >= 224, _, _, _] or [100, >= 64 and <= 127, _, _] or
+        [169, 254, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _] or
+        [192, 0, 0 or 2, _] or [192, 88, 99, _] or [198, 18 or 19, _, _] or
+        [198, 51, 100, _] or [203, 0, 113, _] => false,
+        [_, _, _, _] => true,
+        _ => false
+    };
+
     private static bool IsStrictIpv4(string value)
     {
         var parts = value.Split('.');

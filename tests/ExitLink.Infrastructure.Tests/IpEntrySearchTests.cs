@@ -124,6 +124,45 @@ public sealed class IpEntrySearchTests
         => Assert.Equal(expected, IpCountryLookup.Find(address));
 
     [Fact]
+    public async Task OnlineCountry_OverridesOfflineForListFilterDetailsAndAliases()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var database = await TestDatabase.CreateAsync(true, ct);
+        var upstream = Entry("8.8.8.8", "online");
+        var local = Entry("", "direct");
+        local.OutboundMode = OutboundMode.LocalDirect;
+        var offline = Entry("1.0.0.1", "fallback");
+        database.Db.IpEntries.AddRange(upstream, local, offline);
+        await database.Db.SaveChangesAsync(ct);
+        var lookup = new TestOnlineLookup();
+        var service = database.CreateService(lookup);
+
+        var first = await service.ListAsync(new IpEntryQuery(PageSize: 1).ToFilter(), ct);
+        Assert.Equal("AU", Assert.Single(first.Items).CountryCode);
+        Assert.Equal(new[] { "1.0.0.1" }, Assert.Single(lookup.Calls));
+        var page = await service.ListAsync(new IpEntryQuery(CountryCode: "JP", PageSize: 1, Page: 2).ToFilter(), ct);
+        Assert.Equal(2, page.Total);
+        Assert.Equal("JP", Assert.Single(page.Items).CountryCode);
+        Assert.Equal(2, lookup.Calls.Count);
+        Assert.Equal("JP", (await service.GetAsync(upstream.Id, ct))!.CountryCode);
+        var shares = await service.BuildLinkShareInfosAsync([upstream.Id, local.Id, offline.Id], ct);
+        Assert.Equal(new[] { "JP-8.8.8.8", "JP-本机直出", "AU-1.0.0.1" }, shares.Select(s => s.Alias));
+    }
+
+    private sealed class TestOnlineLookup : IOnlineCountryLookup
+    {
+        public List<string[]> Calls { get; } = [];
+
+        public Task<IReadOnlyDictionary<string, string>> LookupAsync(IEnumerable<string> hosts, CancellationToken ct)
+        {
+            var addresses = hosts.ToArray();
+            Calls.Add(addresses);
+            return Task.FromResult<IReadOnlyDictionary<string, string>>(addresses
+                .Where(ip => ip is "8.8.8.8" or "1.1.1.1").ToDictionary(ip => ip, _ => "JP"));
+        }
+    }
+
+    [Fact]
     public async Task CountryFilter_UsesCurrentAddressBeforePagingAndPreservesSearchOrder()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -249,13 +288,13 @@ public sealed class IpEntrySearchTests
             return entries;
         }
 
-        public IpEntryService CreateService()
+        public IpEntryService CreateService(IOnlineCountryLookup? onlineCountries = null)
             => new(
                 Db,
                 new EntryChangeChannel(),
                 new LinkBuilderRegistry([new VlessLinkBuilder(), new VmessLinkBuilder(), new SocksLinkBuilder()]),
                 new TestPublicAddressResolver(),
-                Options.Create(new IpEntryServiceOptions()));
+                Options.Create(new IpEntryServiceOptions()), onlineCountries: onlineCountries);
 
         public async ValueTask DisposeAsync()
         {

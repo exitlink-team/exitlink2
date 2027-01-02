@@ -40,4 +40,25 @@
     </Content>
   </ItemGroup>
 
+  <!-- Static reference for commercial builds only. Do not scan for runtime plug-ins. -->
+  <ItemGroup Condition="'$(ExitLinkCommercialPolicy)' == 'true'">
+    <Reference Include="ExitLink.Commercial.Policy">
+      <HintPath>../../components/ExitLink.Commercial.Policy.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Content Include="../../components/ExitLink.Commercial.Policy.dll.sha256" Link="%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" />
+  </ItemGroup>
+
+  <Target Name="VerifyCommercialComponent" BeforeTargets="ResolveAssemblyReferences"
+          Condition="'$(ExitLinkCommercialPolicy)' == 'true'">
+    <ReadLinesFromFile File="../../components/ExitLink.Commercial.Policy.dll.sha256">
+      <Output TaskParameter="Lines" ItemName="CommercialPin" />
+    </ReadLinesFromFile>
+    <GetFileHash Files="../../components/ExitLink.Commercial.Policy.dll" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="CommercialDigest" />
+    </GetFileHash>
+    <Error Condition="'@(CommercialPin)' != '$(CommercialDigest)  ExitLink.Commercial.Policy.dll'"
+           Text="The commercial policy DLL does not match its SHA-256 pin." />
+  </Target>
 </Project>

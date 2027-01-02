@@ -5,6 +5,12 @@ umask 077
 cd /opt/exitlink/current
 export ConnectionStrings__Sqlite='Data Source=/opt/exitlink/data/exitlink.db;Foreign Keys=True;Default Timeout=30'
 export Xray__RuntimeConfigPath=/opt/exitlink/data/xray-runtime-config.json
+# Only mark sockets if the root hook installed rules for this exact service invocation.
+export Xray__ExternalIpLimitEnabled=false
+if [ -n "${INVOCATION_ID:-}" ] && [ -f "/run/exitlink_qos_$INVOCATION_ID" ]; then
+    export Xray__ExternalIpLimitEnabled=true
+    export EXITLINK_TC="${EXITLINK_TC:-1}"
+fi
 # --loopback omits the release-local marker.
 if [ -f panel-address ]; then
     read -r Panel__PublicIPv4 < panel-address

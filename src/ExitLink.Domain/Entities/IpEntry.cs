@@ -9,6 +9,7 @@ public class IpEntry
     public int Port { get; set; }
     public string SocksUser { get; set; } = string.Empty;
     public string SocksPass { get; set; } = string.Empty;
+    public AccountOwnership AccountOwnership { get; set; } = AccountOwnership.Unknown;
     public OutboundMode OutboundMode { get; set; } = OutboundMode.Socks5Landing;
     public string Uuid { get; set; } = string.Empty;
     /// <summary>仅供没有上游账号的本机直出节点使用。</summary>

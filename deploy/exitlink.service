@@ -1,6 +1,6 @@
 [Unit]
 Description=ExitLink portal and Xray
-After=network-online.target
+After=network-online.target nftables.service
 Wants=network-online.target
 
 [Service]
@@ -8,8 +8,10 @@ User=exitlink
 Group=exitlink
 WorkingDirectory=/opt/exitlink/current
 RuntimeDirectory=exitlink
-RuntimeDirectoryMode=0700
+RuntimeDirectoryMode=0750
+ExecStartPre=+/opt/exitlink/current/exitlink-qos start
 ExecStart=/opt/exitlink/current/exitlink-server
+ExecStopPost=+/opt/exitlink/current/exitlink-qos stop
 Environment=DOTNET_ENVIRONMENT=Production
 Environment=HOME=/opt/exitlink/data
 Restart=on-failure
@@ -18,8 +20,8 @@ TimeoutStopSec=35
 KillMode=mixed
 UMask=0077
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
 ProtectHome=yes
 PrivateTmp=yes
 ProtectSystem=strict

@@ -37,11 +37,11 @@ public sealed class GlobalProtocolTests
     }
 
     [Fact]
-    public async Task InitialMigration_IsCompleteAndEnforcesUniqueUuid()
+    public async Task Migrations_AreCompleteAndEnforceUniqueUuid()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var db = await OpenDatabaseAsync(ct);
-        Assert.Single(await db.Database.GetAppliedMigrationsAsync(ct));
+        Assert.Equal(db.Database.GetMigrations(), await db.Database.GetAppliedMigrationsAsync(ct));
         Assert.Empty(await db.Database.GetPendingMigrationsAsync(ct));
         Assert.False(db.Database.HasPendingModelChanges());
         var id = await Entries(db).CreateAsync(new("", 0, "", "", null, OutboundMode.LocalDirect), ct);
@@ -49,6 +49,52 @@ public sealed class GlobalProtocolTests
         db.IpEntries.Add(new IpEntry { Uuid = uuid });
         var error = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync(ct));
         Assert.Equal(2067, Assert.IsType<SqliteException>(error.InnerException).SqliteExtendedErrorCode);
+    }
+
+    [Fact]
+    public async Task AccountOwnership_MigrationPreservesExistingEntriesAsUnknown()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite("Data Source=:memory:").Options);
+        await db.Database.OpenConnectionAsync(ct);
+        await db.Database.MigrateAsync("20261220170547_InitialCreate", ct);
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO IpEntry (Address, Port, SocksUser, SocksPass, OutboundMode, Uuid, InboundPassword,
+                                 Status, AppliedState, FailureCount, Remark, CreatedAt, UpdatedAt)
+            VALUES ('edge.example.org', 1080, 'alice', 'test', 0, 'existing', '',
+                    0, 'NotApplied', 0, 'original', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+            """, ct);
+
+        await db.EnsureCompatibleDatabaseAsync(ct);
+        await db.Database.MigrateAsync(ct);
+
+        var entry = await db.IpEntries.AsNoTracking().SingleAsync(ct);
+        Assert.Equal(AccountOwnership.Unknown, entry.AccountOwnership);
+        Assert.Equal(("existing", "alice", "original"), (entry.Uuid, entry.SocksUser, entry.Remark));
+    }
+
+    [Theory]
+    [InlineData(AccountOwnership.Owned, "other.example.org", 1080, "alice", "test")]
+    [InlineData(AccountOwnership.External, "edge.example.org", 1081, "alice", "test")]
+    [InlineData(AccountOwnership.Owned, "edge.example.org", 1080, "bob", "test")]
+    [InlineData(AccountOwnership.External, "edge.example.org", 1080, "alice", "changed")]
+    public async Task AccountOwnership_PersistsUntilUpstreamChanges(AccountOwnership ownership,
+        string host, int port, string user, string password)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = await OpenDatabaseAsync(ct);
+        var service = Entries(db);
+        await service.QuickImportAsync(new("edge.example.org 1080 alice test"), ct);
+        var entry = await db.IpEntries.SingleAsync(ct);
+        Assert.Equal(AccountOwnership.Unknown, entry.AccountOwnership);
+        entry.AccountOwnership = ownership;
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+
+        await service.UpdateAsync(new(entry.Id, "EDGE.example.org", 1080, "alice", "test", "renamed"), ct);
+        Assert.Equal(ownership, await db.IpEntries.Select(e => e.AccountOwnership).SingleAsync(ct));
+        await service.UpdateAsync(new(entry.Id, host, port, user, password, "renamed"), ct);
+        Assert.Equal(AccountOwnership.Unknown, await db.IpEntries.Select(e => e.AccountOwnership).SingleAsync(ct));
     }
 
     [Fact]

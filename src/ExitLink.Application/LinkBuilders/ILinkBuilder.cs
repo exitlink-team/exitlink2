@@ -1,4 +1,3 @@
-using ExitLink.Application.IpPool;
 using ExitLink.Domain.Entities;
 using ExitLink.Domain.Enums;
 
@@ -20,7 +19,6 @@ public static class LinkAliasFormatter
         var direct = entry.OutboundMode == OutboundMode.LocalDirect;
         var host = direct ? "本机直出" : entry.Address.Trim();
         if (host.Length == 0) host = "未知出口";
-        if (!direct) countryCode ??= IpCountryLookup.Find(host);
         return string.IsNullOrWhiteSpace(countryCode) ? host : $"{countryCode.Trim().ToUpperInvariant()}-{host}";
     }
 }

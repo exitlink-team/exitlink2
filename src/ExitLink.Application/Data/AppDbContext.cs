@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using ExitLink.Domain.Entities;
+using ExitLink.Domain.Enums;
 
 namespace ExitLink.Application.Data;
 
@@ -53,6 +54,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.Property(x => x.Address).HasMaxLength(255);
             e.Property(x => x.SocksUser).HasMaxLength(64);
             e.Property(x => x.SocksPass).HasMaxLength(128);
+            e.Property(x => x.AccountOwnership).HasDefaultValue(AccountOwnership.Unknown);
             e.Property(x => x.Uuid).IsRequired().HasMaxLength(64);
             e.Property(x => x.InboundPassword).HasMaxLength(64);
             e.Property(x => x.AppliedState).HasConversion<string>().HasMaxLength(16);

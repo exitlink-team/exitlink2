@@ -119,8 +119,34 @@ systemctl() {
 activate "$base/new"
 [[ $(head -1 "$base/actions") == 'stop exitlink.service' ]]
 [[ $(readlink "$base/current") == "$base/new" ]]
-if grep -Eq 'CAP_NET_(RAW|ADMIN)|ExecStartPre=|ExecStopPost=' "$base/system/exitlink.service"; then exit 1; fi
+unit=$base/system/exitlink.service
+grep -Fxq 'ExecStartPre=+/opt/exitlink/current/exitlink-qos start' "$unit"
+grep -Fxq 'ExecStopPost=+/opt/exitlink/current/exitlink-qos stop' "$unit"
+grep -Fxq 'AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW' "$unit"
+if grep -q 'CAP_NET_ADMIN' "$unit"; then exit 1; fi
 : > "$base/actions"
 activate "$base/new"
 [[ $(head -1 "$base/actions") == daemon-reload ]]
 echo 'Installer network upgrade checks passed.'
+
+# Packages without the new hook remain installable. Restricted hosts must not request an unavailable capability.
+sed -n '/^prepare_qos() {$/,/^}$/p' install.sh | sed "s|/proc/self/status|$scratch/caps|g" > "$scratch/qos-installer"
+# shellcheck disable=SC1091
+source "$scratch/qos-installer"
+release=$base/old
+echo 'old unit' > "$release/exitlink.service"
+prepare_qos
+[[ $(<"$release/exitlink.service") == 'old unit' ]]
+release=$base/new
+cp deploy/exitlink-qos deploy/exitlink.nft "$release/"
+chmod +x "$release/exitlink-qos"
+echo 'CapBnd: 0000000000002400' > "$scratch/caps"
+ip() { return 1; }
+nft() { return 1; }
+prepare_qos
+cmp "$release/exitlink.service" deploy/exitlink.service
+echo 'CapBnd: 0000000000000400' > "$scratch/caps"
+prepare_qos
+if grep -Eq 'CAP_NET_RAW|exitlink-qos' "$release/exitlink.service"; then exit 1; fi
+grep -Fxq 'AmbientCapabilities=CAP_NET_BIND_SERVICE' "$release/exitlink.service"
+echo 'External IP bandwidth installer checks passed.'

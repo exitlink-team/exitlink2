@@ -15,11 +15,19 @@ jobs:
       - name: Lint shell scripts
         run: |
           command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -yq shellcheck; }
-          shellcheck install.sh deploy/exitlink-cli deploy/exitlink-server scripts/fetch-xray.sh scripts/package.sh tests/exitlink-network.sh tests/exitlink-update.sh
+          shellcheck install.sh deploy/exitlink-cli deploy/exitlink-server deploy/exitlink-qos scripts/fetch-xray.sh scripts/package.sh tests/exitlink-network.sh tests/exitlink-update.sh
+      - name: Check private and public service packaging
+        run: python3 -m unittest discover -s tests -p test_bundle.py
       - name: Test confirmed upgrades without touching systemd
         run: bash tests/exitlink-update.sh
+      - name: Test release cleanup without contacting GitHub
+        run: python3 -m unittest discover -s tests -p test_prune_releases.py
       - name: Test network management without changing host settings
         run: bash tests/exitlink-network.sh
+      - name: Test per-IP upload and download in an isolated network namespace
+        run: |
+          command -v nft >/dev/null || { sudo apt-get update -q && sudo apt-get install -yq nftables; }
+          sudo unshare -n python3 tests/exitlink-bandwidth.py
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
@@ -27,6 +35,20 @@ jobs:
       - run: dotnet test -c Release
         env:
           XRAY_TEST_BINARY: ${{ github.workspace }}/tools/xray/xray
+      - name: Verify the pinned commercial component and service registration
+        run: |
+          (cd components && sha256sum --check ExitLink.Commercial.Policy.dll.sha256)
+          dotnet test -c Release -p:ExitLinkCommercialPolicy=true
+      - name: Test the compiled TC worker and nftables fallback in isolation
+        run: |
+          for module in ifb sch_cake cls_u32 cls_flower act_ct act_mirred; do
+            if ! sudo modprobe -n "$module"; then
+              echo "::warning::Skipping TC integration on a kernel without $module"
+              exit 0
+            fi
+          done
+          dotnet publish src/ExitLink.Web -c Release --self-contained true -r linux-x64 -o "$RUNNER_TEMP/tc-test"
+          sudo unshare -n python3 -IB tests/exitlink-tc.py "$RUNNER_TEMP/tc-test/ExitLink.Web"
   package:
     needs: test
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -39,7 +61,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - run: bash scripts/package.sh "${{ matrix.arch }}"
+      - name: Package Linux with the checked-in commercial component
+        run: bash scripts/package.sh "${{ matrix.arch }}"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.arch }}
@@ -47,6 +70,9 @@ jobs:
   release:
     needs: package
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    concurrency:
+      group: publish-and-prune-releases
+      queue: max
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -61,5 +87,9 @@ jobs:
           flags=()
           if [[ $GITHUB_REF_NAME == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}" exitlink-*.tar.gz* install.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Keep only the newly published release
+        run: python3 scripts/prune_releases.py
         env:
           GH_TOKEN: ${{ github.token }}

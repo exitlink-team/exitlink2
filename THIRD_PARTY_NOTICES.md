@@ -1,4 +1,10 @@
-# Third-party notices
+# Component and third-party notices
+
+## ExitLink commercial account verification and policy
+
+Linux releases include `ExitLink.Commercial.Policy.dll` as a binary-only runtime dependency separate from the MIT-licensed source code. It implements account verification and inventory decisions. When a verification credential is present, Quick import sends new upstream SOCKS usernames directly to `https://admin.quanqiudaili.com/externalapi/tool/account_verify`. To disable this, set `IpEntryService__AccountVerificationEnabled=false` and restart. Only credentials approved for redistribution may be included in client releases. The DLL and `ExitLink.Commercial.Policy.dll.sha256` ship at the archive root. The default source build does not use this component.
+
+## Third-party software and data
 
 ExitLink runs [XTLS/Xray-core](https://github.com/XTLS/Xray-core) as a separate process. Its code and the vendored protocol definitions are subject to the [Mozilla Public License, v. 2.0](LICENSES/MPL-2.0.txt), not the ExitLink license. Copyright and attribution remain with the original authors.
 

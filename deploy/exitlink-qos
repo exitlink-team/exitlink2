@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Root-only systemd hooks. The working directory is the root-owned release, never the data directory.
+set -euo pipefail
+[[ ${INVOCATION_ID:-} =~ ^[0-9a-f]{32}$ ]] || exit 1
+table=exitlink_qos_$INVOCATION_ID
+# /run itself is not writable by the panel. Only clean up a table we successfully created.
+ready=/run/$table
+# The network unit is bound to this invocation. It cannot write the release, read
+# the data directory or start a web host. The panel never gets CAP_NET_ADMIN.
+start_tc() {
+    [[ ${EXITLINK_TC:-1} != 0 && -x ./ExitLink.Web ]] || return 0
+    command -v tc >/dev/null && command -v ip >/dev/null || return 1
+    systemd-run --quiet --no-block --collect --unit="exitlink-tc-$INVOCATION_ID" \
+        --property=BindsTo=exitlink.service --property=After=exitlink.service \
+        --property=DynamicUser=yes --property=User=exitlink-tc --property=SupplementaryGroups=exitlink \
+        --property=CapabilityBoundingSet=CAP_NET_ADMIN --property=AmbientCapabilities=CAP_NET_ADMIN \
+        --property=NoNewPrivileges=yes --property=ProtectHome=yes --property=PrivateTmp=yes \
+        --property=ProtectSystem=strict --property=InaccessiblePaths=/opt/exitlink/data \
+        --property=TimeoutStopSec=60 --setenv=DOTNET_EnableDiagnostics=0 --setenv=DOTNET_gcServer=0 \
+        /opt/exitlink/current/ExitLink.Web --tc-worker "$INVOCATION_ID" /run/exitlink/tc-targets
+}
+case $1 in
+    start)
+        if [[ ${EXITLINK_EXTERNAL_QOS:-1} == 0 ]]; then
+            echo 'ExitLink: external IP bandwidth limits disabled by configuration.'
+        elif sed "s/exitlink_qos/$table/g" exitlink.nft | nft -f -; then
+            if ! : > "$ready"; then
+                nft delete table inet "$table"
+                exit 1
+            fi
+            echo "ExitLink: loaded $table for external IPs only, 5 Mbps per IP in each direction."
+            start_tc || echo 'ExitLink: TC unavailable. Using nftables meters.' >&2
+        else
+            echo 'ExitLink: could not load nftables rules. External IP bandwidth limits are NOT active.' >&2
+        fi
+        ;;
+    stop)
+        if [[ -f $ready ]]; then
+            nft delete table inet "$table" || echo "ExitLink: check cleanup of $table." >&2
+            rm -f -- "$ready"
+        fi
+        ;;
+    *) exit 1 ;;
+esac

@@ -21,4 +21,9 @@
     <ProjectReference Include="..\..\src\ExitLink.Web\ExitLink.Web.csproj" />
   </ItemGroup>
 
+  <!-- Binary references do not flow through ProjectReference into the test host's deps.json. -->
+  <ItemGroup Condition="'$(ExitLinkCommercialPolicy)' == 'true'">
+    <Reference Include="ExitLink.Commercial.Policy" HintPath="../../components/ExitLink.Commercial.Policy.dll" />
+  </ItemGroup>
+
 </Project>
